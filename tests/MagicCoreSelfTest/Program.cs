@@ -294,6 +294,74 @@ try
         Check("MagicPlacement avoids default right-column cards (Row 0..25)", !(col == -17 && row < 26));
     }
 
+    // 6e. Real 17x8 Pomodoro manifest (#167): compile, toggle, tick, complete, auto-heal cctor trip, and STA WPF MagicWidgetRenderer smoke test
+    await CheckAsync("Real 17x8 Pomodoro compiles, runs countdown, auto-heals cctor trip, and renders in WPF STA", async () =>
+    {
+        string realPomodoro = """
+        {"schemaVersion":"magic-widget-v1","id":"bfae61a31e4a4105bc9e0df601264a23","sizePreset":"17x8","title":"番茄专注","icon":"timer","accentColor":"#FF5E5B","capabilities":["clock"],"state":{"pomo":{"type":"timer","mode":"countdown","durationSeconds":1500},"done":{"type":"number","default":0}},"root":{"type":"hstack","gap":12,"align":"stretch","children":[{"type":"vstack","align":"center","children":[{"type":"progressRing","size":92,"value":{"expr":"duration(state.pomo) - remaining(state.pomo)"},"max":{"expr":"duration(state.pomo)"},"tone":{"expr":"remaining(state.pomo) == 0 ? \"success\" : \"accent\""},"centerText":{"expr":"formatDuration(remaining(state.pomo))"},"subtext":{"expr":"remaining(state.pomo) == 0 ? \"已完成\" : (isRunning(state.pomo) ? \"专注中\" : \"25分钟\")"}}]},{"type":"vstack","grow":1,"gap":6,"align":"stretch","children":[{"type":"hstack","align":"spaceBetween","children":[{"type":"hstack","gap":4,"align":"center","children":[{"type":"icon","icon":"timer","size":14,"tone":"accent"},{"type":"text","text":"番茄专注","role":"heading","tone":"primary","lines":1}]},{"type":"badge","icon":"flame","text":{"expr":"state.done + \" 轮\""},"tone":{"expr":"state.done > 0 ? \"accent\" : \"muted\""}}]},{"type":"hstack","align":"spaceBetween","children":[{"type":"text","text":{"expr":"remaining(state.pomo) == 0 ? \"本轮完成\" : (isRunning(state.pomo) ? \"保持专注\" : \"准备就绪\")"},"role":"caption","tone":{"expr":"remaining(state.pomo) == 0 ? \"success\" : \"muted\""},"lines":1},{"type":"text","text":{"expr":"round((duration(state.pomo) - remaining(state.pomo)) * 100 / duration(state.pomo)) + \"%\""},"role":"caption","tone":"muted","lines":1}]},{"type":"spacer","grow":1},{"type":"hstack","gap":6,"align":"center","children":[{"id":"btnToggle","type":"button","grow":1,"variant":"primary","label":{"expr":"isRunning(state.pomo) ? \"暂停\" : (remaining(state.pomo) == 0 ? \"再来一轮\" : \"开始\")"},"onClick":[{"op":"increment","target":"done","by":{"expr":"remaining(state.pomo) == 0 ? 1 : 0"}},{"op":"timerToggle","target":"pomo"}]},{"id":"btnDone","type":"iconButton","icon":"check","label":"记轮","variant":"subtle","onClick":[{"op":"increment","target":"done","by":1},{"op":"timerReset","target":"pomo"}]},{"id":"btnReset","type":"iconButton","icon":"rotateccw","label":"重置","variant":"glass","onClick":[{"op":"increment","target":"done","by":{"expr":"remaining(state.pomo) == 0 ? 1 : 0"}},{"op":"timerReset","target":"pomo"}]}]}]}]}}
+        """;
+        var wid = Guid.NewGuid();
+        var compiled = MagicValidator.ValidateAndCompile(realPomodoro, wid);
+        if (compiled.Outcome != MagicOutcome.Ok || compiled.Value is null) return false;
+        var plan = compiled.Value;
+
+        // Simulate previously tripped due to MagicWidgetRenderer TypeInitializationException -> must auto-heal on load!
+        var store = new MagicStore(tempDataDir);
+        var meta = new MagicWidgetMeta
+        {
+            WidgetId = wid.ToString("N"),
+            CardId = "magic-pomo",
+            Digest = plan.Digest,
+            Title = plan.Title,
+            Size = plan.Size,
+            TrippedDigest = plan.Digest,
+            TrippedReason = "The type initializer for 'TaoView.Controls.Magic.MagicWidgetRenderer' threw an exception."
+        };
+        store.TrySaveWidgetBundle(wid, plan.FormattedManifestJson, meta, plan, MagicReducer.CreateDefaultState(plan, DateTimeOffset.UtcNow), out _);
+
+        using var svc = new MagicWidgetService(fakeConfig, fakeShell, new TestDesktopItemsService(), agentService, fakeRunner);
+        var opened = await svc.OpenInstalledAsync(wid);
+        if (opened.Outcome != MagicOutcome.Ok || opened.Value is null) return false;
+        await using var sess = opened.Value;
+        if (sess.Current.Health != MagicHealth.Healthy || sess.Current.Root is null) return false;
+
+        // Trigger btnToggle -> starts countdown, then btnDone -> increments done to 1
+        var toggled = await sess.DispatchAsync(new MagicInput(1, sess.Current.Sequence, "btnToggle", MagicTrigger.Click));
+        if (toggled.Outcome != MagicOutcome.Ok || toggled.Value?.Root is null) return false;
+        var doneRes = await sess.DispatchAsync(new MagicInput(1, toggled.Value.Sequence, "btnDone", MagicTrigger.Click));
+        if (doneRes.Outcome != MagicOutcome.Ok || doneRes.Value?.Root is null) return false;
+
+        // STA WPF MagicWidgetRenderer smoke render (catches any static initializer or WPF visual-tree bug!)
+        Exception? renderEx = null;
+        bool renderedOk = false;
+        var snapToRender = doneRes.Value;
+        var sta = new Thread(() =>
+        {
+            try
+            {
+                var host = new System.Windows.Controls.Border();
+                var renderer = new TaoView.Controls.Magic.MagicWidgetRenderer(
+                    host,
+                    new Dictionary<string, string>(),
+                    new Dictionary<string, int>(),
+                    (_, _, _, _, _) => { },
+                    () => { },
+                    (_, _) => { });
+                var el = renderer.Render(snapToRender.Root!, snapToRender.AccentColor);
+                renderedOk = el is not null;
+            }
+            catch (Exception ex)
+            {
+                renderEx = ex;
+            }
+        });
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+        sta.Join(5000);
+        if (renderEx is not null) Console.WriteLine($"  [RenderError] {renderEx}");
+        return renderedOk && renderEx is null;
+    });
+
     widgetService.Dispose();
     agentService.Dispose();
 }

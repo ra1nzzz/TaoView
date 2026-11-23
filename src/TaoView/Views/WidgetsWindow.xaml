@@ -201,6 +201,37 @@
             </Border>
         </Popup>
 
+        <!-- Magic Creator Agent Selector Popover (Dark Frosted Glass Dropdown) -->
+        <Popup x:Name="MagicCreatorAgentPopup"
+               Placement="Bottom"
+               VerticalOffset="6"
+               StaysOpen="False"
+               AllowsTransparency="True"
+               PopupAnimation="Fade">
+            <Border Width="228"
+                    Background="#F0161618"
+                    BorderBrush="#38FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="8"
+                    Margin="6,2,10,10"
+                    Effect="{StaticResource TaoPopupShadow}">
+                <StackPanel>
+                    <DockPanel Margin="4,2,4,6">
+                        <Button DockPanel.Dock="Right"
+                                Style="{StaticResource TaoTopBarButtonStyle}"
+                                Width="22" Height="22" Padding="0"
+                                ToolTip="重新检测"
+                                Click="MagicCreatorRefreshClis_Click">
+                            <controls:MorphIcon IconName="RefreshCw" IconSize="11.5" Foreground="#B3FFFFFF" />
+                        </Button>
+                        <TextBlock Text="选择生成引擎" FontSize="11.5" FontWeight="SemiBold" Foreground="#B3FFFFFF" VerticalAlignment="Center" />
+                    </DockPanel>
+                    <StackPanel x:Name="MagicCreatorAgentListPanel" />
+                </StackPanel>
+            </Border>
+        </Popup>
+
         <!-- Desktop Instant Search Box (480 DIP wide, CornerRadius=16, triggered by Ctrl+Space or typing on desktop) -->
         <Border x:Name="DesktopSearchOverlay"
                 Width="480"

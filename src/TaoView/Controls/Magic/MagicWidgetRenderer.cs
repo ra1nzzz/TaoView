@@ -31,6 +31,8 @@ public sealed class MagicWidgetRenderer
 {
     public delegate void MagicActionHandler(string nodeId, MagicTrigger trigger, string? text, bool? isChecked, Guid? rowId);
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Color, SolidColorBrush> BrushCache = new();
+
     private static readonly Color PrimaryColor = Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF);
     private static readonly Color MutedColor = Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF);
     private static readonly Color DefaultAccentColor = Color.FromRgb(0x3D, 0x7F, 0xFF);
@@ -351,8 +353,8 @@ public sealed class MagicWidgetRenderer
             Background = Freeze(Color.FromArgb(0x2E, c.R, c.G, c.B)),
             BorderBrush = Freeze(Color.FromArgb(0x55, c.R, c.G, c.B)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(999),
-            Padding = new Thickness(7, 1.5, 7, 1.5),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(7, 2, 7, 2),
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Left,
             Child = sp
@@ -1029,8 +1031,6 @@ public sealed class MagicWidgetRenderer
         catch { }
         return fallback;
     }
-
-    private static readonly ConcurrentDictionary<Color, SolidColorBrush> BrushCache = new();
 
     private static SolidColorBrush Freeze(Color c) => BrushCache.GetOrAdd(c, static col =>
     {

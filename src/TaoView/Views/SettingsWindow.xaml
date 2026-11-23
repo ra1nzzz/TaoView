@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:TaoView.Controls"
+        xmlns:magic="clr-namespace:TaoView.Controls.Magic"
         Title="TaoView 设置中心"
         Width="920" Height="648"
         MinWidth="780" MinHeight="520"
@@ -505,13 +506,42 @@
                                         <DockPanel>
                                             <TextBlock Text="默认生成引擎" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
                                             <ComboBox x:Name="CmbMagicProvider" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbMagicProvider_SelectionChanged">
-                                                <ComboBoxItem Content="自动（优先 agy）" Tag="auto" />
-                                                <ComboBoxItem Content="Antigravity CLI (agy)" Tag="agy" />
-                                                <ComboBoxItem Content="OpenAI Codex CLI" Tag="codex" />
-                                                <ComboBoxItem Content="Claude Code" Tag="claude" />
-                                                <ComboBoxItem Content="Gemini CLI" Tag="gemini" />
-                                                <ComboBoxItem Content="OpenCode CLI" Tag="opencode" />
-                                                <ComboBoxItem Content="Kimi CLI" Tag="kimi" />
+                                                <ComboBoxItem Tag="auto">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <magic:AgentBrandIcon Provider="Auto" IconSize="15" Margin="0,0,8,0" />
+                                                        <TextBlock Text="自动（优先 agy）" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </ComboBoxItem>
+                                                <ComboBoxItem Tag="agy">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <magic:AgentBrandIcon Provider="Agy" IconSize="15" Margin="0,0,8,0" />
+                                                        <TextBlock Text="Antigravity CLI (agy)" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </ComboBoxItem>
+                                                <ComboBoxItem Tag="codex">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <magic:AgentBrandIcon Provider="Codex" IconSize="15" Margin="0,0,8,0" />
+                                                        <TextBlock Text="OpenAI Codex CLI" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </ComboBoxItem>
+                                                <ComboBoxItem Tag="claude">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <magic:AgentBrandIcon Provider="Claude" IconSize="15" Margin="0,0,8,0" />
+                                                        <TextBlock Text="Claude Code" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </ComboBoxItem>
+                                                <ComboBoxItem Tag="gemini">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <magic:AgentBrandIcon Provider="Gemini" IconSize="15" Margin="0,0,8,0" />
+                                                        <TextBlock Text="Gemini CLI" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </ComboBoxItem>
+                                                <ComboBoxItem Tag="kimi">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <magic:AgentBrandIcon Provider="Kimi" IconSize="15" Margin="0,0,8,0" />
+                                                        <TextBlock Text="Kimi CLI" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </ComboBoxItem>
                                             </ComboBox>
                                         </DockPanel>
                                     </StackPanel>

@@ -196,8 +196,8 @@ public sealed class MagicInspectDialog : Window
     private static Border MakePill(string text, Brush fg, Brush bg) => new()
     {
         Background = bg,
-        CornerRadius = new CornerRadius(999),
-        Padding = new Thickness(8, 2, 8, 2),
+        CornerRadius = new CornerRadius(6),
+        Padding = new Thickness(8, 2.5, 8, 2.5),
         Margin = new Thickness(0, 0, 6, 4),
         Child = new TextBlock { Text = text, FontSize = 10.5, FontWeight = FontWeights.Medium, Foreground = fg }
     };

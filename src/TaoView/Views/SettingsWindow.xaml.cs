@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using TaoView.Controls;
+using TaoView.Controls.Magic;
 using TaoView.Models;
 using TaoView.Native;
 using TaoView.Services;
@@ -342,11 +343,13 @@ public partial class SettingsWindow : Window
                 WidgetCardType.HerdrQuota => "AI 订阅额度",
                 WidgetCardType.HerdrAgents => "Herdr Agent 协作",
                 WidgetCardType.CodingTokens => "Token 消耗",
+                WidgetCardType.MagicCreator => "Magic 小组件造物卡",
                 _ => cItem.Id
             };
             string tip = cItem.Type switch
             {
                 WidgetCardType.HerdrQuota or WidgetCardType.HerdrAgents => $"{cItem.SpanCols}×{cItem.SpanRows} · 需本机安装 Herdr",
+                WidgetCardType.MagicCreator => $"{cItem.SpanCols}×{cItem.SpanRows} · 桌面输入提示词直接生成小组件",
                 _ => $"{cItem.SpanCols}×{cItem.SpanRows}"
             };
 
@@ -923,8 +926,8 @@ public partial class SettingsWindow : Window
                 right.Children.Add(new Border
                 {
                     Background = InfoBannerBg,
-                    CornerRadius = new CornerRadius(999),
-                    Padding = new Thickness(7, 1, 7, 1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(7, 1.5, 7, 1.5),
                     Margin = new Thickness(0, 0, 8, 0),
                     Child = new TextBlock { Text = "已选用", FontSize = 10, FontWeight = FontWeights.Medium, Foreground = AccentBlueBrush }
                 });
@@ -1208,8 +1211,8 @@ public partial class SettingsWindow : Window
             var statusPill = new Border
             {
                 Background = badgeBg,
-                CornerRadius = new CornerRadius(999),
-                Padding = new Thickness(7, 1.5, 7, 1.5),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(7, 2, 7, 2),
                 Margin = new Thickness(8, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
                 ToolTip = string.IsNullOrWhiteSpace(b.StatusMessage) ? badgeText : b.StatusMessage,
@@ -1438,26 +1441,38 @@ public partial class SettingsWindow : Window
 
         foreach (var cli in clis)
         {
+            if (cli.Provider == MagicProvider.OpenCode) continue;
             bool isReady = cli.Availability == MagicAvailability.Ready;
             string ver = string.IsNullOrWhiteSpace(cli.Version) ? "" : $" {cli.Version}";
             string label = $"{cli.Provider.ToString().ToLowerInvariant()}{ver} · {(isReady ? "就绪" : cli.StatusText)}";
+
+            var badgeContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            badgeContent.Children.Add(new AgentBrandIcon
+            {
+                Provider = cli.Provider,
+                IconSize = 14,
+                Opacity = isReady ? 1.0 : 0.45,
+                Margin = new Thickness(0, 0, 6, 0)
+            });
+            badgeContent.Children.Add(new TextBlock
+            {
+                Text = label,
+                FontSize = 11.5,
+                FontWeight = isReady ? FontWeights.Medium : FontWeights.Normal,
+                Foreground = isReady ? MintTextBrush : TextMuted,
+                VerticalAlignment = VerticalAlignment.Center
+            });
 
             var pill = new Border
             {
                 Background = isReady ? MintBadgeBg : MutedBadgeBg,
                 BorderBrush = isReady ? FreezeBrush(Color.FromArgb(0x55, 0x3A, 0xD2, 0x9F)) : RowBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(999),
-                Padding = new Thickness(9, 3, 9, 3),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(9, 4.5, 10, 4.5),
                 Margin = new Thickness(0, 0, 6, 6),
                 ToolTip = string.IsNullOrWhiteSpace(cli.DisplayPath) ? cli.StatusText : cli.DisplayPath,
-                Child = new TextBlock
-                {
-                    Text = label,
-                    FontSize = 11,
-                    FontWeight = isReady ? FontWeights.Medium : FontWeights.Normal,
-                    Foreground = isReady ? MintTextBrush : TextMuted
-                }
+                Child = badgeContent
             };
             MagicClisBadgesPanel.Children.Add(pill);
         }
@@ -1570,8 +1585,8 @@ public partial class SettingsWindow : Window
             titleLine.Children.Add(new Border
             {
                 Background = MutedBadgeBg,
-                CornerRadius = new CornerRadius(999),
-                Padding = new Thickness(6, 1, 6, 1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(6, 1.5, 6, 1.5),
                 Margin = new Thickness(7, 0, 0, 0),
                 Child = new TextBlock { Text = entry.Size.ToDisplayLabel(), FontSize = 10, Foreground = TextMuted }
             });
@@ -1580,8 +1595,8 @@ public partial class SettingsWindow : Window
                 titleLine.Children.Add(new Border
                 {
                     Background = AmberBadgeBg,
-                    CornerRadius = new CornerRadius(999),
-                    Padding = new Thickness(6, 1, 6, 1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(6, 1.5, 6, 1.5),
                     Margin = new Thickness(5, 0, 0, 0),
                     Child = new TextBlock { Text = "已隔离", FontSize = 10, Foreground = AmberTextBrush }
                 });

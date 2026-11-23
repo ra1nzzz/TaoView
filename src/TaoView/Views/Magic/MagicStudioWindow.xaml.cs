@@ -192,20 +192,24 @@ public partial class MagicStudioWindow : Window
                 ? $"自动（优先 {firstReady.Provider.ToString().ToLowerInvariant()}）"
                 : "自动（默认 agy）";
 
-            CmbProvider.Items.Add(new ComboBoxItem { Content = autoLabel, Tag = MagicProvider.Auto });
+            CmbProvider.Items.Add(BuildProviderComboItem(
+                iconProvider: firstReady?.Provider ?? MagicProvider.Auto,
+                tagProvider: MagicProvider.Auto,
+                label: autoLabel,
+                enabled: true));
 
             if (!clis.IsDefault)
             {
                 foreach (var c in clis)
                 {
+                    if (c.Provider == MagicProvider.OpenCode) continue;
                     string ver = string.IsNullOrWhiteSpace(c.Version) ? "" : $" {c.Version}";
                     string suffix = c.Availability == MagicAvailability.Ready ? "就绪" : c.StatusText;
-                    CmbProvider.Items.Add(new ComboBoxItem
-                    {
-                        Content = $"{c.DisplayName}{ver} · {suffix}",
-                        Tag = c.Provider,
-                        IsEnabled = c.Availability == MagicAvailability.Ready
-                    });
+                    CmbProvider.Items.Add(BuildProviderComboItem(
+                        iconProvider: c.Provider,
+                        tagProvider: c.Provider,
+                        label: $"{c.DisplayName}{ver} · {suffix}",
+                        enabled: c.Availability == MagicAvailability.Ready));
                 }
             }
 
@@ -514,11 +518,38 @@ public partial class MagicStudioWindow : Window
     private static Border MakeBadge(string text, Brush fg, Brush bg) => new()
     {
         Background = bg,
-        CornerRadius = new CornerRadius(999),
-        Padding = new Thickness(7, 1.5, 7, 1.5),
+        CornerRadius = new CornerRadius(6),
+        Padding = new Thickness(7, 2, 7, 2),
         Margin = new Thickness(0, 0, 6, 0),
         Child = new TextBlock { Text = text, FontSize = 10.5, FontWeight = FontWeights.Medium, Foreground = fg }
     };
+
+    private static ComboBoxItem BuildProviderComboItem(MagicProvider iconProvider, MagicProvider tagProvider, string label, bool enabled)
+    {
+        var row = new StackPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        row.Children.Add(new AgentBrandIcon
+        {
+            Provider = iconProvider,
+            IconSize = 15,
+            Opacity = enabled ? 1.0 : 0.45,
+            Margin = new Thickness(0, 0, 8, 0)
+        });
+        row.Children.Add(new TextBlock
+        {
+            Text = label,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        return new ComboBoxItem
+        {
+            Content = row,
+            Tag = tagProvider,
+            IsEnabled = enabled
+        };
+    }
 
     private static SolidColorBrush Freeze(Color c)
     {

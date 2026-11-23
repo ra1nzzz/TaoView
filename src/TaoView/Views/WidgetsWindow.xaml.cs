@@ -145,10 +145,33 @@ public partial class WidgetsWindow : Window
     private DesktopItemCategory? _fileCardFilterCategory;
     private List<DesktopFileItem> _searchMatches = new();
     private string? _skipRebuildForOrbPalette;
+    private bool _skipRebuildForCreatorProvider;
     private readonly List<FileCardDropTarget> _fileCardTargets = new();
     private readonly List<MagicCardHost> _activeMagicHosts = new();
     private MagicStudioWindow? _magicStudioWindow;
     private bool _isFullscreenPaused;
+
+    // Desktop Magic Creator Card live state & materialization reveal
+    private Border? _magicCreatorCardFrame;
+    private Border? _magicCreatorGlowBorder;
+    private AgentBrandIcon? _magicCreatorAgentIcon;
+    private TextBlock? _magicCreatorAgentLabel;
+    private TextBox? _magicCreatorInputBox;
+    private TextBlock? _magicCreatorPlaceholder;
+    private StackPanel? _magicCreatorIdleFooter;
+    private DockPanel? _magicCreatorCastingFooter;
+    private DockPanel? _magicCreatorNetAuthFooter;
+    private TextBlock? _magicCreatorStatusText;
+    private TextBlock? _magicCreatorElapsedText;
+    private TextBlock? _magicCreatorNetAuthText;
+    private Button? _magicCreatorCastBtn;
+    private string _magicCreatorPromptDraft = string.Empty;
+    private bool _isMagicCreatorCasting;
+    private CancellationTokenSource? _magicCreatorCts;
+    private MagicDraft? _magicCreatorPendingNetDraft;
+    private DispatcherTimer? _magicCreatorElapsedTimer;
+    private readonly System.Diagnostics.Stopwatch _magicCreatorWatch = new();
+    private (Guid WidgetId, Point OriginCanvasPt, string AccentHex)? _pendingMagicReveal;
 
     private sealed class FileCardDropTarget
     {
@@ -217,6 +240,7 @@ public partial class WidgetsWindow : Window
         _services.Notes.ActiveNoteChanged += OnNotesActiveChanged;
         _services.Notes.HistoryChanged += OnNotesHistoryChanged;
         _services.Notes.SyncStateChanged += OnNotesSyncStateChanged;
+        _services.AgentClis.Changed += OnMagicCreatorClisChanged;
         _services.MagicWidgets.InstalledChanged += OnMagicWidgetsInstalledChanged;
         _services.Shell.PrimaryDisplayChanged += OnPrimaryDisplayChanged;
         _services.Shell.DesktopPageNavigationRequested += OnDesktopPageNavigationRequested;
@@ -252,6 +276,14 @@ public partial class WidgetsWindow : Window
         }
 
         DetachAllMagicHosts();
+        _magicCreatorElapsedTimer?.Stop();
+        try { _magicCreatorCts?.Cancel(); } catch { }
+        _magicCreatorCts?.Dispose();
+        if (_magicCreatorPendingNetDraft != null)
+        {
+            _services.MagicWidgets.DiscardDraft(_magicCreatorPendingNetDraft.Ticket);
+            _magicCreatorPendingNetDraft = null;
+        }
         try { _magicStudioWindow?.Close(); } catch { }
 
         _services.Config.ConfigChanged -= OnConfigChanged;
@@ -263,6 +295,7 @@ public partial class WidgetsWindow : Window
         _services.Notes.ActiveNoteChanged -= OnNotesActiveChanged;
         _services.Notes.HistoryChanged -= OnNotesHistoryChanged;
         _services.Notes.SyncStateChanged -= OnNotesSyncStateChanged;
+        _services.AgentClis.Changed -= OnMagicCreatorClisChanged;
         _services.MagicWidgets.InstalledChanged -= OnMagicWidgetsInstalledChanged;
         _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
         _services.Shell.DesktopPageNavigationRequested -= OnDesktopPageNavigationRequested;
@@ -274,6 +307,12 @@ public partial class WidgetsWindow : Window
 
     private void OnConfigChanged(TaoViewConfig cfg) => Dispatcher.BeginInvoke(() =>
     {
+        if (_skipRebuildForCreatorProvider)
+        {
+            _skipRebuildForCreatorProvider = false;
+            UpdateMagicCreatorAgentPill();
+            return;
+        }
         if (_skipRebuildForOrbPalette != null &&
             string.Equals(cfg.General.FluidOrbPalette, _skipRebuildForOrbPalette, StringComparison.OrdinalIgnoreCase))
         {
@@ -431,6 +470,19 @@ public partial class WidgetsWindow : Window
         // ===== 2. RIGHT AREA: 1:1 ORIGINAL MAGIC 视界 RIGHT-COLUMN CARDS (col = TotalCols - 17) =====
         if (cfg.Widgets.Enabled)
         {
+            // If a newly materialized MagicWidget landed on another page, switch straight to its page so the user watches it fly in!
+            if (_pendingMagicReveal.HasValue)
+            {
+                var revealCard = cfg.Widgets.Cards.FirstOrDefault(c =>
+                    c.Enabled && c.Type == WidgetCardType.MagicWidget &&
+                    Guid.TryParse(c.MagicWidgetId, out var rid) && rid == _pendingMagicReveal.Value.WidgetId);
+                if (revealCard != null && revealCard.PageId != _currentPage && revealCard.PageId >= 0 && revealCard.PageId < _totalPages)
+                {
+                    _currentPage = revealCard.PageId;
+                    RenderPageIndicator();
+                }
+            }
+
             foreach (var card in cfg.Widgets.Cards)
             {
                 if (!card.Enabled) continue;
@@ -439,11 +491,23 @@ public partial class WidgetsWindow : Window
                 int resolvedRow = Math.Clamp(card.Row, 0, Math.Max(0, totalRows - card.SpanRows));
                 double cardW = Math.Round(card.SpanCols * u);
                 double cardH = Math.Round(card.SpanRows * u);
+                double targetLeft = ColToX(resolvedCol, u);
+                double targetTop = RowToY(resolvedRow, u);
 
                 var visual = BuildV2WidgetCard(card, cfg, cardW, cardH, u, totalCols, totalRows);
-                Canvas.SetLeft(visual, ColToX(resolvedCol, u));
-                Canvas.SetTop(visual, RowToY(resolvedRow, u));
+                Canvas.SetLeft(visual, targetLeft);
+                Canvas.SetTop(visual, targetTop);
                 DesktopCanvas.Children.Add(visual);
+
+                if (card.Type == WidgetCardType.MagicWidget &&
+                    _pendingMagicReveal.HasValue &&
+                    Guid.TryParse(card.MagicWidgetId, out var spawnedId) &&
+                    spawnedId == _pendingMagicReveal.Value.WidgetId)
+                {
+                    var reveal = _pendingMagicReveal.Value;
+                    _pendingMagicReveal = null;
+                    PlayMagicMaterializeAnimation(visual, reveal.OriginCanvasPt, targetLeft, targetTop, cardW, cardH, reveal.AccentHex);
+                }
             }
         }
 
@@ -500,6 +564,19 @@ public partial class WidgetsWindow : Window
         _tokensTotalText = null;
         _tokensBarGrid = null;
         _tokensLegendPanel = null;
+        _magicCreatorCardFrame = null;
+        _magicCreatorGlowBorder = null;
+        _magicCreatorAgentIcon = null;
+        _magicCreatorAgentLabel = null;
+        _magicCreatorInputBox = null;
+        _magicCreatorPlaceholder = null;
+        _magicCreatorIdleFooter = null;
+        _magicCreatorCastingFooter = null;
+        _magicCreatorNetAuthFooter = null;
+        _magicCreatorStatusText = null;
+        _magicCreatorElapsedText = null;
+        _magicCreatorNetAuthText = null;
+        _magicCreatorCastBtn = null;
         _lastCpuPct = -1;
         _lastGpuPct = -1;
         _lastRamPct = -1;
@@ -1559,6 +1636,11 @@ public partial class WidgetsWindow : Window
                 content = BuildCodingTokensWideCard();
                 break;
 
+            case WidgetCardType.MagicCreator:
+                padding = new Thickness(13, 10, 13, 10);
+                content = BuildMagicCreatorWideCard();
+                break;
+
             case WidgetCardType.MagicWidget:
                 padding = new Thickness(12, 10, 12, 10);
                 if (Guid.TryParse(card.MagicWidgetId, out var magicId))
@@ -1583,6 +1665,24 @@ public partial class WidgetsWindow : Window
         if (card.Type is WidgetCardType.WeatherClock or WidgetCardType.ClockCalendar or WidgetCardType.Weather)
         {
             _weatherCardRoot = frame;
+        }
+        else if (card.Type == WidgetCardType.MagicCreator)
+        {
+            _magicCreatorCardFrame = frame;
+            if (frame.Child is Border innerBorder && innerBorder.Child is Grid innerGrid)
+            {
+                _magicCreatorGlowBorder = new Border
+                {
+                    CornerRadius = new CornerRadius(19),
+                    BorderBrush = AccentBlue,
+                    BorderThickness = new Thickness(1.8),
+                    IsHitTestVisible = false,
+                    Opacity = 0,
+                    Visibility = Visibility.Collapsed
+                };
+                innerGrid.Children.Add(_magicCreatorGlowBorder);
+                if (_isMagicCreatorCasting) StartCreatorGlowPulse();
+            }
         }
 
         AttachCardMicroGridDragging(frame, card, u, totalCols, totalRows);
@@ -3350,6 +3450,810 @@ public partial class WidgetsWindow : Window
         if (tokens >= 10_000L) return $"{tokens / 1_000.0:0}K";
         if (tokens >= 1_000L) return $"{tokens / 1_000.0:0.0}K";
         return tokens.ToString();
+    }
+
+    // ---------- Card 11: Optional 17x8 (295x139 DIP) Desktop Magic Creator Card + Materialization Animation ----------
+
+    private UIElement BuildMagicCreatorWideCard()
+    {
+        var grid = new Grid();
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        // Row 0: Header — Sparkles + "Magic 小组件" + Right Agent Pill Dropdown (Icon + Name + Chevron)
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
+
+        var pillContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _magicCreatorAgentIcon = new AgentBrandIcon { Provider = MagicProvider.Agy, IconSize = 14, Margin = new Thickness(0, 0, 5, 0) };
+        _magicCreatorAgentLabel = new TextBlock { Text = "自动", FontSize = 11, FontWeight = FontWeights.Medium, Foreground = CardPrimaryText, VerticalAlignment = VerticalAlignment.Center };
+        var chevron = new MorphIcon { IconName = "ChevronDown", IconSize = 10, Foreground = MutedText, Margin = new Thickness(4, 0, 0, 0) };
+        pillContent.Children.Add(_magicCreatorAgentIcon);
+        pillContent.Children.Add(_magicCreatorAgentLabel);
+        pillContent.Children.Add(chevron);
+
+        var agentBtn = new Button
+        {
+            Style = (Style)FindResource("MagicSubtleButtonStyle"),
+            Padding = new Thickness(8, 2.5, 7, 2.5),
+            Content = pillContent,
+            ToolTip = "选择本机 Agent CLI"
+        };
+        agentBtn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            if (MagicCreatorAgentPopup.IsOpen)
+            {
+                MagicCreatorAgentPopup.IsOpen = false;
+            }
+            else
+            {
+                RenderMagicCreatorAgentList();
+                MagicCreatorAgentPopup.PlacementTarget = agentBtn;
+                MagicCreatorAgentPopup.IsOpen = true;
+                if (_services.AgentClis.Current.IsDefaultOrEmpty)
+                    _ = _services.AgentClis.DetectAsync(forceRefresh: false);
+            }
+        };
+        DockPanel.SetDock(agentBtn, Dock.Right);
+        header.Children.Add(agentBtn);
+
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        titleRow.Children.Add(new MorphIcon { IconName = "Sparkles", IconSize = 13.5, Foreground = AccentBlue, Margin = new Thickness(0, 0, 6, 0) });
+        titleRow.Children.Add(new TextBlock { Text = "Magic 小组件", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText, VerticalAlignment = VerticalAlignment.Center });
+        header.Children.Add(titleRow);
+
+        Grid.SetRow(header, 0);
+        grid.Children.Add(header);
+
+        // Row 1: Prompt Input Box (Zero clutter, Enter submits, retains draft across rebuilds)
+        var inputFrame = new Border
+        {
+            Background = FreezeBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = FreezeBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(9, 6, 9, 6),
+            Margin = new Thickness(0, 0, 0, 7)
+        };
+
+        var inputHost = new Grid();
+        _magicCreatorPlaceholder = new TextBlock
+        {
+            Text = "输入想法，回车生成小组件…",
+            FontSize = 12,
+            Foreground = MutedText,
+            IsHitTestVisible = false,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(1, 1, 0, 0),
+            Visibility = string.IsNullOrEmpty(_magicCreatorPromptDraft) ? Visibility.Visible : Visibility.Collapsed
+        };
+
+        _magicCreatorInputBox = new TextBox
+        {
+            Text = _magicCreatorPromptDraft,
+            AcceptsReturn = false,
+            TextWrapping = TextWrapping.Wrap,
+            MaxLength = 1000,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Foreground = PrimaryText,
+            CaretBrush = AccentBlue,
+            FontSize = 12,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            IsEnabled = !_isMagicCreatorCasting
+        };
+        _magicCreatorInputBox.TextChanged += (_, _) =>
+        {
+            if (_magicCreatorInputBox == null) return;
+            _magicCreatorPromptDraft = _magicCreatorInputBox.Text;
+            if (_magicCreatorPlaceholder != null)
+                _magicCreatorPlaceholder.Visibility = string.IsNullOrEmpty(_magicCreatorPromptDraft) ? Visibility.Visible : Visibility.Collapsed;
+        };
+        _magicCreatorInputBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && !_isMagicCreatorCasting)
+            {
+                e.Handled = true;
+                _ = CastMagicFromDesktopCardAsync();
+            }
+        };
+
+        inputHost.Children.Add(_magicCreatorPlaceholder);
+        inputHost.Children.Add(_magicCreatorInputBox);
+        inputFrame.Child = inputHost;
+        Grid.SetRow(inputFrame, 1);
+        grid.Children.Add(inputFrame);
+
+        // Row 2: Three-state Footer (Idle / Casting / Network Auth)
+        var footerHost = new Grid();
+
+        // State A: Idle (Quick chips + Cast button)
+        _magicCreatorIdleFooter = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var idleDock = new DockPanel { Width = 269 };
+
+        var castContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        castContent.Children.Add(new MorphIcon { IconName = "Sparkles", IconSize = 11.5, Foreground = PrimaryText, Margin = new Thickness(0, 0, 4, 0) });
+        castContent.Children.Add(new TextBlock { Text = "生成", FontSize = 11.5, FontWeight = FontWeights.SemiBold });
+
+        _magicCreatorCastBtn = new Button
+        {
+            Style = (Style)FindResource("TaoPrimaryButtonStyle"),
+            Padding = new Thickness(11, 3.5, 11, 3.5),
+            Content = castContent
+        };
+        _magicCreatorCastBtn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            _ = CastMagicFromDesktopCardAsync();
+        };
+        DockPanel.SetDock(_magicCreatorCastBtn, Dock.Right);
+        idleDock.Children.Add(_magicCreatorCastBtn);
+
+        var quickChips = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var (chipLabel, chipPrompt) in new[]
+        {
+            ("番茄钟", "做一个 25 分钟番茄钟倒计时，带圆环进度、开始/暂停与重置按钮，记录完成轮数"),
+            ("喝水", "做一个每日 8 杯水打卡方卡，显示进度环与 +1/重置按钮"),
+            ("待办", "做一个桌面待办清单，支持输入框新增与勾选完成")
+        })
+        {
+            var pr = chipPrompt;
+            var chip = new Button
+            {
+                Content = chipLabel,
+                Style = (Style)FindResource("MagicSubtleButtonStyle"),
+                FontSize = 10.5,
+                Padding = new Thickness(7, 2.5, 7, 2.5),
+                Margin = new Thickness(0, 0, 4, 0)
+            };
+            chip.Click += (_, e) =>
+            {
+                e.Handled = true;
+                _magicCreatorPromptDraft = pr;
+                if (_magicCreatorInputBox != null)
+                {
+                    _magicCreatorInputBox.Text = pr;
+                    _magicCreatorInputBox.Focus();
+                    _magicCreatorInputBox.CaretIndex = pr.Length;
+                }
+            };
+            quickChips.Children.Add(chip);
+        }
+        idleDock.Children.Add(quickChips);
+        _magicCreatorIdleFooter.Children.Add(idleDock);
+
+        // State B: Casting ("正在施法…" + Elapsed + Cancel)
+        _magicCreatorCastingFooter = new DockPanel { Visibility = Visibility.Collapsed };
+        var cancelCastBtn = new Button
+        {
+            Style = (Style)FindResource("TaoDangerButtonStyle"),
+            Padding = new Thickness(8, 2.5, 8, 2.5),
+            FontSize = 11,
+            Content = "取消"
+        };
+        cancelCastBtn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            try { _magicCreatorCts?.Cancel(); } catch { }
+        };
+        DockPanel.SetDock(cancelCastBtn, Dock.Right);
+        _magicCreatorCastingFooter.Children.Add(cancelCastBtn);
+
+        _magicCreatorElapsedText = new TextBlock
+        {
+            Text = "0.0s",
+            FontSize = 11,
+            Foreground = MutedText,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 8, 0)
+        };
+        Typography.SetNumeralAlignment(_magicCreatorElapsedText, FontNumeralAlignment.Tabular);
+        DockPanel.SetDock(_magicCreatorElapsedText, Dock.Right);
+        _magicCreatorCastingFooter.Children.Add(_magicCreatorElapsedText);
+
+        _magicCreatorStatusText = new TextBlock
+        {
+            Text = "正在施法…",
+            FontSize = 11.5,
+            Foreground = DropTargetLabelBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _magicCreatorCastingFooter.Children.Add(_magicCreatorStatusText);
+
+        // State C: Network Authorization Prompt (when generated draft requests HTTPS hosts)
+        _magicCreatorNetAuthFooter = new DockPanel { Visibility = Visibility.Collapsed };
+        var netBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var rejectNetBtn = new Button
+        {
+            Content = "放弃",
+            Style = (Style)FindResource("MagicSubtleButtonStyle"),
+            FontSize = 11,
+            Padding = new Thickness(7, 2.5, 7, 2.5),
+            Margin = new Thickness(0, 0, 5, 0)
+        };
+        rejectNetBtn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            if (_magicCreatorPendingNetDraft != null)
+            {
+                _services.MagicWidgets.DiscardDraft(_magicCreatorPendingNetDraft.Ticket);
+                _magicCreatorPendingNetDraft = null;
+            }
+            SyncMagicCreatorFooterState();
+        };
+        var approveNetBtn = new Button
+        {
+            Content = "允许并上屏",
+            Style = (Style)FindResource("TaoPrimaryButtonStyle"),
+            FontSize = 11,
+            Padding = new Thickness(9, 2.5, 9, 2.5)
+        };
+        approveNetBtn.Click += async (_, e) =>
+        {
+            e.Handled = true;
+            var draft = _magicCreatorPendingNetDraft;
+            _magicCreatorPendingNetDraft = null;
+            if (draft != null) await CommitAndRevealMagicDraftAsync(draft);
+        };
+        netBtns.Children.Add(rejectNetBtn);
+        netBtns.Children.Add(approveNetBtn);
+        DockPanel.SetDock(netBtns, Dock.Right);
+        _magicCreatorNetAuthFooter.Children.Add(netBtns);
+
+        _magicCreatorNetAuthText = new TextBlock
+        {
+            Text = "需要联网权限",
+            FontSize = 11,
+            Foreground = WarnAmber,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        _magicCreatorNetAuthFooter.Children.Add(_magicCreatorNetAuthText);
+
+        footerHost.Children.Add(_magicCreatorIdleFooter);
+        footerHost.Children.Add(_magicCreatorCastingFooter);
+        footerHost.Children.Add(_magicCreatorNetAuthFooter);
+        Grid.SetRow(footerHost, 2);
+        grid.Children.Add(footerHost);
+
+        UpdateMagicCreatorAgentPill();
+        SyncMagicCreatorFooterState();
+
+        if (_services.AgentClis.Current.IsDefaultOrEmpty)
+        {
+            _ = _services.AgentClis.DetectAsync(forceRefresh: false);
+        }
+
+        return grid;
+    }
+
+    private void OnMagicCreatorClisChanged(ImmutableArray<AgentCliInfo> _) => Dispatcher.BeginInvoke(() =>
+    {
+        UpdateMagicCreatorAgentPill();
+        if (MagicCreatorAgentPopup.IsOpen) RenderMagicCreatorAgentList();
+    });
+
+    private static string GetProviderShortName(MagicProvider provider) => provider switch
+    {
+        MagicProvider.Agy => "agy",
+        MagicProvider.Codex => "codex",
+        MagicProvider.Claude => "claude",
+        MagicProvider.Gemini => "gemini",
+        MagicProvider.Kimi => "kimi",
+        _ => "自动"
+    };
+
+    private MagicProvider GetMagicCreatorSelectedProvider()
+    {
+        string pref = _services.Config.Current.MagicWidgets?.PreferredProvider ?? "auto";
+        if (!Enum.TryParse<MagicProvider>(pref, ignoreCase: true, out var p)) return MagicProvider.Auto;
+        if (p == MagicProvider.Auto) return MagicProvider.Auto;
+        var clis = _services.AgentClis.Current;
+        if (!clis.IsDefaultOrEmpty && !clis.Any(c => c.Provider == p && c.Availability == MagicAvailability.Ready))
+            return MagicProvider.Auto;
+        return p;
+    }
+
+    private void UpdateMagicCreatorAgentPill()
+    {
+        if (_magicCreatorAgentLabel == null || _magicCreatorAgentIcon == null) return;
+        var clis = _services.AgentClis.Current;
+        var readyClis = clis.IsDefault ? new List<AgentCliInfo>() : clis.Where(c => c.Availability == MagicAvailability.Ready).ToList();
+
+        if (!clis.IsDefaultOrEmpty && readyClis.Count == 0)
+        {
+            _magicCreatorAgentIcon.Provider = MagicProvider.Auto;
+            _magicCreatorAgentLabel.Text = "无可用 CLI";
+            _magicCreatorAgentLabel.Foreground = WarnAmber;
+            if (_magicCreatorCastBtn != null) _magicCreatorCastBtn.IsEnabled = false;
+            return;
+        }
+
+        var selected = GetMagicCreatorSelectedProvider();
+        _magicCreatorAgentLabel.Foreground = CardPrimaryText;
+        if (_magicCreatorCastBtn != null) _magicCreatorCastBtn.IsEnabled = !_isMagicCreatorCasting;
+
+        if (selected == MagicProvider.Auto)
+        {
+            MagicProvider topProvider = readyClis.Count > 0 ? readyClis[0].Provider : MagicProvider.Agy;
+            _magicCreatorAgentIcon.Provider = topProvider;
+            _magicCreatorAgentLabel.Text = $"自动 · {GetProviderShortName(topProvider)}";
+        }
+        else
+        {
+            _magicCreatorAgentIcon.Provider = selected;
+            _magicCreatorAgentLabel.Text = GetProviderShortName(selected);
+        }
+    }
+
+    private void RenderMagicCreatorAgentList()
+    {
+        MagicCreatorAgentListPanel.Children.Clear();
+        var clis = _services.AgentClis.Current;
+        var readyClis = clis.IsDefault ? new List<AgentCliInfo>() : clis.Where(c => c.Availability == MagicAvailability.Ready).ToList();
+        var selected = GetMagicCreatorSelectedProvider();
+
+        if (!clis.IsDefaultOrEmpty && readyClis.Count == 0)
+        {
+            var warn = new TextBlock
+            {
+                Text = "未检测到 Agent CLI，请至少安装一个（如 agy / codex / claude）",
+                FontSize = 11,
+                Foreground = WarnAmber,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(6, 4, 6, 8)
+            };
+            MagicCreatorAgentListPanel.Children.Add(warn);
+
+            var openSetBtn = new Button
+            {
+                Content = "前往安装指引",
+                Style = (Style)FindResource("TaoPrimaryButtonStyle"),
+                Padding = new Thickness(10, 4, 10, 4),
+                FontSize = 11.5,
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            openSetBtn.Click += (_, _) =>
+            {
+                MagicCreatorAgentPopup.IsOpen = false;
+                _services.Shell.OpenSettings(SettingsTab.MagicWidgets);
+            };
+            MagicCreatorAgentListPanel.Children.Add(openSetBtn);
+            return;
+        }
+
+        string autoSub = readyClis.Count > 0 ? $"优先 {GetProviderShortName(readyClis[0].Provider)}" : "优先 agy";
+        AddMagicCreatorAgentOption(MagicProvider.Auto, "自动", autoSub, isReady: true, isSelected: selected == MagicProvider.Auto);
+
+        if (!clis.IsDefault)
+        {
+            foreach (var c in clis)
+            {
+                if (c.Provider == MagicProvider.OpenCode) continue;
+                bool ready = c.Availability == MagicAvailability.Ready;
+                string sub = ready ? (string.IsNullOrWhiteSpace(c.Version) ? "就绪" : c.Version) : c.StatusText;
+                AddMagicCreatorAgentOption(c.Provider, c.DisplayName, sub, ready, selected == c.Provider);
+            }
+        }
+    }
+
+    private void AddMagicCreatorAgentOption(MagicProvider provider, string title, string sub, bool isReady, bool isSelected)
+    {
+        var row = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(8, 6, 8, 6),
+            Margin = new Thickness(0, 1, 0, 1),
+            Background = isSelected ? FreezeBrush(Color.FromArgb(0x28, 0x3D, 0x7F, 0xFF)) : Brushes.Transparent,
+            Cursor = isReady ? Cursors.Hand : Cursors.Arrow,
+            Opacity = isReady ? 1.0 : 0.45
+        };
+
+        var dp = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+        var statusDot = new Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            Fill = isReady ? SuccessMint : MutedText,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 0, 0)
+        };
+        DockPanel.SetDock(statusDot, Dock.Right);
+        dp.Children.Add(statusDot);
+
+        var subTb = new TextBlock
+        {
+            Text = sub,
+            FontSize = 10.5,
+            Foreground = MutedText,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 0, 0)
+        };
+        DockPanel.SetDock(subTb, Dock.Right);
+        dp.Children.Add(subTb);
+
+        var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        left.Children.Add(new AgentBrandIcon
+        {
+            Provider = provider,
+            IconSize = 15,
+            Margin = new Thickness(0, 0, 8, 0)
+        });
+        left.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 12,
+            FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = PrimaryText,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        dp.Children.Add(left);
+
+        row.Child = dp;
+        if (isReady)
+        {
+            row.MouseEnter += (_, _) => { if (!isSelected) row.Background = TileHoverBg; };
+            row.MouseLeave += (_, _) => { row.Background = isSelected ? FreezeBrush(Color.FromArgb(0x28, 0x3D, 0x7F, 0xFF)) : Brushes.Transparent; };
+            row.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                MagicCreatorAgentPopup.IsOpen = false;
+                _skipRebuildForCreatorProvider = true;
+                _services.Config.Update(c => c.MagicWidgets.PreferredProvider = provider.ToString().ToLowerInvariant());
+                UpdateMagicCreatorAgentPill();
+            };
+        }
+
+        MagicCreatorAgentListPanel.Children.Add(row);
+    }
+
+    private void MagicCreatorRefreshClis_Click(object sender, RoutedEventArgs e)
+    {
+        _ = _services.AgentClis.DetectAsync(forceRefresh: true);
+    }
+
+    private void SyncMagicCreatorFooterState(string? transientError = null)
+    {
+        if (_magicCreatorIdleFooter == null || _magicCreatorCastingFooter == null || _magicCreatorNetAuthFooter == null) return;
+
+        if (_isMagicCreatorCasting)
+        {
+            _magicCreatorIdleFooter.Visibility = Visibility.Collapsed;
+            _magicCreatorNetAuthFooter.Visibility = Visibility.Collapsed;
+            _magicCreatorCastingFooter.Visibility = Visibility.Visible;
+            if (_magicCreatorInputBox != null) _magicCreatorInputBox.IsEnabled = false;
+            StartCreatorGlowPulse();
+        }
+        else if (_magicCreatorPendingNetDraft != null)
+        {
+            _magicCreatorIdleFooter.Visibility = Visibility.Collapsed;
+            _magicCreatorCastingFooter.Visibility = Visibility.Collapsed;
+            _magicCreatorNetAuthFooter.Visibility = Visibility.Visible;
+            if (_magicCreatorInputBox != null) _magicCreatorInputBox.IsEnabled = true;
+            var hosts = string.Join(", ", _magicCreatorPendingNetDraft.Permissions.ApprovedUrls.Select(u => u.Host).Distinct(StringComparer.OrdinalIgnoreCase));
+            if (_magicCreatorNetAuthText != null) _magicCreatorNetAuthText.Text = $"联网: {hosts}";
+            StopCreatorGlowPulse();
+        }
+        else
+        {
+            _magicCreatorCastingFooter.Visibility = Visibility.Collapsed;
+            _magicCreatorNetAuthFooter.Visibility = Visibility.Collapsed;
+            _magicCreatorIdleFooter.Visibility = Visibility.Visible;
+            if (_magicCreatorInputBox != null) _magicCreatorInputBox.IsEnabled = true;
+            StopCreatorGlowPulse();
+            if (!string.IsNullOrWhiteSpace(transientError))
+            {
+                ShowMagicCreatorBriefNotice(transientError, isWarning: true);
+            }
+        }
+    }
+
+    private void ShowMagicCreatorBriefNotice(string message, bool isWarning)
+    {
+        if (_magicCreatorStatusText == null || _magicCreatorCastingFooter == null || _magicCreatorIdleFooter == null) return;
+        _magicCreatorStatusText.Text = message;
+        _magicCreatorStatusText.Foreground = isWarning ? WarnAmber : SuccessMint;
+        if (_magicCreatorElapsedText != null) _magicCreatorElapsedText.Text = string.Empty;
+        _magicCreatorIdleFooter.Visibility = Visibility.Collapsed;
+        _magicCreatorCastingFooter.Visibility = Visibility.Visible;
+
+        var reset = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.6) };
+        reset.Tick += (_, _) =>
+        {
+            reset.Stop();
+            if (!_isMagicCreatorCasting && _magicCreatorPendingNetDraft == null)
+            {
+                if (_magicCreatorStatusText != null) _magicCreatorStatusText.Foreground = DropTargetLabelBrush;
+                SyncMagicCreatorFooterState();
+            }
+        };
+        reset.Start();
+    }
+
+    private void StartCreatorGlowPulse()
+    {
+        if (_magicCreatorGlowBorder == null) return;
+        _magicCreatorGlowBorder.Visibility = Visibility.Visible;
+        var pulse = new DoubleAnimation(0.28, 0.92, TimeSpan.FromMilliseconds(780))
+        {
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+        };
+        _magicCreatorGlowBorder.BeginAnimation(OpacityProperty, pulse);
+    }
+
+    private void StopCreatorGlowPulse()
+    {
+        if (_magicCreatorGlowBorder == null) return;
+        _magicCreatorGlowBorder.BeginAnimation(OpacityProperty, null);
+        _magicCreatorGlowBorder.Opacity = 0;
+        _magicCreatorGlowBorder.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task CastMagicFromDesktopCardAsync()
+    {
+        if (_isMagicCreatorCasting) return;
+        string prompt = (_magicCreatorInputBox?.Text ?? _magicCreatorPromptDraft).Trim();
+        if (string.IsNullOrEmpty(prompt))
+        {
+            _magicCreatorInputBox?.Focus();
+            return;
+        }
+
+        if (_magicCreatorPendingNetDraft != null)
+        {
+            _services.MagicWidgets.DiscardDraft(_magicCreatorPendingNetDraft.Ticket);
+            _magicCreatorPendingNetDraft = null;
+        }
+
+        _isMagicCreatorCasting = true;
+        _magicCreatorCts?.Dispose();
+        _magicCreatorCts = new CancellationTokenSource();
+        _magicCreatorWatch.Restart();
+        _magicCreatorElapsedTimer ??= CreateMagicCreatorElapsedTimer();
+        _magicCreatorElapsedTimer.Start();
+        if (_magicCreatorStatusText != null)
+        {
+            _magicCreatorStatusText.Text = "正在施法…";
+            _magicCreatorStatusText.Foreground = DropTargetLabelBrush;
+        }
+        if (_magicCreatorElapsedText != null) _magicCreatorElapsedText.Text = "0.0s";
+        SyncMagicCreatorFooterState();
+
+        var provider = GetMagicCreatorSelectedProvider();
+        var req = new MagicGenerateRequest(
+            RequestId: Guid.NewGuid(),
+            Provider: provider,
+            RequestedSize: null,
+            Requirement: prompt);
+
+        var progress = new Progress<MagicGenerationProgress>(p =>
+        {
+            if (!_isMagicCreatorCasting || _magicCreatorStatusText == null) return;
+            _magicCreatorStatusText.Text = p.Phase switch
+            {
+                MagicPhase.Repairing => "微调结构…",
+                MagicPhase.FallingBack => "切换引擎…",
+                MagicPhase.Validating => "安全校验…",
+                _ => p.ActiveProvider.HasValue ? $"施法中 ({GetProviderShortName(p.ActiveProvider.Value)})…" : "正在施法…"
+            };
+        });
+
+        try
+        {
+            var res = await _services.MagicWidgets.GenerateAsync(req, progress, _magicCreatorCts.Token);
+            _isMagicCreatorCasting = false;
+            _magicCreatorElapsedTimer?.Stop();
+            _magicCreatorWatch.Stop();
+
+            if (res.Outcome == MagicOutcome.Ok && res.Draft != null)
+            {
+                bool needsNetworkApproval = !res.Draft.Permissions.ApprovedUrls.IsDefaultOrEmpty;
+                if (needsNetworkApproval)
+                {
+                    _magicCreatorPendingNetDraft = res.Draft;
+                    SyncMagicCreatorFooterState();
+                }
+                else
+                {
+                    await CommitAndRevealMagicDraftAsync(res.Draft);
+                }
+            }
+            else if (res.Outcome == MagicOutcome.Cancelled)
+            {
+                SyncMagicCreatorFooterState();
+            }
+            else
+            {
+                SyncMagicCreatorFooterState(string.IsNullOrWhiteSpace(res.UserMessage) ? "生成失败，请重试" : res.UserMessage);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            _isMagicCreatorCasting = false;
+            _magicCreatorElapsedTimer?.Stop();
+            _magicCreatorWatch.Stop();
+            SyncMagicCreatorFooterState();
+        }
+        catch (Exception ex)
+        {
+            _isMagicCreatorCasting = false;
+            _magicCreatorElapsedTimer?.Stop();
+            _magicCreatorWatch.Stop();
+            SyncMagicCreatorFooterState(ex.Message);
+        }
+    }
+
+    private DispatcherTimer CreateMagicCreatorElapsedTimer()
+    {
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        t.Tick += (_, _) =>
+        {
+            if (_isMagicCreatorCasting && _magicCreatorElapsedText != null)
+            {
+                _magicCreatorElapsedText.Text = $"{_magicCreatorWatch.Elapsed.TotalSeconds:0.0}s";
+            }
+        };
+        return t;
+    }
+
+    private async Task CommitAndRevealMagicDraftAsync(MagicDraft draft)
+    {
+        // Capture creator card center BEFORE CommitAsync triggers synchronous RebuildCanvas()!
+        Point origin = new(ActualWidth * 0.65, ActualHeight * 0.45);
+        if (_magicCreatorCardFrame != null)
+        {
+            double cx = Canvas.GetLeft(_magicCreatorCardFrame);
+            double cy = Canvas.GetTop(_magicCreatorCardFrame);
+            if (!double.IsNaN(cx) && !double.IsNaN(cy))
+            {
+                origin = new Point(cx + _magicCreatorCardFrame.Width * 0.5, cy + _magicCreatorCardFrame.Height * 0.5);
+            }
+        }
+
+        _pendingMagicReveal = (draft.WidgetId, origin, draft.AccentColor);
+        _magicCreatorPromptDraft = string.Empty;
+
+        var commitRes = await _services.MagicWidgets.CommitAsync(new MagicCommitRequest(draft.Ticket, EnableWidgetsIfDisabled: true));
+        if (commitRes.Outcome != MagicOutcome.Ok)
+        {
+            _pendingMagicReveal = null;
+            SyncMagicCreatorFooterState(commitRes.ErrorMessage ?? "添加失败");
+        }
+    }
+
+    /// <summary>
+    /// Pure WPF hardware-accelerated magical reveal: origin aurora ring + 8 stardust sparks + curved arc flight + BackEase elastic landing.
+    /// Automatically cleans up every temporary element on completion -> 0.00% idle CPU/GPU.
+    /// </summary>
+    private void PlayMagicMaterializeAnimation(Border targetCard, Point originCenter, double targetLeft, double targetTop, double cardW, double cardH, string accentHex)
+    {
+        Color accentColor = MagicWidgetRenderer.ParseHexColor(accentHex, Color.FromRgb(0x3D, 0x7F, 0xFF));
+        Brush accentBrush = FreezeBrush(accentColor);
+        Brush glowFill = FreezeBrush(Color.FromArgb(0x28, accentColor.R, accentColor.G, accentColor.B));
+
+        // 1. Origin expanding stardust ring pulse at Creator Card center
+        var ringScale = new ScaleTransform(0.6, 0.6);
+        var ring = new Ellipse
+        {
+            Width = 52,
+            Height = 52,
+            Stroke = accentBrush,
+            StrokeThickness = 2.0,
+            Fill = glowFill,
+            IsHitTestVisible = false,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = ringScale
+        };
+        Canvas.SetLeft(ring, originCenter.X - 26);
+        Canvas.SetTop(ring, originCenter.Y - 26);
+        System.Windows.Controls.Panel.SetZIndex(ring, 9100);
+        DesktopCanvas.Children.Add(ring);
+
+        var ringDur = TimeSpan.FromMilliseconds(420);
+        var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
+        ringScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.6, 3.2, ringDur) { EasingFunction = easeOut });
+        ringScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.6, 3.2, ringDur) { EasingFunction = easeOut });
+        var ringFade = new DoubleAnimation(0.9, 0.0, ringDur) { EasingFunction = easeOut };
+        ringFade.Completed += (_, _) => DesktopCanvas.Children.Remove(ring);
+        ring.BeginAnimation(OpacityProperty, ringFade);
+
+        // 2. 8 subtle glowing stardust sparks bursting from Creator Card center
+        for (int i = 0; i < 8; i++)
+        {
+            double angle = i * (Math.PI * 2.0 / 8.0) + 0.25;
+            double dist = 42.0 + (i % 2) * 18.0;
+            var sparkTx = new TranslateTransform(0, 0);
+            var spark = new Ellipse
+            {
+                Width = 4.5,
+                Height = 4.5,
+                Fill = i % 2 == 0 ? PrimaryText : accentBrush,
+                IsHitTestVisible = false,
+                RenderTransform = sparkTx
+            };
+            Canvas.SetLeft(spark, originCenter.X - 2.25);
+            Canvas.SetTop(spark, originCenter.Y - 2.25);
+            System.Windows.Controls.Panel.SetZIndex(spark, 9150);
+            DesktopCanvas.Children.Add(spark);
+
+            var sDur = TimeSpan.FromMilliseconds(380 + (i % 3) * 45);
+            sparkTx.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, Math.Cos(angle) * dist, sDur) { EasingFunction = easeOut });
+            sparkTx.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, Math.Sin(angle) * dist, sDur) { EasingFunction = easeOut });
+            var sFade = new DoubleAnimation(0.95, 0.0, sDur);
+            var sparkRef = spark;
+            sFade.Completed += (_, _) => DesktopCanvas.Children.Remove(sparkRef);
+            spark.BeginAnimation(OpacityProperty, sFade);
+        }
+
+        // 3. Curved arc flight + elastic materialization of the real newly-mounted Magic Widget
+        double targetCenterX = targetLeft + cardW * 0.5;
+        double targetCenterY = targetTop + cardH * 0.5;
+        double dx = originCenter.X - targetCenterX;
+        double dy = originCenter.Y - targetCenterY;
+
+        var scaleTf = new ScaleTransform(0.22, 0.22);
+        var transTf = new TranslateTransform(dx, dy);
+        var group = new TransformGroup();
+        group.Children.Add(scaleTf);
+        group.Children.Add(transTf);
+
+        targetCard.RenderTransformOrigin = new Point(0.5, 0.5);
+        targetCard.RenderTransform = group;
+        targetCard.Opacity = 0.0;
+        System.Windows.Controls.Panel.SetZIndex(targetCard, 9000);
+
+        var flightDur = TimeSpan.FromMilliseconds(540);
+        var backEase = new BackEase { Amplitude = 0.30, EasingMode = EasingMode.EaseOut };
+
+        var animX = new DoubleAnimation(dx, 0.0, flightDur) { EasingFunction = easeOut };
+        var animY = new DoubleAnimationUsingKeyFrames();
+        animY.KeyFrames.Add(new DiscreteDoubleKeyFrame(dy, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        animY.KeyFrames.Add(new EasingDoubleKeyFrame(dy * 0.35 - 28.0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(240)), easeOut));
+        animY.KeyFrames.Add(new EasingDoubleKeyFrame(0.0, KeyTime.FromTimeSpan(flightDur), easeOut));
+
+        var animSx = new DoubleAnimation(0.22, 1.0, flightDur) { EasingFunction = backEase };
+        var animSy = new DoubleAnimation(0.22, 1.0, flightDur) { EasingFunction = backEase };
+        var animOp = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = easeOut };
+
+        animSx.Completed += (_, _) =>
+        {
+            // Release all temporary animation clocks so idle CPU/GPU = 0.00%
+            targetCard.RenderTransform = null;
+            targetCard.BeginAnimation(OpacityProperty, null);
+            targetCard.Opacity = 1.0;
+            System.Windows.Controls.Panel.SetZIndex(targetCard, 0);
+
+            // Brief luminous landing halo pulse around settled widget
+            var halo = new Border
+            {
+                Width = cardW,
+                Height = cardH,
+                CornerRadius = new CornerRadius(21),
+                BorderBrush = accentBrush,
+                BorderThickness = new Thickness(2),
+                IsHitTestVisible = false,
+                Opacity = 0.85
+            };
+            Canvas.SetLeft(halo, targetLeft);
+            Canvas.SetTop(halo, targetTop);
+            System.Windows.Controls.Panel.SetZIndex(halo, 9050);
+            DesktopCanvas.Children.Add(halo);
+
+            var haloFade = new DoubleAnimation(0.85, 0.0, TimeSpan.FromMilliseconds(320)) { EasingFunction = easeOut };
+            haloFade.Completed += (_, _) => DesktopCanvas.Children.Remove(halo);
+            halo.BeginAnimation(OpacityProperty, haloFade);
+        };
+
+        transTf.BeginAnimation(TranslateTransform.XProperty, animX);
+        transTf.BeginAnimation(TranslateTransform.YProperty, animY);
+        scaleTf.BeginAnimation(ScaleTransform.ScaleXProperty, animSx);
+        scaleTf.BeginAnimation(ScaleTransform.ScaleYProperty, animSy);
+        targetCard.BeginAnimation(OpacityProperty, animOp);
     }
 
     // ==================== LIVE DATA UPDATERS (Minimal Dirty Repaint) ====================

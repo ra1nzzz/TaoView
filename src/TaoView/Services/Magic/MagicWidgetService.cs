@@ -837,6 +837,15 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
 
                 var plan = compiled.Value;
                 var state = _store.LoadStateOrDefault(id, plan, nowUtc);
+                bool wasRendererCctorBug = !string.IsNullOrEmpty(meta.TrippedReason) &&
+                    (meta.TrippedReason.Contains("type initializer for 'TaoView.Controls.Magic.MagicWidgetRenderer'", StringComparison.OrdinalIgnoreCase) ||
+                     meta.TrippedReason.Contains("TypeInitializationException", StringComparison.OrdinalIgnoreCase));
+                if (wasRendererCctorBug)
+                {
+                    meta.TrippedDigest = null;
+                    meta.TrippedReason = null;
+                    _store.SaveMetaSafe(id, meta);
+                }
                 bool tripped = !string.IsNullOrEmpty(meta.TrippedDigest) &&
                                string.Equals(meta.TrippedDigest, plan.Digest, StringComparison.OrdinalIgnoreCase);
 

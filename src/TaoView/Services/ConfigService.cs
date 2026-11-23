@@ -272,10 +272,10 @@ public sealed class ConfigService : IConfigService
         {
             // Copy-on-write snapshot so background threads iterating Current.Widgets.Cards never race with mutations
             var cardsCopy = new List<DesktopCardConfig>(cfg.Widgets.Cards);
-            // Ensure opt-in v2.1 AI/Herdr widgets exist in config (strictly disabled by default) without disturbing existing layout
+            // Ensure opt-in AI/Herdr & MagicCreator widgets exist in config (strictly disabled by default) without disturbing existing layout
             foreach (var defCard in DefaultConfigFactory.CreateDefaultV2Cards())
             {
-                if (defCard.Type is WidgetCardType.HerdrQuota or WidgetCardType.HerdrAgents or WidgetCardType.CodingTokens)
+                if (defCard.Type is WidgetCardType.HerdrQuota or WidgetCardType.HerdrAgents or WidgetCardType.CodingTokens or WidgetCardType.MagicCreator)
                 {
                     if (!cardsCopy.Any(c => c.Type == defCard.Type))
                     {

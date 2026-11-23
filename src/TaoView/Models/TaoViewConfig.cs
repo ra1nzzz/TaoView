@@ -47,7 +47,10 @@ public enum WidgetCardType
     Weather,
 
     // Custom AI-generated declarative native Magic widget
-    MagicWidget
+    MagicWidget,
+
+    // Optional on-desktop Magic Widget creator card (disabled by default)
+    MagicCreator
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -326,7 +329,9 @@ public static class DefaultConfigFactory
         // Optional AI / Herdr & Coding Agent widgets (strictly disabled by default)
         new() { Id = "card-herdr-quota", Type = WidgetCardType.HerdrQuota, Enabled = false, PageId = 0, Col = -17, Row = 27, SpanCols = 17, SpanRows = 8, Width = 295, Height = 139, Opacity = 0.75 },
         new() { Id = "card-herdr-agents", Type = WidgetCardType.HerdrAgents, Enabled = false, PageId = 0, Col = -17, Row = 36, SpanCols = 17, SpanRows = 8, Width = 295, Height = 139, Opacity = 0.75 },
-        new() { Id = "card-coding-tokens", Type = WidgetCardType.CodingTokens, Enabled = false, PageId = 0, Col = -35, Row = 27, SpanCols = 17, SpanRows = 8, Width = 295, Height = 139, Opacity = 0.75 }
+        new() { Id = "card-coding-tokens", Type = WidgetCardType.CodingTokens, Enabled = false, PageId = 0, Col = -35, Row = 27, SpanCols = 17, SpanRows = 8, Width = 295, Height = 139, Opacity = 0.75 },
+        // Optional on-desktop Magic Widget creator card (strictly disabled by default)
+        new() { Id = "card-magic-creator", Type = WidgetCardType.MagicCreator, Enabled = false, PageId = 0, Col = -35, Row = 18, SpanCols = 17, SpanRows = 8, Width = 295, Height = 139, Opacity = 0.75 }
     };
 
     public static List<PinnedAppItem> CreateDefaultV2PinnedApps()
