@@ -1,0 +1,1072 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using TaoView.Controls;
+using TaoView.Models;
+using TaoView.Native;
+using TaoView.Services;
+using Brush = System.Windows.Media.Brush;
+using Brushes = System.Windows.Media.Brushes;
+using Color = System.Windows.Media.Color;
+using Cursors = System.Windows.Input.Cursors;
+using HorizontalAlignment = System.Windows.HorizontalAlignment;
+using Image = System.Windows.Controls.Image;
+using MouseEventArgs = System.Windows.Input.MouseEventArgs;
+using Path = System.IO.Path;
+using Point = System.Windows.Point;
+using VerticalAlignment = System.Windows.VerticalAlignment;
+
+namespace TaoView.Views;
+
+public partial class DockWindow : Window
+{
+    private readonly ITaoViewServices _services;
+    private readonly List<DockSlot> _slots = new();
+    private readonly Stopwatch _animClock = Stopwatch.StartNew();
+    private readonly DispatcherTimer _autoHideDelayTimer;
+
+    private bool _isPointerOverDock;
+    private double _pointerXInPanel;
+    private bool _isPhysicsLoopRunning;
+    private double _lastTickSec;
+    private bool _isAutoHidden;
+    private bool _isSlidOut;
+    private bool _isNativeTrayVisible;
+    private DockSlot? _hoveredSlot;
+    private string _lastDockSignature = string.Empty;
+
+    private Border? _startTileBorder;
+    private Border? _trayTileBorder;
+    private MorphIcon? _trayMorphIcon;
+    private Ellipse? _trayActivityDot;
+
+    // 1:1 Honor Magic 视界 Liquid Glass Squircle tokens for special tiles (Start / Tray) + Pure White 2-State Indicators
+    private static readonly Brush SpecialLiquidGlassBg = FreezeBrush(Color.FromArgb(0x2F, 0x88, 0x88, 0x88));
+    private static readonly Brush SpecialLiquidGlassRim = FreezeRimGradient();
+    private static readonly Brush StartActiveBg = FreezeBrush(Color.FromArgb(0x5C, 0x3D, 0x7F, 0xFF));
+    private static readonly Brush ActivePillBrush = FreezeBrush(Color.FromRgb(0xFF, 0xFF, 0xFF));
+    private static readonly Brush RunningDotBrush = FreezeBrush(Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush DividerBrush = FreezeBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush TrayBadgeBlue = FreezeBrush(Color.FromRgb(0x3D, 0x7F, 0xFF));
+    private static readonly Brush WhiteBrush = FreezeBrush(Color.FromRgb(0xFF, 0xFF, 0xFF));
+    private static readonly Brush SoftHoverAuraBrush = FreezeHoverAura();
+
+    private sealed class DockSlot
+    {
+        public required string SlotKey { get; init; }
+        public required Grid Container { get; init; }
+        public required Border IconTile { get; init; }
+        public required Border HoverGlow { get; init; }
+        public required ScaleTransform Scale { get; init; }
+        public required TranslateTransform Translate { get; init; }
+        public required string Label { get; init; }
+        public PinnedAppItem? PinnedItem { get; init; }
+        public WindowItem? PrimaryWindow { get; init; }
+        public List<nint> MatchedHwnds { get; init; } = new();
+        public double BaseSlotWidth { get; init; }
+        public double CurrentScale { get; set; } = 1.0;
+        public double TargetScale { get; set; } = 1.0;
+        public double BounceStartSec { get; set; } = -10.0;
+    }
+
+    public DockWindow(ITaoViewServices services)
+    {
+        _services = services;
+        InitializeComponent();
+
+        DockNoiseLayer.Background = FrostedNoiseHelper.NoiseBrush;
+
+        _autoHideDelayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+        _autoHideDelayTimer.Tick += (_, _) =>
+        {
+            _autoHideDelayTimer.Stop();
+            UpdateAutoHideVisualState();
+        };
+
+        _services.Genie.RegisterIconBoundsProvider(GetIconBoundsScreenDip);
+
+        _services.Config.ConfigChanged += OnConfigChanged;
+        _services.Windows.WindowsChanged += OnWindowsChanged;
+        _services.Shell.PrimaryDisplayChanged += OnPrimaryDisplayChanged;
+        _services.Shell.DockAutoHideChanged += OnDockAutoHideChanged;
+        _services.Tray.ActivityBadgeChanged += OnTrayActivityBadgeChanged;
+        _services.Tray.NativeOverflowVisibleChanged += OnNativeOverflowVisibleChanged;
+
+        _isAutoHidden = _services.Shell.IsDockAutoHidden;
+        _isNativeTrayVisible = _services.Tray.IsNativeOverflowVisible;
+        ApplyDisplayAndConfig();
+        RebuildDockItems();
+        UpdateAutoHideVisualState(instant: true);
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        var hwnd = DwmGlassHelper.GetHwnd(this);
+        DwmGlassHelper.SetToolWindow(hwnd, noActivate: true);
+        DwmGlassHelper.ApplyWin11DarkMode(hwnd, true);
+        // NOTE: Strictly NO rectangular EnableAcrylicBlur on DockWindow (transparent magnification headroom above pill!)
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        StopPhysicsLoop();
+        _autoHideDelayTimer.Stop();
+        _services.Config.ConfigChanged -= OnConfigChanged;
+        _services.Windows.WindowsChanged -= OnWindowsChanged;
+        _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
+        _services.Shell.DockAutoHideChanged -= OnDockAutoHideChanged;
+        _services.Tray.ActivityBadgeChanged -= OnTrayActivityBadgeChanged;
+        _services.Tray.NativeOverflowVisibleChanged -= OnNativeOverflowVisibleChanged;
+        base.OnClosed(e);
+    }
+
+    private void OnConfigChanged(TaoViewConfig cfg) => Dispatcher.BeginInvoke(() =>
+    {
+        ApplyDisplayAndConfig();
+        RebuildDockItems();
+        UpdateAutoHideVisualState();
+    });
+
+    private void OnWindowsChanged(IReadOnlyList<WindowItem> windows) => Dispatcher.BeginInvoke(RebuildDockItems);
+    private void OnPrimaryDisplayChanged(DisplayInfo info) => Dispatcher.BeginInvoke(ApplyDisplayAndConfig);
+
+    private void OnDockAutoHideChanged(bool hidden) => Dispatcher.BeginInvoke(() =>
+    {
+        _isAutoHidden = hidden;
+        UpdateAutoHideVisualState();
+    });
+
+    private void OnTrayActivityBadgeChanged(bool hasActivity) => Dispatcher.BeginInvoke(() =>
+    {
+        if (_trayActivityDot != null)
+        {
+            _trayActivityDot.Visibility = hasActivity ? Visibility.Visible : Visibility.Collapsed;
+        }
+    });
+
+    private void OnNativeOverflowVisibleChanged(bool visible) => Dispatcher.BeginInvoke(() =>
+    {
+        _isNativeTrayVisible = visible;
+        if (_trayMorphIcon != null) _trayMorphIcon.IconName = visible ? "X" : "ChevronUp";
+        if (_trayTileBorder != null) _trayTileBorder.Background = visible ? StartActiveBg : SpecialLiquidGlassBg;
+
+        if (visible)
+        {
+            _autoHideDelayTimer.Stop();
+            _services.Shell.NotifyDockInteraction(true);
+            HideTooltip();
+            UpdateAutoHideVisualState();
+        }
+        else if (!_isPointerOverDock)
+        {
+            _services.Shell.NotifyDockInteraction(false);
+            _autoHideDelayTimer.Stop();
+            _autoHideDelayTimer.Start();
+        }
+    });
+
+    /// <summary>
+    /// Returns the screen DIP bounds of the Dock icon representing the given window handle (or Dock pill center fallback).
+    /// </summary>
+    public Rect? GetIconBoundsScreenDip(nint hwnd)
+    {
+        try
+        {
+            if (!IsLoaded || Visibility != Visibility.Visible) return null;
+
+            var slot = _slots.FirstOrDefault(s => s.PrimaryWindow?.Hwnd == hwnd || s.MatchedHwnds.Contains(hwnd));
+            FrameworkElement target = slot?.IconTile ?? (FrameworkElement)DockPillBorder;
+            var rect = GetElementScreenDipRect(target);
+            if (rect == null) return null;
+
+            if (slot == null)
+            {
+                double cx = rect.Value.Left + rect.Value.Width * 0.5;
+                double cy = rect.Value.Top + rect.Value.Height * 0.5;
+                double sz = Math.Clamp(_services.Config.Current.Dock.IconSize, 36, 64);
+                return new Rect(cx - sz * 0.5, cy - sz * 0.5, sz, sz);
+            }
+
+            return rect;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static Rect? GetElementScreenDipRect(FrameworkElement el)
+    {
+        if (el.ActualWidth <= 0 || el.ActualHeight <= 0) return null;
+        var source = PresentationSource.FromVisual(el);
+        if (source?.CompositionTarget == null) return null;
+
+        Point tlPx = el.PointToScreen(new Point(0, 0));
+        Point brPx = el.PointToScreen(new Point(el.ActualWidth, el.ActualHeight));
+        Matrix fromDev = source.CompositionTarget.TransformFromDevice;
+        return new Rect(fromDev.Transform(tlPx), fromDev.Transform(brPx));
+    }
+
+    private void ApplyDisplayAndConfig()
+    {
+        var cfg = _services.Config.Current;
+        var dock = cfg.Dock;
+        Visibility = dock.Enabled ? Visibility.Visible : Visibility.Collapsed;
+
+        double iconSize = Math.Clamp(dock.IconSize, 36, 64);
+        double maxScale = dock.EnableMagnification ? Math.Clamp(dock.MagnificationScale, 1.0, 1.75) : 1.0;
+        double bottomMargin = Math.Max(4, dock.BottomMargin);
+
+        DockSlideContainer.Margin = new Thickness(0, 0, 0, bottomMargin);
+        double desiredTipBottom = Math.Round(iconSize * maxScale + 20);
+        if (ActualHeight > 44)
+        {
+            desiredTipBottom = Math.Min(desiredTipBottom, Math.Max(48, ActualHeight - bottomMargin - 34));
+        }
+        HoverTooltipBorder.Margin = new Thickness(0, 0, 0, desiredTipBottom);
+
+        // L2 Neutral Smoked Charcoal capsule gradient
+        byte alphaTop = (byte)Math.Clamp((int)(cfg.General.GlassOpacity * 240 + 48), 185, 232);
+        byte alphaBot = (byte)Math.Clamp((int)(cfg.General.GlassOpacity * 250 + 52), 196, 240);
+        var grad = new LinearGradientBrush(
+            Color.FromArgb(alphaTop, 0x16, 0x16, 0x18),
+            Color.FromArgb(alphaBot, 0x12, 0x12, 0x14),
+            new Point(0, 0), new Point(0, 1));
+        grad.Freeze();
+        DockPillBorder.Background = grad;
+    }
+
+    private string ComputeDockSignature(DockSettings dock, IReadOnlyList<WindowItem> running)
+    {
+        var sb = new System.Text.StringBuilder(256);
+        sb.Append(dock.IconSize).Append('|')
+          .Append(dock.ShowRunningIndicator).Append('|')
+          .Append(dock.ShowSystemShortcuts).Append('|')
+          .Append(dock.ShowStartButton).Append('|')
+          .Append(dock.ShowTrayButton).Append(';');
+        foreach (var p in dock.PinnedApps)
+            sb.Append(p.Id).Append(':').Append((int)p.Kind).Append(':').Append(p.Name).Append(',');
+        sb.Append(';');
+        foreach (var w in running)
+            sb.Append(w.Hwnd).Append(':').Append(w.IsActive ? 1 : 0).Append(w.IsMinimized ? 1 : 0).Append(':').Append(w.Title).Append(',');
+        return sb.ToString();
+    }
+
+    private void RebuildDockItems()
+    {
+        var cfg = _services.Config.Current;
+        var dock = cfg.Dock;
+        double iconSize = Math.Clamp(dock.IconSize, 36, 64);
+        var running = _services.Windows.RunningWindows;
+
+        string sig = ComputeDockSignature(dock, running);
+        if (sig == _lastDockSignature && _slots.Count > 0)
+        {
+            return;
+        }
+        _lastDockSignature = sig;
+
+        var prevScales = _slots.ToDictionary(s => s.SlotKey, s => s.CurrentScale, StringComparer.Ordinal);
+        string? prevHoveredKey = _hoveredSlot?.SlotKey;
+
+        DockItemsPanel.Children.Clear();
+        _slots.Clear();
+        _hoveredSlot = null;
+        _startTileBorder = null;
+        _trayTileBorder = null;
+        _trayMorphIcon = null;
+        _trayActivityDot = null;
+        if (!_isPointerOverDock) HideTooltip();
+
+        // ===== 1. LEFT ANCHOR: START MENU SLOT =====
+        if (dock.ShowStartButton)
+        {
+            var startPin = new PinnedAppItem { Id = "sys-start", Name = "开始菜单", Kind = PinnedItemKind.StartMenu };
+            AddSpecialActionSlot("sys:start", "开始菜单", startPin, iconSize, prevScales);
+            DockItemsPanel.Children.Add(CreateDivider(iconSize));
+        }
+
+        // ===== 2. PINNED APPS (with 1:1 IconCompositor Liquid Glass Squircle Tiles!) =====
+        var appPins = dock.PinnedApps.Where(p => p.Kind is PinnedItemKind.App or PinnedItemKind.Folder or PinnedItemKind.WindowsSettings).ToList();
+        var sysPins = dock.PinnedApps.Where(p => p.Kind is PinnedItemKind.ThisPC or PinnedItemKind.RecycleBin).ToList();
+        var claimedHwnds = new HashSet<nint>();
+
+        foreach (var pin in appPins)
+        {
+            var matched = MatchRunningWindows(pin, running, claimedHwnds);
+            foreach (var w in matched) claimedHwnds.Add(w.Hwnd);
+
+            var primary = matched.FirstOrDefault(w => w.IsActive) ?? matched.FirstOrDefault();
+            ImageSource? icon = pin.Kind == PinnedItemKind.WindowsSettings
+                ? (_services.Windows.GetWindowsSettingsIcon() ?? primary?.Icon)
+                : (primary?.Icon ?? _services.Windows.GetIconForPath(pin.IconPath ?? pin.ExecutablePath, 128));
+
+            string label = primary != null && !string.IsNullOrWhiteSpace(primary.Title)
+                ? $"{pin.Name} · {primary.Title}"
+                : pin.Name;
+
+            AddAppDockSlot($"pin:{pin.Id}", label, icon, pin, primary, matched.Select(m => m.Hwnd).ToList(), iconSize, dock.ShowRunningIndicator, prevScales);
+        }
+
+        // ===== 3. UNPINNED RUNNING WINDOWS =====
+        var unpinnedRunning = running.Where(w => !claimedHwnds.Contains(w.Hwnd)).ToList();
+        if (unpinnedRunning.Count > 0 && appPins.Count > 0)
+        {
+            DockItemsPanel.Children.Add(CreateDivider(iconSize));
+        }
+
+        foreach (var win in unpinnedRunning)
+        {
+            var icon = win.Icon ?? _services.Windows.GetIconForPath(win.ExecutablePath, 128);
+            string label = string.IsNullOrWhiteSpace(win.Title) ? win.ProcessName : win.Title;
+            AddAppDockSlot($"hwnd:{win.Hwnd}", label, icon, null, win, new List<nint> { win.Hwnd }, iconSize, dock.ShowRunningIndicator, prevScales);
+        }
+
+        // ===== 4. SYSTEM SHORTCUTS (This PC + Recycle Bin) + RIGHT TAIL NATIVE TRAY VIEWER =====
+        bool hasRightCluster = dock.ShowSystemShortcuts || dock.ShowTrayButton;
+        if (hasRightCluster && DockItemsPanel.Children.Count > 0)
+        {
+            DockItemsPanel.Children.Add(CreateDivider(iconSize));
+        }
+
+        if (dock.ShowSystemShortcuts)
+        {
+            if (sysPins.Count == 0)
+            {
+                sysPins.Add(new PinnedAppItem { Id = "sys-pc", Name = "此电脑", ExecutablePath = "shell:MyComputerFolder", Kind = PinnedItemKind.ThisPC });
+                sysPins.Add(new PinnedAppItem { Id = "sys-trash", Name = "回收站", ExecutablePath = "shell:RecycleBinFolder", Kind = PinnedItemKind.RecycleBin });
+            }
+
+            foreach (var sys in sysPins)
+            {
+                var icon = _services.Windows.GetIconForPath(sys.IconPath ?? sys.ExecutablePath, 128);
+                AddAppDockSlot($"sys:{sys.Id}", sys.Name, icon, sys, null, new List<nint>(), iconSize, showIndicator: false, prevScales);
+            }
+        }
+
+        if (dock.ShowTrayButton)
+        {
+            var trayPin = new PinnedAppItem { Id = "sys-tray", Name = "系统托盘图标", Kind = PinnedItemKind.TrayDrawer };
+            AddSpecialActionSlot("sys:tray", "系统托盘图标", trayPin, iconSize, prevScales);
+        }
+
+        if (_isPointerOverDock && prevHoveredKey != null)
+        {
+            _hoveredSlot = _slots.FirstOrDefault(s => s.SlotKey == prevHoveredKey);
+        }
+    }
+
+    private static List<WindowItem> MatchRunningWindows(PinnedAppItem pin, IReadOnlyList<WindowItem> running, HashSet<nint> claimed)
+    {
+        var list = new List<WindowItem>();
+        if (pin.Kind == PinnedItemKind.WindowsSettings)
+        {
+            foreach (var w in running)
+            {
+                if (claimed.Contains(w.Hwnd)) continue;
+                if (string.Equals(w.ProcessName, "SystemSettings", StringComparison.OrdinalIgnoreCase))
+                    list.Add(w);
+            }
+            return list;
+        }
+
+        string pinExeName = string.IsNullOrWhiteSpace(pin.ExecutablePath)
+            ? string.Empty
+            : Path.GetFileNameWithoutExtension(pin.ExecutablePath);
+
+        foreach (var w in running)
+        {
+            if (claimed.Contains(w.Hwnd)) continue;
+
+            bool isMatch =
+                (!string.IsNullOrEmpty(w.PinnedId) && string.Equals(w.PinnedId, pin.Id, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(pin.ExecutablePath) && string.Equals(w.ExecutablePath, pin.ExecutablePath, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(pinExeName) && string.Equals(w.ProcessName, pinExeName, StringComparison.OrdinalIgnoreCase));
+
+            if (isMatch) list.Add(w);
+        }
+
+        return list;
+    }
+
+    private void AddSpecialActionSlot(string slotKey, string label, PinnedAppItem item, double iconSize, Dictionary<string, double> prevScales)
+    {
+        double slotBaseWidth = Math.Max(iconSize + 14.5, 62.5);
+        double initScale = prevScales.TryGetValue(slotKey, out double ps) ? ps : 1.0;
+        var scale = new ScaleTransform(initScale, initScale);
+        var translate = new TranslateTransform(0.0, -(initScale - 1.0) * iconSize * 0.14);
+        var tg = new TransformGroup();
+        tg.Children.Add(scale);
+        tg.Children.Add(translate);
+
+        var container = new Grid
+        {
+            Width = slotBaseWidth + iconSize * (initScale - 1.0) * 0.85,
+            Height = iconSize + 14,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Cursor = Cursors.Hand,
+            Background = Brushes.Transparent
+        };
+
+        var hoverGlow = new Border
+        {
+            Width = iconSize + 6,
+            Height = iconSize + 6,
+            CornerRadius = new CornerRadius(iconSize * 0.29),
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, 7),
+            Background = SoftHoverAuraBrush,
+            Opacity = 0,
+            IsHitTestVisible = false
+        };
+
+        // Match IconCompositor's 90% inner Squircle tile size & anisotropic glass rim so Start/Tray harmonize 1:1 with app icons
+        double glassTileSz = Math.Round(iconSize * 0.94);
+        var tile = new Border
+        {
+            Width = glassTileSz,
+            Height = glassTileSz,
+            CornerRadius = new CornerRadius(Math.Round(glassTileSz * 0.27)),
+            VerticalAlignment = VerticalAlignment.Bottom,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 11),
+            Background = (item.Kind == PinnedItemKind.TrayDrawer && _isNativeTrayVisible) ? StartActiveBg : SpecialLiquidGlassBg,
+            BorderBrush = SpecialLiquidGlassRim,
+            BorderThickness = new Thickness(1),
+            RenderTransformOrigin = new Point(0.5, 1.0),
+            RenderTransform = tg
+        };
+
+        if (item.Kind == PinnedItemKind.StartMenu)
+        {
+            _startTileBorder = tile;
+            tile.Child = new MorphIcon
+            {
+                IconName = "WindowsStart",
+                IconSize = 21,
+                StrokeThickness = 1.6,
+                Foreground = WhiteBrush,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+        else // TrayDrawer -> 1:1 Native Windows 11 Overflow Flyout anchored above Dock!
+        {
+            _trayTileBorder = tile;
+            var grid = new Grid();
+            _trayMorphIcon = new MorphIcon
+            {
+                IconName = _isNativeTrayVisible ? "X" : "ChevronUp",
+                IconSize = 19,
+                StrokeThickness = 1.7,
+                Foreground = WhiteBrush,
+                Spring = MorphSpring.Snappy,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _trayActivityDot = new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = TrayBadgeBlue,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 5, 5, 0),
+                Visibility = _services.Tray.HasActivityBadge ? Visibility.Visible : Visibility.Collapsed
+            };
+            grid.Children.Add(_trayMorphIcon);
+            grid.Children.Add(_trayActivityDot);
+            tile.Child = grid;
+        }
+
+        container.Children.Add(hoverGlow);
+        container.Children.Add(tile);
+
+        var slot = new DockSlot
+        {
+            SlotKey = slotKey,
+            Container = container,
+            IconTile = tile,
+            HoverGlow = hoverGlow,
+            Scale = scale,
+            Translate = translate,
+            Label = label,
+            PinnedItem = item,
+            BaseSlotWidth = slotBaseWidth,
+            CurrentScale = initScale
+        };
+
+        container.MouseLeftButtonUp += async (_, e) =>
+        {
+            e.Handled = true;
+            TriggerBounce(slot);
+            if (item.Kind == PinnedItemKind.StartMenu)
+            {
+                PulseStartBackplate();
+                _services.Tray.ToggleStartMenu();
+            }
+            else if (item.Kind == PinnedItemKind.TrayDrawer)
+            {
+                await ToggleNativeSystemTrayAsync();
+            }
+        };
+
+        _slots.Add(slot);
+        DockItemsPanel.Children.Add(container);
+    }
+
+    private async Task ToggleNativeSystemTrayAsync()
+    {
+        _services.Tray.ClearActivityBadge();
+        var btnRect = _trayTileBorder != null ? GetElementScreenDipRect(_trayTileBorder) : null;
+        var pillRect = GetElementScreenDipRect(DockPillBorder);
+
+        // Anchor horizontally to the Tray button center, and vertically to DockPillBorder's top edge!
+        Rect anchor;
+        if (btnRect.HasValue && pillRect.HasValue)
+        {
+            anchor = new Rect(btnRect.Value.Left, pillRect.Value.Top, btnRect.Value.Width, pillRect.Value.Height);
+        }
+        else if (btnRect.HasValue)
+        {
+            anchor = btnRect.Value;
+        }
+        else
+        {
+            anchor = new Rect(Left + Width - 80, Top + ActualHeight - 78, 48, 72);
+        }
+
+        await _services.Tray.ToggleNativeOverflowFlyoutAsync(anchor);
+    }
+
+    private void PulseStartBackplate()
+    {
+        if (_startTileBorder == null) return;
+        _startTileBorder.Background = StartActiveBg;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(360) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (_startTileBorder != null) _startTileBorder.Background = SpecialLiquidGlassBg;
+        };
+        timer.Start();
+    }
+
+    private void AddAppDockSlot(
+        string slotKey,
+        string label,
+        ImageSource? icon,
+        PinnedAppItem? pinned,
+        WindowItem? runningWin,
+        List<nint> matchedHwnds,
+        double iconSize,
+        bool showIndicator,
+        Dictionary<string, double> prevScales)
+    {
+        double slotBaseWidth = Math.Max(iconSize + 14.5, 62.5);
+        double initScale = prevScales.TryGetValue(slotKey, out double ps) ? ps : 1.0;
+        var scale = new ScaleTransform(initScale, initScale);
+        var translate = new TranslateTransform(0.0, -(initScale - 1.0) * iconSize * 0.14);
+        var tg = new TransformGroup();
+        tg.Children.Add(scale);
+        tg.Children.Add(translate);
+
+        var container = new Grid
+        {
+            Width = slotBaseWidth + iconSize * (initScale - 1.0) * 0.85,
+            Height = iconSize + 14,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Cursor = Cursors.Hand,
+            Background = Brushes.Transparent
+        };
+
+        var hoverGlow = new Border
+        {
+            Width = iconSize + 6,
+            Height = iconSize + 6,
+            CornerRadius = new CornerRadius(iconSize * 0.29),
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, 7),
+            Background = SoftHoverAuraBrush,
+            Opacity = 0,
+            IsHitTestVisible = false
+        };
+
+        // 1:1 Honor Magic 视界: IconCompositor already bakes the unified Liquid Glass Squircle tile + anisotropic specular rim + bottom shadow!
+        // Render cleanly with ZERO clunky flat gray box around icons!
+        double drawSize = icon != null ? iconSize + 4 : Math.Round(iconSize * 0.94);
+
+        var tile = new Border
+        {
+            Width = drawSize,
+            Height = drawSize,
+            CornerRadius = new CornerRadius(Math.Round(drawSize * 0.27)),
+            VerticalAlignment = VerticalAlignment.Bottom,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, icon != null ? 8 : 11),
+            Background = icon == null ? SpecialLiquidGlassBg : Brushes.Transparent,
+            BorderBrush = icon == null ? SpecialLiquidGlassRim : Brushes.Transparent,
+            BorderThickness = icon == null ? new Thickness(1) : new Thickness(0),
+            RenderTransformOrigin = new Point(0.5, 1.0),
+            RenderTransform = tg
+        };
+
+        if (icon != null)
+        {
+            var img = new Image
+            {
+                Source = icon,
+                Width = drawSize,
+                Height = drawSize,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            tile.Child = img;
+        }
+        else
+        {
+            tile.Child = CreateFallbackVectorIcon(pinned?.Kind ?? PinnedItemKind.App, iconSize);
+        }
+
+        container.Children.Add(hoverGlow);
+        container.Children.Add(tile);
+
+        // Restrained pure-white 2-state running indicator (4x4 dot / 14x4 active white pill)
+        if (showIndicator && runningWin != null)
+        {
+            bool isActive = runningWin.IsActive;
+            var dot = new Border
+            {
+                Width = isActive ? 14 : 4,
+                Height = 4,
+                CornerRadius = new CornerRadius(2),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 0, 1.5),
+                Background = isActive ? ActivePillBrush : RunningDotBrush
+            };
+            container.Children.Add(dot);
+        }
+
+        var slot = new DockSlot
+        {
+            SlotKey = slotKey,
+            Container = container,
+            IconTile = tile,
+            HoverGlow = hoverGlow,
+            Scale = scale,
+            Translate = translate,
+            Label = label,
+            PinnedItem = pinned,
+            PrimaryWindow = runningWin,
+            MatchedHwnds = matchedHwnds,
+            BaseSlotWidth = slotBaseWidth,
+            CurrentScale = initScale
+        };
+
+        container.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            TriggerBounce(slot);
+            ExecuteSlotClick(slot);
+        };
+
+        container.ContextMenu = new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
+        container.ContextMenuOpening += (_, _) => PopulateSlotContextMenu(container.ContextMenu!, slot);
+
+        _slots.Add(slot);
+        DockItemsPanel.Children.Add(container);
+    }
+
+    private void ExecuteSlotClick(DockSlot slot)
+    {
+        if (slot.PinnedItem != null && slot.PinnedItem.Kind is PinnedItemKind.ThisPC or PinnedItemKind.RecycleBin or PinnedItemKind.WindowsSettings)
+        {
+            if (slot.PinnedItem.Kind == PinnedItemKind.WindowsSettings && slot.PrimaryWindow != null)
+            {
+                _services.Windows.ActivateOrToggleWindow(slot.PrimaryWindow.Hwnd, GetIconBoundsScreenDip(slot.PrimaryWindow.Hwnd));
+            }
+            else
+            {
+                _services.Windows.OpenSystemShortcut(slot.PinnedItem.Kind);
+            }
+            return;
+        }
+
+        if (slot.PrimaryWindow != null)
+        {
+            var iconRect = GetIconBoundsScreenDip(slot.PrimaryWindow.Hwnd);
+            _services.Windows.ActivateOrToggleWindow(slot.PrimaryWindow.Hwnd, iconRect);
+            return;
+        }
+
+        if (slot.PinnedItem != null && !string.IsNullOrWhiteSpace(slot.PinnedItem.ExecutablePath))
+        {
+            _services.Windows.LaunchApp(slot.PinnedItem.ExecutablePath, slot.PinnedItem.Arguments);
+        }
+    }
+
+    private void PopulateSlotContextMenu(ContextMenu menu, DockSlot slot)
+    {
+        menu.Items.Clear();
+        var itemStyle = (Style)FindResource("TaoMenuItemStyle");
+
+        if (slot.PrimaryWindow != null)
+        {
+            var hwnd = slot.PrimaryWindow.Hwnd;
+
+            var focusItem = new MenuItem { Header = slot.PrimaryWindow.IsMinimized ? "还原窗口" : "切换到窗口", Style = itemStyle };
+            focusItem.Click += (_, _) => _services.Windows.ActivateOrToggleWindow(hwnd, GetIconBoundsScreenDip(hwnd));
+            menu.Items.Add(focusItem);
+
+            if (!slot.PrimaryWindow.IsMinimized)
+            {
+                var minItem = new MenuItem { Header = "最小化到 Dock", Style = itemStyle };
+                minItem.Click += (_, _) => _services.Windows.MinimizeWindow(hwnd, GetIconBoundsScreenDip(hwnd));
+                menu.Items.Add(minItem);
+            }
+
+            if (slot.PinnedItem == null && !string.IsNullOrWhiteSpace(slot.PrimaryWindow.ExecutablePath))
+            {
+                var pinItem = new MenuItem { Header = "固定到 Dock", Style = itemStyle };
+                pinItem.Click += (_, _) =>
+                {
+                    var win = slot.PrimaryWindow;
+                    _services.Config.Update(cfg =>
+                    {
+                        if (!cfg.Dock.PinnedApps.Any(p => string.Equals(p.ExecutablePath, win.ExecutablePath, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            cfg.Dock.PinnedApps.Add(new PinnedAppItem
+                            {
+                                Name = string.IsNullOrWhiteSpace(win.ProcessName) ? win.Title : win.ProcessName,
+                                ExecutablePath = win.ExecutablePath,
+                                Kind = PinnedItemKind.App
+                            });
+                        }
+                    });
+                };
+                menu.Items.Add(pinItem);
+            }
+
+            var closeItem = new MenuItem { Header = "关闭窗口", Style = itemStyle };
+            closeItem.Click += (_, _) => _services.Windows.CloseWindow(hwnd);
+            menu.Items.Add(closeItem);
+        }
+
+        if (slot.PinnedItem != null && slot.PinnedItem.Kind is PinnedItemKind.App or PinnedItemKind.Folder)
+        {
+            var pin = slot.PinnedItem;
+
+            var launchNew = new MenuItem { Header = "启动新实例", Style = itemStyle };
+            launchNew.Click += (_, _) => _services.Windows.LaunchApp(pin.ExecutablePath, pin.Arguments);
+            menu.Items.Add(launchNew);
+
+            var unpin = new MenuItem { Header = "从 Dock 移除", Style = itemStyle };
+            unpin.Click += (_, _) => _services.Config.Update(cfg => cfg.Dock.PinnedApps.RemoveAll(p => p.Id == pin.Id));
+            menu.Items.Add(unpin);
+        }
+
+        var addApp = new MenuItem { Header = "添加应用到 Dock...", Style = itemStyle };
+        addApp.Click += (_, _) =>
+        {
+            var picked = _services.Windows.PickApplicationExecutable();
+            if (picked != null) _services.Config.Update(cfg => cfg.Dock.PinnedApps.Add(picked));
+        };
+        menu.Items.Add(addApp);
+
+        var dockSettings = new MenuItem { Header = "Dock 设置...", Style = itemStyle };
+        dockSettings.Click += (_, _) => _services.Shell.OpenSettings(SettingsTab.Dock);
+        menu.Items.Add(dockSettings);
+    }
+
+    // ==================== Wave Magnification & Bounce Physics (0.00% CPU when idle!) ====================
+
+    private void TriggerBounce(DockSlot slot)
+    {
+        slot.BounceStartSec = _animClock.Elapsed.TotalSeconds;
+        StartPhysicsLoop();
+    }
+
+    private void DockPill_MouseEnter(object sender, MouseEventArgs e)
+    {
+        _autoHideDelayTimer.Stop();
+        _isPointerOverDock = true;
+        _pointerXInPanel = e.GetPosition(DockItemsPanel).X;
+        _services.Shell.NotifyDockInteraction(true);
+        UpdateAutoHideVisualState();
+        StartPhysicsLoop();
+    }
+
+    private void DockPill_MouseMove(object sender, MouseEventArgs e)
+    {
+        _isPointerOverDock = true;
+        _pointerXInPanel = e.GetPosition(DockItemsPanel).X;
+        StartPhysicsLoop();
+    }
+
+    private void DockPill_MouseLeave(object sender, MouseEventArgs e)
+    {
+        _isPointerOverDock = false;
+        _hoveredSlot = null;
+        HideTooltip();
+        if (!_isNativeTrayVisible)
+        {
+            _services.Shell.NotifyDockInteraction(false);
+            _autoHideDelayTimer.Stop();
+            _autoHideDelayTimer.Start();
+        }
+        StartPhysicsLoop();
+    }
+
+    private void PeekTriggerStrip_MouseEnter(object sender, MouseEventArgs e)
+    {
+        _autoHideDelayTimer.Stop();
+        _isPointerOverDock = true;
+        _services.Shell.NotifyDockInteraction(true);
+        UpdateAutoHideVisualState();
+    }
+
+    private void StartPhysicsLoop()
+    {
+        if (_isPhysicsLoopRunning) return;
+        _isPhysicsLoopRunning = true;
+        _lastTickSec = _animClock.Elapsed.TotalSeconds;
+        CompositionTarget.Rendering += OnPhysicsRendering;
+    }
+
+    private void StopPhysicsLoop()
+    {
+        if (!_isPhysicsLoopRunning) return;
+        _isPhysicsLoopRunning = false;
+        CompositionTarget.Rendering -= OnPhysicsRendering;
+    }
+
+    private void OnPhysicsRendering(object? sender, EventArgs e)
+    {
+        double now = _animClock.Elapsed.TotalSeconds;
+        double dt = Math.Clamp(now - _lastTickSec, 0.001, 0.05);
+        _lastTickSec = now;
+
+        var dockCfg = _services.Config.Current.Dock;
+        double iconSize = Math.Clamp(dockCfg.IconSize, 36, 64);
+        double maxScale = dockCfg.EnableMagnification ? Math.Clamp(dockCfg.MagnificationScale, 1.0, 1.75) : 1.0;
+        double waveRadius = iconSize * 2.45;
+        double lerpFactor = Math.Min(1.0, dt * 18.0);
+
+        bool anyMoving = false;
+        DockSlot? closestSlot = null;
+        double closestDist = double.MaxValue;
+
+        foreach (var slot in _slots)
+        {
+            double targetScale = 1.0;
+
+            if (_isPointerOverDock && slot.Container.ActualWidth > 0)
+            {
+                Point posInPanel = slot.Container.TranslatePoint(new Point(slot.Container.ActualWidth * 0.5, 0), DockItemsPanel);
+                double dist = Math.Abs(_pointerXInPanel - posInPanel.X);
+
+                if (dist < closestDist)
+                {
+                    closestDist = dist;
+                    closestSlot = slot;
+                }
+
+                if (dockCfg.EnableMagnification && dist < waveRadius)
+                {
+                    double wave = 0.5 * (1.0 + Math.Cos(Math.PI * dist / waveRadius));
+                    targetScale = 1.0 + (maxScale - 1.0) * wave;
+                }
+            }
+
+            slot.TargetScale = targetScale;
+            double diff = targetScale - slot.CurrentScale;
+            if (Math.Abs(diff) > 0.0015)
+            {
+                slot.CurrentScale += diff * lerpFactor;
+                anyMoving = true;
+            }
+            else
+            {
+                slot.CurrentScale = targetScale;
+            }
+
+            double bounceY = 0.0;
+            double bounceAge = now - slot.BounceStartSec;
+            if (bounceAge >= 0 && bounceAge < 0.36)
+            {
+                double t = bounceAge / 0.36;
+                bounceY = -Math.Sin(t * Math.PI) * 13.0 * (1.0 - t * 0.35);
+                anyMoving = true;
+            }
+
+            double s = slot.CurrentScale;
+            slot.Scale.ScaleX = s;
+            slot.Scale.ScaleY = s;
+
+            double extraFactor = s - 1.0;
+            slot.Container.Width = slot.BaseSlotWidth + iconSize * extraFactor * 0.85;
+            slot.Translate.Y = -(extraFactor * iconSize * 0.14) + bounceY;
+
+            double normGlow = maxScale > 1.01 ? Math.Clamp(extraFactor / (maxScale - 1.0), 0.0, 1.0) : 0.0;
+            slot.HoverGlow.Opacity = normGlow * 0.65;
+        }
+
+        if (_isPointerOverDock && closestSlot != null && closestDist < iconSize * 0.9 && !_isNativeTrayVisible)
+        {
+            if (_hoveredSlot != closestSlot)
+            {
+                _hoveredSlot = closestSlot;
+                HoverTooltipText.Text = closestSlot.Label;
+                HoverTooltipBorder.Opacity = 1.0;
+            }
+            PositionTooltipOver(closestSlot);
+        }
+        else if ((!_isPointerOverDock || _isNativeTrayVisible) && _hoveredSlot != null)
+        {
+            _hoveredSlot = null;
+            HideTooltip();
+        }
+
+        if (!_isPointerOverDock && !anyMoving)
+        {
+            StopPhysicsLoop();
+        }
+    }
+
+    private void PositionTooltipOver(DockSlot slot)
+    {
+        try
+        {
+            var dock = _services.Config.Current.Dock;
+            double iconSize = Math.Clamp(dock.IconSize, 36, 64);
+            double maxScale = dock.EnableMagnification ? Math.Clamp(dock.MagnificationScale, 1.0, 1.75) : 1.0;
+            double bottomMargin = Math.Max(4, dock.BottomMargin);
+            double desiredBottom = Math.Round(iconSize * maxScale + 20);
+            if (ActualHeight > 44)
+            {
+                desiredBottom = Math.Min(desiredBottom, Math.Max(48, ActualHeight - bottomMargin - 34));
+            }
+            if (Math.Abs(HoverTooltipBorder.Margin.Bottom - desiredBottom) > 0.5)
+            {
+                HoverTooltipBorder.Margin = new Thickness(0, 0, 0, desiredBottom);
+            }
+
+            Point centerInSlide = slot.IconTile.TranslatePoint(new Point(slot.IconTile.ActualWidth * 0.5, 0), DockSlideContainer);
+            double tipWidth = HoverTooltipBorder.ActualWidth;
+            if (tipWidth <= 0) tipWidth = 90;
+            HoverTooltipTranslate.X = centerInSlide.X - tipWidth * 0.5;
+        }
+        catch
+        {
+            // Layout not ready yet
+        }
+    }
+
+    private void HideTooltip()
+    {
+        HoverTooltipBorder.Opacity = 0;
+    }
+
+    // ==================== Smart Auto-Hide & Peek ====================
+
+    private void UpdateAutoHideVisualState(bool instant = false)
+    {
+        var mode = _services.Config.Current.Dock.AutoHideMode;
+        bool shouldHide = mode switch
+        {
+            DockAutoHideMode.Never => false,
+            DockAutoHideMode.Always => !_isPointerOverDock && !_isNativeTrayVisible,
+            DockAutoHideMode.OnOverlap => _isAutoHidden && !_isPointerOverDock && !_isNativeTrayVisible,
+            _ => false
+        };
+
+        if (shouldHide == _isSlidOut && !instant) return;
+        _isSlidOut = shouldHide;
+
+        double targetY = shouldHide ? (Math.Clamp(_services.Config.Current.Dock.IconSize, 36, 64) + 46) : 0;
+        PeekTriggerStrip.Visibility = shouldHide ? Visibility.Visible : Visibility.Collapsed;
+
+        if (instant)
+        {
+            DockSlideTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+            DockSlideTranslate.Y = targetY;
+            DockSlideContainer.Opacity = shouldHide ? 0.0 : 1.0;
+            return;
+        }
+
+        var slideAnim = new DoubleAnimation(targetY, TimeSpan.FromMilliseconds(220))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        var fadeAnim = new DoubleAnimation(shouldHide ? 0.0 : 1.0, TimeSpan.FromMilliseconds(180));
+        DockSlideTranslate.BeginAnimation(TranslateTransform.YProperty, slideAnim);
+        DockSlideContainer.BeginAnimation(OpacityProperty, fadeAnim);
+    }
+
+    // ==================== Helper Builders ====================
+
+    private static Border CreateDivider(double iconSize) => new()
+    {
+        Width = 1,
+        Height = Math.Round(iconSize * 0.62),
+        Background = DividerBrush,
+        Margin = new Thickness(7, 0, 7, 18),
+        VerticalAlignment = VerticalAlignment.Bottom
+    };
+
+    private static UIElement CreateFallbackVectorIcon(PinnedItemKind kind, double iconSize)
+    {
+        string name = kind switch
+        {
+            PinnedItemKind.ThisPC => "Monitor",
+            PinnedItemKind.RecycleBin => "Trash2",
+            PinnedItemKind.Folder => "Folder",
+            PinnedItemKind.WindowsSettings => "SlidersHorizontal",
+            _ => "Sparkles"
+        };
+        return new MorphIcon
+        {
+            IconName = name,
+            IconSize = Math.Round(iconSize * 0.44),
+            Foreground = WhiteBrush,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+    }
+
+    private static SolidColorBrush FreezeBrush(Color c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
+
+    private static LinearGradientBrush FreezeRimGradient()
+    {
+        var g = new LinearGradientBrush(
+            Color.FromArgb(0x68, 0xE2, 0xE2, 0xE2),
+            Color.FromArgb(0x4A, 0xD2, 0xD2, 0xD2),
+            new Point(0, 0), new Point(0, 1));
+        g.Freeze();
+        return g;
+    }
+
+    private static RadialGradientBrush FreezeHoverAura()
+    {
+        var g = new RadialGradientBrush(
+            Color.FromArgb(0x36, 0xFF, 0xFF, 0xFF),
+            Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF));
+        g.Freeze();
+        return g;
+    }
+}

@@ -1,0 +1,224 @@
+using System.Windows;
+using System.Windows.Media;
+using TaoView.Models;
+
+namespace TaoView.Services;
+
+/// <summary>
+/// Central service facade injected into all WPF Views.
+/// Views communicate with core/native functionality exclusively through these contracts.
+/// </summary>
+public interface ITaoViewServices
+{
+    IConfigService Config { get; }
+    IWindowTrackerService Windows { get; }
+    IDesktopItemsService DesktopItems { get; }
+    ITrayService Tray { get; }
+    ISystemMonitorService SystemMonitor { get; }
+    IGenieService Genie { get; }
+    IWeatherService Weather { get; }
+    IHerdrService Herdr { get; }
+    ICodingTokenUsageService CodingTokens { get; }
+    IHotkeyService Hotkeys { get; }
+    INotesService Notes { get; }
+    IAgentCliService AgentClis { get; }
+    IMagicWidgetService MagicWidgets { get; }
+    IShellCoordinator Shell { get; }
+}
+
+public interface IConfigService
+{
+    TaoViewConfig Current { get; }
+    string DataDirectory { get; }
+    string BackupFilePath { get; }
+    event Action<TaoViewConfig>? ConfigChanged;
+    void Update(Action<TaoViewConfig> mutate);
+    void ResetToDefaults();
+    string LoadQuickNotes();
+    void SaveQuickNotes(string content);
+}
+
+public interface IWindowTrackerService
+{
+    IReadOnlyList<WindowItem> RunningWindows { get; }
+    event Action<IReadOnlyList<WindowItem>>? WindowsChanged;
+    void RefreshNow();
+    void ActivateOrToggleWindow(nint hwnd, Rect? dockIconScreenRectDip = null);
+    void MinimizeWindow(nint hwnd, Rect? dockIconScreenRectDip = null);
+    void RestoreWindow(nint hwnd, Rect? dockIconScreenRectDip = null);
+    void CloseWindow(nint hwnd);
+    void LaunchApp(string executablePath, string? arguments = null);
+    void OpenSystemShortcut(PinnedItemKind kind);
+    PinnedAppItem? PickApplicationExecutable();
+    ImageSource? GetIconForPath(string path, int preferredSize = 128);
+    ImageSource? GetWindowsSettingsIcon();
+    double MeasureIconFillRatio(ImageSource? icon);
+    bool NeedsOpticalBackplate(ImageSource? icon);
+}
+
+public interface IDesktopItemsService
+{
+    IReadOnlyList<DesktopFileItem> Items { get; }
+    event Action<IReadOnlyList<DesktopFileItem>>? ItemsChanged;
+    void RefreshNow();
+    bool OpenItem(string fullPath);
+    bool RevealInExplorer(string fullPath);
+    bool RenameItem(string fullPath, string newFileName);
+    bool MoveToRecycleBin(string fullPath);
+    void AssignItemToZone(string fullPath, string zoneId);
+    void SaveZoneLayout(string zoneId, double x, double y, double width, double height, bool? collapsed = null);
+    DesktopZoneConfig AddZone(string title, double x, double y);
+    void RemoveZone(string zoneId);
+
+    // v2 1:1 open micro-grid & on-demand FileCard persistence
+    void SaveIconGridPosition(string fullPath, int pageId, int col, int row);
+    DesktopFileCardConfig CreateFileCard(string title, int pageId, int col, int row, IEnumerable<string>? initialFiles = null);
+    void RemoveFileCard(string cardId);
+    void AddFileToCard(string fullPath, string cardId);
+    void RemoveFileFromCard(string fullPath, string cardId);
+    void MoveFileToOverflowCard(string fullPath);
+    void RemoveFileFromOverflowCard(string fullPath);
+    void RenameFileCard(string cardId, string newTitle);
+    void SaveFileCardPosition(string cardId, int pageId, int col, int row);
+}
+
+/// <summary>
+/// Zero-injection Windows 11 Build 26200 Start Menu &amp; System Tray Drawer service.
+/// Uses UI Automation RawViewWalker on Shell_TrayWnd DesktopWindowContentBridge + TopLevelWindowForOverflowXamlIsland.
+/// </summary>
+public interface ITrayService
+{
+    IReadOnlyList<SystemTrayItem> CachedItems { get; }
+    bool HasActivityBadge { get; }
+    bool IsNativeOverflowVisible { get; }
+    event Action<IReadOnlyList<SystemTrayItem>>? TrayItemsChanged;
+    event Action<bool>? ActivityBadgeChanged;
+    event Action<bool>? NativeOverflowVisibleChanged;
+
+    Task<IReadOnlyList<SystemTrayItem>> RefreshTrayItemsAsync(bool includeOverflow = true);
+    Task<bool> LeftClickTrayItemAsync(string itemId);
+    Task<bool> RightClickTrayItemAsync(string itemId, System.Windows.Point screenDip);
+    Task<bool> ToggleNativeOverflowFlyoutAsync(Rect anchorButtonScreenDip);
+    void ToggleStartMenu();
+    void ClearActivityBadge();
+}
+
+public interface ISystemMonitorService
+{
+    SystemMetrics Latest { get; }
+    event Action<SystemMetrics>? MetricsUpdated;
+    void SetVolume(int percent);
+    void ToggleMute();
+    void ToggleIme();
+    void OpenSystemControl(string panel);
+    int OptimizeMemory();
+    Task<CleanupResult> OptimizeMemoryAsync();
+    Task<CleanupResult> CleanDiskAsync();
+    void OpenStorageSense();
+}
+
+public interface IGenieService
+{
+    bool IsActive { get; }
+    event Action<GenieAnimationRequest>? PlayRequested;
+    void RegisterIconBoundsProvider(Func<nint, Rect?> provider);
+    void TriggerMinimizeAnimation(nint hwnd, Rect? explicitTargetIconDip = null);
+    void TriggerRestoreAnimation(nint hwnd, Rect? explicitTargetIconDip = null);
+}
+
+public interface IWeatherService
+{
+    Task<WeatherInfo> GetWeatherAsync(string city = "auto", bool forceRefresh = false);
+}
+
+public interface IHerdrService
+{
+    string OfficialUrl { get; }
+    bool IsHerdrInstalled();
+    bool IsHerdrRunning();
+    void OpenHerdrWebsite();
+    void LaunchOrFocusHerdr();
+    HerdrQuotaSnapshot LatestQuota { get; }
+    HerdrAgentsSnapshot LatestAgents { get; }
+    event Action<HerdrQuotaSnapshot>? QuotaUpdated;
+    event Action<HerdrAgentsSnapshot>? AgentsUpdated;
+    void RefreshNow();
+}
+
+public interface ICodingTokenUsageService
+{
+    CodingTokenUsageSnapshot Latest { get; }
+    event Action<CodingTokenUsageSnapshot>? UsageUpdated;
+    void RefreshNow();
+}
+
+public interface IHotkeyService
+{
+    IReadOnlyList<HotkeyBindingInfo> GetAllBindings();
+    HotkeyUpdateResult UpdateBinding(string actionId, string? shortcut);
+    IReadOnlyList<HotkeyBindingInfo> ResetDefaults();
+    void SetRecordingPaused(bool paused);
+    string FormatDisplayShortcut(string? shortcut);
+    event Action<IReadOnlyList<HotkeyBindingInfo>>? BindingsChanged;
+    event Action<string>? ActionTriggered;
+}
+
+public interface INotesService
+{
+    QuickNoteEntry ActiveNote { get; }
+    IReadOnlyList<QuickNoteEntry> HistoryNotes { get; }
+    NotesSyncState SyncState { get; }
+    bool HasTokenConfigured { get; }
+
+    event Action<QuickNoteEntry>? ActiveNoteChanged;
+    event Action<IReadOnlyList<QuickNoteEntry>>? HistoryChanged;
+    event Action<NotesSyncState>? SyncStateChanged;
+
+    QuickNoteEntry GetActiveNote();
+    IReadOnlyList<QuickNoteEntry> GetHistoryNotes();
+    QuickNoteEntry CreateNewNote();
+    QuickNoteEntry? SelectNote(string noteId);
+    void UpdateActiveNoteContent(string content);
+    bool DeleteNote(string noteId);
+
+    void SaveToken(string? plaintextToken);
+    void ClearToken();
+    string GetMaskedTokenPreview();
+
+    Task<IReadOnlyList<GitHubRouteProbeResult>> ProbeRoutesAsync(CancellationToken ct = default);
+    Task<NotesSyncResult> TestConnectionAndProbeAsync(CancellationToken ct = default);
+    Task<NotesSyncResult> SyncNowAsync(CancellationToken ct = default);
+
+    void OpenCreateRepoPage();
+    void OpenCreateTokenPage();
+}
+
+public interface IShellCoordinator
+{
+    DisplayInfo PrimaryDisplay { get; }
+    bool IsDockAutoHidden { get; }
+    event Action<AppRuntimeStatus>? StatusChanged;
+    event Action<WallpaperRuntimeState>? WallpaperStateChanged;
+    event Action<DisplayInfo>? PrimaryDisplayChanged;
+    event Action<bool>? DockAutoHideChanged;
+    event Action<double, double, bool>? WallpaperCursorMoved;
+    event Action<int>? DesktopPageNavigationRequested;
+    event Action? DesktopSearchRequested;
+    event Action<MagicStudioLaunchRequest>? MagicStudioRequested;
+
+    AppRuntimeStatus GetStatus();
+    void OpenSettings(SettingsTab tab = SettingsTab.General);
+    void OpenMagicStudio(Guid? editWidgetId = null, string? initialPrompt = null);
+    void ToggleModule(string moduleName); // "topbar", "dock", "widgets", "zones", "nativeicons", "genie", "wallpaper", "taskbar"
+    void ReattachDesktopLayers();
+    void SafeExitAndRestore();
+    bool SetAutoStart(bool enabled);
+    string? PickWallpaperMediaFile();
+    string? PickAlbumImageOrFolder(bool pickFolder);
+    void NotifyDockInteraction(bool isPointerOver);
+    void NavigateDesktopPage(int delta);
+    void RequestDesktopSearch();
+    void SaveCardLayout(string cardId, double x, double y, double? width = null, double? height = null);
+    void SaveCardGridPosition(string cardId, int pageId, int col, int row, int? spanCols = null, int? spanRows = null);
+    void ResetDesktopLayoutToDefault();
+}

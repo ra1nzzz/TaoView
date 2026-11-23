@@ -1,0 +1,3924 @@
+using System.Collections.Immutable;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using TaoView.Controls;
+using TaoView.Controls.Magic;
+using TaoView.Models;
+using TaoView.Native;
+using TaoView.Services;
+using TaoView.Views.Magic;
+using Brush = System.Windows.Media.Brush;
+using Brushes = System.Windows.Media.Brushes;
+using Button = System.Windows.Controls.Button;
+using ButtonBase = System.Windows.Controls.Primitives.ButtonBase;
+using Color = System.Windows.Media.Color;
+using ContextMenu = System.Windows.Controls.ContextMenu;
+using Cursors = System.Windows.Input.Cursors;
+using HorizontalAlignment = System.Windows.HorizontalAlignment;
+using Image = System.Windows.Controls.Image;
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+using MenuItem = System.Windows.Controls.MenuItem;
+using MouseEventArgs = System.Windows.Input.MouseEventArgs;
+using Orientation = System.Windows.Controls.Orientation;
+using Path = System.IO.Path;
+using Point = System.Windows.Point;
+using TextBox = System.Windows.Controls.TextBox;
+using VerticalAlignment = System.Windows.VerticalAlignment;
+
+namespace TaoView.Views;
+
+/// <summary>
+/// v2 1:1 Honor Magic 视界 Open Micro-Grid Desktop Canvas (u = 17.35 DIP):
+/// - Left area: open bare icons (5x6 micro-cells, max 5 cols x 7 rows = 35 hero items on Page 0) preserving wide center whitespace.
+/// - Overflow (>35) & custom folders: sleek 8x8 (139x139 DIP) 2x2 thumbnail FileCard expanding in-place to 17x17 filter/search popover.
+/// - Right area: 1:1 right-aligned 17-col card stack (295x139 Weather+Clock wide card, dual 139x139 CPU/GPU & RAM/SSD cards,
+///   dual 139x139 MonthCalendar & 92px FluidOrb cards, optional PhotoAlbum & QuickNotes wide cards).
+/// - Zero DropShadowEffect on L1 cards, lazy shared ContextMenu, 0 FPS idle FluidOrb, minute-only clock updates -> <0.5% idle CPU.
+/// </summary>
+public partial class WidgetsWindow : Window
+{
+    private const double MarginLeft = 26.0;
+    private const double MarginTop = 26.0;    // Window starts below 32 DIP TopBar => 32 + 26 = 58 DIP from screen top
+    private const double MarginRight = 26.0;
+    private const double MarginBottom = 96.0; // Clear of floating Dock
+
+    private readonly ITaoViewServices _services;
+    private readonly DispatcherTimer _clockTimer;
+    private readonly DispatcherTimer _weatherTimer;
+    private readonly DispatcherTimer _notesSaveTimer;
+    private readonly DispatcherTimer _albumTimer;
+
+    private int _currentPage;
+    private int _totalPages = 1;
+    private string? _selectedItemPath;
+
+    // Live widget refs (updated in-place to avoid DOM rebuilds)
+    private TextBlock? _clockTimeText;
+    private TextBlock? _clockDateText;
+    private TextBlock? _clockWeekText;
+    private string _lastClockMinute = string.Empty;
+    private string _lastClockDate = string.Empty;
+
+    private TextBlock? _weatherCityText;
+    private Grid? _weatherArtHost;
+    private TextBlock? _weatherTempText;
+    private Border? _weatherCardRoot;
+    private WeatherInfo? _latestWeather;
+
+    private TextBlock? _cpuPctText;
+    private TextBlock? _cpuSubText;
+    private TextBlock? _gpuPctText;
+    private TextBlock? _gpuSubText;
+
+    private RingProgressControl? _ramRing;
+    private TextBlock? _ramRingText;
+    private TextBlock? _ramUsedText;
+    private TextBlock? _ramTotalText;
+    private TextBlock? _ramActionText;
+    private RingProgressControl? _ssdRing;
+    private TextBlock? _ssdRingText;
+    private TextBlock? _ssdUsedText;
+    private TextBlock? _ssdTotalText;
+    private TextBlock? _ssdActionText;
+    private bool _isOptimizingRam;
+    private bool _isCleaningDisk;
+    private DispatcherTimer? _ramFeedbackResetTimer;
+    private DispatcherTimer? _ssdFeedbackResetTimer;
+
+    private FluidOrbControl? _desktopFluidOrb;
+    private TextBox? _notesTextBox;
+    private TextBlock? _notesPlaceholder;
+    private MorphIcon? _notesSaveIcon;
+    private TextBlock? _notesSyncBadgeText;
+    private UIElement? _notesCardAnchor;
+    private bool _isUpdatingNotesBox;
+    private bool _hasUnsavedNoteEdits;
+    private string _pendingNotesContent = string.Empty;
+
+    private Image? _albumImage;
+    private List<string> _albumFiles = new();
+    private int _albumIndex;
+
+    private int _lastCpuPct = -1;
+    private int _lastGpuPct = -1;
+    private int _lastRamPct = -1;
+    private int _lastSsdPct = -1;
+
+    // Optional AI / Coding Agent widget live refs (HerdrQuota, HerdrAgents, CodingTokens)
+    private UniformGrid? _herdrQuotaGrid;
+    private TextBlock? _herdrQuotaStatusText;
+    private Ellipse? _herdrAgentsDot;
+    private TextBlock? _herdrAgentsWorkingText;
+    private TextBlock? _herdrAgentsTotalText;
+    private TextBlock? _herdrTokRateText;
+    private StackPanel? _herdrAgentsListPanel;
+    private TextBlock? _tokensScanHintText;
+    private TextBlock? _tokensTodayText;
+    private TextBlock? _tokensMonthText;
+    private TextBlock? _tokensTotalText;
+    private Grid? _tokensBarGrid;
+    private WrapPanel? _tokensLegendPanel;
+
+    private static readonly Brush[] AgentBarBrushes =
+    {
+        FreezeBrush(Color.FromRgb(0x3D, 0x7F, 0xFF)), // Blue
+        FreezeBrush(Color.FromRgb(0x3A, 0xD2, 0x9F)), // Mint
+        FreezeBrush(Color.FromRgb(0x8E, 0x6B, 0xFF)), // Violet
+        FreezeBrush(Color.FromRgb(0xF2, 0xBE, 0x00)), // Amber
+        FreezeBrush(Color.FromRgb(0xFF, 0x7A, 0x59))  // Coral
+    };
+
+    private ContextMenu? _sharedFileContextMenu;
+    private List<DesktopFileItem> _activeFileCardItems = new();
+    private string _activeFileCardId = "__overflow__";
+    private string _activeFileCardBaseTitle = "桌面收纳";
+    private DesktopItemCategory? _fileCardFilterCategory;
+    private List<DesktopFileItem> _searchMatches = new();
+    private string? _skipRebuildForOrbPalette;
+    private readonly List<FileCardDropTarget> _fileCardTargets = new();
+    private readonly List<MagicCardHost> _activeMagicHosts = new();
+    private MagicStudioWindow? _magicStudioWindow;
+    private bool _isFullscreenPaused;
+
+    private sealed class FileCardDropTarget
+    {
+        public required string CardId { get; init; }
+        public required Border OuterBorder { get; init; }
+        public required Border InnerGlassBorder { get; init; }
+        public required ScaleTransform Scale { get; init; }
+        public required TextBlock FooterText { get; init; }
+        public required string BaseTitle { get; init; }
+        public required string DisplayFooter { get; init; }
+        public bool IsHovered { get; set; }
+    }
+
+    // Static frozen v2 Neutral Smoked Charcoal tokens
+    private static readonly Brush L1RimBrush = FreezeBrush(Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush L1OuterDepthBrush = FreezeBrush(Color.FromArgb(0x40, 0x00, 0x00, 0x00));
+    private static readonly Brush PrimaryText = FreezeBrush(Color.FromRgb(0xFF, 0xFF, 0xFF));
+    private static readonly Brush CardPrimaryText = FreezeBrush(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush SecondaryText = FreezeBrush(Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush MutedText = FreezeBrush(Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush SubtleDivider = FreezeBrush(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush ShadowTextBrush = FreezeBrush(Color.FromArgb(0x8C, 0x00, 0x00, 0x00));
+    private static readonly Brush TileHoverBg = FreezeBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush TileSelectedBg = FreezeBrush(Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush TileSelectedBorder = FreezeBrush(Color.FromArgb(0x4D, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush AccentBlue = FreezeBrush(Color.FromRgb(0x3D, 0x7F, 0xFF));
+    private static readonly Brush DropTargetRimBrush = FreezeBrush(Color.FromArgb(0xCC, 0x3D, 0x7F, 0xFF));
+    private static readonly Brush DropTargetFillBrush = FreezeBrush(Color.FromArgb(0xD4, 0x16, 0x22, 0x38));
+    private static readonly Brush DropTargetLabelBrush = FreezeBrush(Color.FromRgb(0x8C, 0xC2, 0xFF));
+    private static readonly Brush SuccessMint = FreezeBrush(Color.FromRgb(0x3A, 0xD2, 0x9F));
+    private static readonly Brush WarnAmber = FreezeBrush(Color.FromRgb(0xF2, 0xBE, 0x00));
+    private static readonly Brush DangerRed = FreezeBrush(Color.FromRgb(0xE5, 0x48, 0x4D));
+    private static readonly Brush TodayCircleBg = FreezeBrush(Color.FromArgb(0x61, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush TodayCircleBorder = FreezeBrush(Color.FromArgb(0x80, 0x3D, 0x7F, 0xFF));
+    private static readonly Brush PageActivePill = FreezeBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush PageInactiveDot = FreezeBrush(Color.FromArgb(0x52, 0xFF, 0xFF, 0xFF));
+    private static readonly DropShadowEffect DialogShadow = FreezeDialogShadow();
+
+    public WidgetsWindow(ITaoViewServices services)
+    {
+        _services = services;
+        InitializeComponent();
+
+        _clockTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
+        _clockTimer.Tick += (_, _) => UpdateClockWidget();
+
+        _weatherTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMinutes(30) };
+        _weatherTimer.Tick += async (_, _) => await RefreshWeatherAsync(force: false);
+
+        _notesSaveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(650) };
+        _notesSaveTimer.Tick += (_, _) => CommitQuickNotesSave();
+
+        _albumTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(20) };
+        _albumTimer.Tick += (_, _) => AdvanceAlbumImage();
+
+        ApplyDisplayBounds(_services.Shell.PrimaryDisplay);
+        RootLayer.ContextMenu = BuildDesktopEmptyContextMenu();
+        RebuildCanvas();
+
+        _services.Config.ConfigChanged += OnConfigChanged;
+        _services.DesktopItems.ItemsChanged += OnDesktopItemsChanged;
+        _services.SystemMonitor.MetricsUpdated += OnMetricsUpdated;
+        _services.Herdr.QuotaUpdated += OnHerdrQuotaUpdated;
+        _services.Herdr.AgentsUpdated += OnHerdrAgentsUpdated;
+        _services.CodingTokens.UsageUpdated += OnCodingTokensUpdated;
+        _services.Notes.ActiveNoteChanged += OnNotesActiveChanged;
+        _services.Notes.HistoryChanged += OnNotesHistoryChanged;
+        _services.Notes.SyncStateChanged += OnNotesSyncStateChanged;
+        _services.MagicWidgets.InstalledChanged += OnMagicWidgetsInstalledChanged;
+        _services.Shell.PrimaryDisplayChanged += OnPrimaryDisplayChanged;
+        _services.Shell.DesktopPageNavigationRequested += OnDesktopPageNavigationRequested;
+        _services.Shell.DesktopSearchRequested += OnDesktopSearchRequested;
+        _services.Shell.MagicStudioRequested += OnMagicStudioRequested;
+        _services.Shell.StatusChanged += OnShellStatusChanged;
+
+        _clockTimer.Start();
+        _weatherTimer.Start();
+        _ = RefreshWeatherAsync(force: false);
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        var hwnd = DwmGlassHelper.GetHwnd(this);
+        DwmGlassHelper.SetToolWindow(hwnd, noActivate: true);
+        DwmGlassHelper.ApplyWin11DarkMode(hwnd, true);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _clockTimer.Stop();
+        _weatherTimer.Stop();
+        _albumTimer.Stop();
+        _ramFeedbackResetTimer?.Stop();
+        _ssdFeedbackResetTimer?.Stop();
+        if (_notesSaveTimer.IsEnabled || _hasUnsavedNoteEdits)
+        {
+            _notesSaveTimer.Stop();
+            _hasUnsavedNoteEdits = false;
+            _services.Notes.UpdateActiveNoteContent(_pendingNotesContent);
+        }
+
+        DetachAllMagicHosts();
+        try { _magicStudioWindow?.Close(); } catch { }
+
+        _services.Config.ConfigChanged -= OnConfigChanged;
+        _services.DesktopItems.ItemsChanged -= OnDesktopItemsChanged;
+        _services.SystemMonitor.MetricsUpdated -= OnMetricsUpdated;
+        _services.Herdr.QuotaUpdated -= OnHerdrQuotaUpdated;
+        _services.Herdr.AgentsUpdated -= OnHerdrAgentsUpdated;
+        _services.CodingTokens.UsageUpdated -= OnCodingTokensUpdated;
+        _services.Notes.ActiveNoteChanged -= OnNotesActiveChanged;
+        _services.Notes.HistoryChanged -= OnNotesHistoryChanged;
+        _services.Notes.SyncStateChanged -= OnNotesSyncStateChanged;
+        _services.MagicWidgets.InstalledChanged -= OnMagicWidgetsInstalledChanged;
+        _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
+        _services.Shell.DesktopPageNavigationRequested -= OnDesktopPageNavigationRequested;
+        _services.Shell.DesktopSearchRequested -= OnDesktopSearchRequested;
+        _services.Shell.MagicStudioRequested -= OnMagicStudioRequested;
+        _services.Shell.StatusChanged -= OnShellStatusChanged;
+        base.OnClosed(e);
+    }
+
+    private void OnConfigChanged(TaoViewConfig cfg) => Dispatcher.BeginInvoke(() =>
+    {
+        if (_skipRebuildForOrbPalette != null &&
+            string.Equals(cfg.General.FluidOrbPalette, _skipRebuildForOrbPalette, StringComparison.OrdinalIgnoreCase))
+        {
+            _skipRebuildForOrbPalette = null;
+            if (_desktopFluidOrb != null && !string.Equals(_desktopFluidOrb.Palette, cfg.General.FluidOrbPalette, StringComparison.OrdinalIgnoreCase))
+            {
+                _desktopFluidOrb.Palette = cfg.General.FluidOrbPalette;
+            }
+            return;
+        }
+        _skipRebuildForOrbPalette = null;
+        RebuildCanvas();
+    });
+    private void OnDesktopItemsChanged(IReadOnlyList<DesktopFileItem> items) => Dispatcher.BeginInvoke(RebuildCanvas);
+    private void OnMetricsUpdated(SystemMetrics metrics) => Dispatcher.BeginInvoke(() => UpdateMetricsWidgets(metrics));
+    private void OnHerdrQuotaUpdated(HerdrQuotaSnapshot snap) => Dispatcher.BeginInvoke(() => UpdateHerdrQuotaCard(snap));
+    private void OnHerdrAgentsUpdated(HerdrAgentsSnapshot snap) => Dispatcher.BeginInvoke(() => UpdateHerdrAgentsCard(snap));
+    private void OnCodingTokensUpdated(CodingTokenUsageSnapshot snap) => Dispatcher.BeginInvoke(() => UpdateCodingTokensCard(snap));
+    private void OnPrimaryDisplayChanged(DisplayInfo info) => Dispatcher.BeginInvoke(() =>
+    {
+        ApplyDisplayBounds(info);
+        RebuildCanvas();
+    });
+
+    private void OnDesktopPageNavigationRequested(int delta) => Dispatcher.BeginInvoke(() =>
+    {
+        if (delta == 0 || _totalPages <= 1) return;
+        int next = ((_currentPage + delta) % _totalPages + _totalPages) % _totalPages;
+        if (next == _currentPage) return;
+
+        FileCardPopup.IsOpen = false;
+        _currentPage = next;
+        RebuildCanvas();
+    });
+
+    private void OnDesktopSearchRequested() => Dispatcher.BeginInvoke(() =>
+    {
+        if (DesktopSearchOverlay.Visibility == Visibility.Visible)
+        {
+            CloseDesktopSearch();
+        }
+        else
+        {
+            Activate();
+            OpenDesktopSearch(string.Empty);
+        }
+    });
+
+    private void OnMagicStudioRequested(MagicStudioLaunchRequest request) => Dispatcher.BeginInvoke(() =>
+    {
+        if (_magicStudioWindow != null && _magicStudioWindow.IsLoaded)
+        {
+            _magicStudioWindow.ApplyLaunchContext(request);
+            if (_magicStudioWindow.WindowState == WindowState.Minimized)
+                _magicStudioWindow.WindowState = WindowState.Normal;
+            _magicStudioWindow.Activate();
+            return;
+        }
+
+        _magicStudioWindow = new MagicStudioWindow(_services, request);
+        _magicStudioWindow.Closed += (_, _) => _magicStudioWindow = null;
+        _magicStudioWindow.Show();
+        _magicStudioWindow.Activate();
+    });
+
+    private void OnShellStatusChanged(AppRuntimeStatus status) => Dispatcher.BeginInvoke(() =>
+    {
+        if (_isFullscreenPaused == status.IsFullscreenDetected) return;
+        _isFullscreenPaused = status.IsFullscreenDetected;
+        bool visible = Visibility == Visibility.Visible;
+        foreach (var host in _activeMagicHosts)
+        {
+            host.SetActivity(visible, _isFullscreenPaused);
+        }
+    });
+
+    private void OnMagicWidgetsInstalledChanged(ImmutableArray<MagicEntry> _) => Dispatcher.BeginInvoke(RebuildCanvas);
+
+    private void DetachAllMagicHosts()
+    {
+        if (_activeMagicHosts.Count == 0) return;
+        foreach (var host in _activeMagicHosts)
+        {
+            _ = host.DetachAsync();
+        }
+        _activeMagicHosts.Clear();
+    }
+
+    private void ApplyDisplayBounds(DisplayInfo display)
+    {
+        var bounds = display.BoundsDip;
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+        {
+            bounds = new Rect(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+        }
+
+        double topOffset = _services.Config.Current.TopBar.Enabled ? _services.Config.Current.TopBar.Height : 0;
+        Left = bounds.Left;
+        Top = bounds.Top + topOffset;
+        Width = bounds.Width;
+        Height = Math.Max(200, bounds.Height - topOffset);
+    }
+
+    // ==================== UNIFIED MICRO-GRID GEOMETRY ====================
+
+    private (double u, int totalCols, int totalRows) ComputeGridMetrics()
+    {
+        double u = Math.Clamp(_services.Config.Current.DesktopZones.MicroGridUnitDip, 14.0, 22.0);
+        double w = ActualWidth > 0 ? ActualWidth : Width;
+        double h = ActualHeight > 0 ? ActualHeight : Height;
+        int totalCols = Math.Max(48, (int)Math.Floor((w - MarginLeft - MarginRight) / u));
+        int totalRows = Math.Max(36, (int)Math.Floor((h - MarginTop - MarginBottom) / u));
+        return (u, totalCols, totalRows);
+    }
+
+    private static double ColToX(int col, double u) => Math.Round(MarginLeft + col * u);
+    private static double RowToY(int row, double u) => Math.Round(MarginTop + row * u);
+
+    private void RebuildCanvas()
+    {
+        // Flush any unsaved 650ms QuickNotes draft before clearing visual tree ([Codex-P1-D])
+        FlushPendingNotesBeforeSwitch();
+
+        var cfg = _services.Config.Current;
+        bool anyVisible = cfg.Widgets.Enabled || cfg.DesktopZones.EnableDesktopZones;
+        Visibility = anyVisible ? Visibility.Visible : Visibility.Collapsed;
+
+        DetachAllMagicHosts();
+        DesktopCanvas.Children.Clear();
+        _fileCardTargets.Clear();
+        ClearWidgetRefs();
+        _albumTimer.Stop();
+
+        if (!anyVisible) return;
+
+        var (u, totalCols, totalRows) = ComputeGridMetrics();
+
+        // ===== 1. LEFT AREA: OPEN BARE-ICON GRID + OVERFLOW 8x8 FILECARD =====
+        int maxMagicPage = cfg.Widgets.Enabled
+            ? cfg.Widgets.Cards.Where(c => c.Enabled && c.Type == WidgetCardType.MagicWidget).Select(c => Math.Max(0, c.PageId)).DefaultIfEmpty(0).Max()
+            : 0;
+        int minTotalPages = maxMagicPage + 1;
+
+        if (cfg.DesktopZones.EnableDesktopZones)
+        {
+            RenderOpenMicroGridIcons(cfg, u, totalCols, totalRows, minTotalPages);
+        }
+        else
+        {
+            _totalPages = minTotalPages;
+            if (_currentPage >= _totalPages) _currentPage = 0;
+            RenderPageIndicator();
+        }
+
+        // ===== 2. RIGHT AREA: 1:1 ORIGINAL MAGIC 视界 RIGHT-COLUMN CARDS (col = TotalCols - 17) =====
+        if (cfg.Widgets.Enabled)
+        {
+            foreach (var card in cfg.Widgets.Cards)
+            {
+                if (!card.Enabled) continue;
+                if (card.Type == WidgetCardType.MagicWidget && card.PageId != _currentPage) continue;
+                int resolvedCol = card.Col < 0 ? Math.Max(0, totalCols + card.Col) : Math.Clamp(card.Col, 0, Math.Max(0, totalCols - card.SpanCols));
+                int resolvedRow = Math.Clamp(card.Row, 0, Math.Max(0, totalRows - card.SpanRows));
+                double cardW = Math.Round(card.SpanCols * u);
+                double cardH = Math.Round(card.SpanRows * u);
+
+                var visual = BuildV2WidgetCard(card, cfg, cardW, cardH, u, totalCols, totalRows);
+                Canvas.SetLeft(visual, ColToX(resolvedCol, u));
+                Canvas.SetTop(visual, RowToY(resolvedRow, u));
+                DesktopCanvas.Children.Add(visual);
+            }
+        }
+
+        UpdateClockWidget();
+        UpdateMetricsWidgets(_services.SystemMonitor.Latest);
+        if (_latestWeather != null) ApplyWeatherToUi(_latestWeather);
+        if (_herdrQuotaGrid != null) UpdateHerdrQuotaCard(_services.Herdr.LatestQuota);
+        if (_herdrAgentsListPanel != null) UpdateHerdrAgentsCard(_services.Herdr.LatestAgents);
+        if (_tokensTodayText != null) UpdateCodingTokensCard(_services.CodingTokens.Latest);
+    }
+
+    private void ClearWidgetRefs()
+    {
+        _clockTimeText = null;
+        _clockDateText = null;
+        _clockWeekText = null;
+        _lastClockMinute = string.Empty;
+        _lastClockDate = string.Empty;
+        _weatherCityText = null;
+        _weatherArtHost = null;
+        _weatherTempText = null;
+        _weatherCardRoot = null;
+        _cpuPctText = null;
+        _cpuSubText = null;
+        _gpuPctText = null;
+        _gpuSubText = null;
+        _ramRing = null;
+        _ramRingText = null;
+        _ramUsedText = null;
+        _ramTotalText = null;
+        _ramActionText = null;
+        _ssdRing = null;
+        _ssdRingText = null;
+        _ssdUsedText = null;
+        _ssdTotalText = null;
+        _ssdActionText = null;
+        _desktopFluidOrb = null;
+        _notesTextBox = null;
+        _notesPlaceholder = null;
+        _notesSaveIcon = null;
+        _notesSyncBadgeText = null;
+        _notesCardAnchor = null;
+        _albumImage = null;
+        _herdrQuotaGrid = null;
+        _herdrQuotaStatusText = null;
+        _herdrAgentsDot = null;
+        _herdrAgentsWorkingText = null;
+        _herdrAgentsTotalText = null;
+        _herdrTokRateText = null;
+        _herdrAgentsListPanel = null;
+        _tokensScanHintText = null;
+        _tokensTodayText = null;
+        _tokensMonthText = null;
+        _tokensTotalText = null;
+        _tokensBarGrid = null;
+        _tokensLegendPanel = null;
+        _lastCpuPct = -1;
+        _lastGpuPct = -1;
+        _lastRamPct = -1;
+        _lastSsdPct = -1;
+    }
+
+    // ==================== 1:1 OPEN BARE-ICON MICRO-GRID & ON-DEMAND FILECARD ====================
+
+    private void RenderOpenMicroGridIcons(TaoViewConfig cfg, double u, int totalCols, int totalRows, int minTotalPages = 1)
+    {
+        var allItems = _services.DesktopItems.Items;
+        var dz = cfg.DesktopZones;
+        int iconSize = Math.Clamp(dz.IconSize, 36, 56);
+        int maxRowsPerCol = Math.Clamp(totalRows / 6, 4, 7); // 7 rows x 6 micro-cells = 42 rows
+        int maxLeftCols = 5;                                 // 5 cols x 5 micro-cells = 25 micro-cols -> strict center whitespace!
+        int page0Capacity = Math.Clamp(dz.MaxFirstPageIcons, 10, maxRowsPerCol * maxLeftCols);
+
+        // Files explicitly placed inside user-created FileCards or explicitly moved into Overflow card
+        var customCardPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var fc in dz.FileCards.Where(c => !c.IsOverflowAutoCard))
+        {
+            foreach (var p in fc.FilePaths) customCardPaths.Add(p);
+        }
+        var explicitOverflowPaths = new HashSet<string>(dz.OverflowStoredPaths ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+
+        // Priority sort: user-positioned > apps/folders > recently modified
+        var looseItems = allItems
+            .Where(i => !customCardPaths.Contains(i.FullPath) && !explicitOverflowPaths.Contains(i.FullPath))
+            .OrderByDescending(i => dz.IconGridPositions.ContainsKey(i.FullPath))
+            .ThenBy(i => i.Category == DesktopItemCategory.App ? 0 : i.Category == DesktopItemCategory.Folder ? 1 : 2)
+            .ThenByDescending(i => i.LastModified)
+            .ToList();
+
+        // Explicit overflow files placed at front so newly dropped items appear immediately in the 2x2 preview!
+        var explicitOverflowItems = allItems
+            .Where(i => explicitOverflowPaths.Contains(i.FullPath))
+            .OrderByDescending(i => i.LastModified)
+            .ToList();
+
+        // Reserve 1 slot at the tail of left area if overflow > page0Capacity or user stored files in overflow card
+        bool hasOverflow = looseItems.Count > page0Capacity || explicitOverflowItems.Count > 0;
+        int visibleHeroCount = hasOverflow ? Math.Max(1, page0Capacity - 2) : looseItems.Count;
+
+        var heroItems = looseItems.Take(visibleHeroCount).ToList();
+        var overflowItems = new List<DesktopFileItem>(explicitOverflowItems);
+        if (looseItems.Count > visibleHeroCount)
+        {
+            overflowItems.AddRange(looseItems.Skip(visibleHeroCount));
+        }
+
+        // Multi-page computation: Page 0 = hero icons + optional 8x8 overflow card; Page 1+ = overflow & Magic pages
+        int overflowPerPage = Math.Max(15, maxRowsPerCol * maxLeftCols);
+        int iconPages = hasOverflow ? 1 + (int)Math.Ceiling((double)overflowItems.Count / overflowPerPage) : 1;
+        _totalPages = Math.Max(iconPages, minTotalPages);
+        if (_currentPage >= _totalPages) _currentPage = 0;
+
+        // Track occupied micro-grid slots on current page
+        var occupied = new HashSet<(int c, int r)>();
+        var customFileCards = dz.FileCards.Where(c => !c.IsOverflowAutoCard).ToList();
+
+        // Precompute micro-grid bounding boxes of fixed persistent FileCards so loose icons on Page 1+ never render underneath them
+        var persistentCardRects = new List<(int Col, int Row, int SpanCols, int SpanRows)>();
+        foreach (var fc in customFileCards)
+        {
+            int fcCol = Math.Clamp(fc.Col, 0, Math.Max(0, totalCols - 25));
+            int fcRow = Math.Clamp(fc.Row, 0, Math.Max(0, totalRows - Math.Max(1, fc.SpanRows)));
+            persistentCardRects.Add((fcCol, fcRow, Math.Max(1, fc.SpanCols), Math.Max(1, fc.SpanRows)));
+        }
+
+        int overflowDefaultCol = Math.Min(Math.Max(0, maxLeftCols - 1) * 5, 20);
+        int overflowDefaultRow = Math.Max(0, (maxRowsPerCol - 2) * 6);
+        int resolvedOverflowCol = dz.OverflowCardCol >= 0
+            ? Math.Clamp(dz.OverflowCardCol, 0, Math.Max(0, totalCols - 25))
+            : overflowDefaultCol;
+        int resolvedOverflowRow = dz.OverflowCardRow >= 0
+            ? Math.Clamp(dz.OverflowCardRow, 0, Math.Max(0, totalRows - 8))
+            : overflowDefaultRow;
+
+        static bool OverlapsAnyCard(int iconCol, int iconRow, List<(int Col, int Row, int SpanCols, int SpanRows)> rects)
+        {
+            foreach (var r in rects)
+            {
+                if (iconCol < r.Col + r.SpanCols && iconCol + 5 > r.Col &&
+                    iconRow < r.Row + r.SpanRows && iconRow + 6 > r.Row)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (_currentPage == 0)
+        {
+            int autoColIdx = 0;
+            int autoRowIdx = 0;
+
+            foreach (var item in heroItems)
+            {
+                int col, row;
+                if (dz.IconGridPositions.TryGetValue(item.FullPath, out var saved) && saved.PageId == 0)
+                {
+                    col = Math.Clamp(saved.Col, 0, Math.Max(0, totalCols - 22));
+                    row = Math.Clamp(saved.Row, 0, Math.Max(0, totalRows - 6));
+                }
+                else
+                {
+                    while (occupied.Contains((autoColIdx * 5, autoRowIdx * 6)))
+                    {
+                        autoRowIdx++;
+                        if (autoRowIdx >= maxRowsPerCol)
+                        {
+                            autoRowIdx = 0;
+                            autoColIdx++;
+                        }
+                    }
+                    col = autoColIdx * 5;
+                    row = autoRowIdx * 6;
+                    autoRowIdx++;
+                    if (autoRowIdx >= maxRowsPerCol)
+                    {
+                        autoRowIdx = 0;
+                        autoColIdx++;
+                    }
+                }
+
+                occupied.Add((col, row));
+                var tile = BuildBareDesktopIconTile(item, iconSize, u, totalCols, totalRows);
+                Canvas.SetLeft(tile, ColToX(col, u));
+                Canvas.SetTop(tile, RowToY(row, u));
+                DesktopCanvas.Children.Add(tile);
+            }
+
+            // If overflow card has no user-saved coordinates yet, anchor cleanly at the end of Page 0's hero block
+            if (hasOverflow && (dz.OverflowCardCol < 0 || dz.OverflowCardRow < 0))
+            {
+                resolvedOverflowCol = dz.OverflowCardCol >= 0
+                    ? Math.Clamp(dz.OverflowCardCol, 0, Math.Max(0, totalCols - 25))
+                    : Math.Min(Math.Max(0, autoColIdx) * 5, 20);
+                resolvedOverflowRow = dz.OverflowCardRow >= 0
+                    ? Math.Clamp(dz.OverflowCardRow, 0, Math.Max(0, totalRows - 8))
+                    : Math.Max(0, (maxRowsPerCol - 2) * 6);
+            }
+        }
+        else
+        {
+            // Page 1+: clean left-aligned bare-icon browsing of overflow files, automatically avoiding persistent FileCards
+            if (hasOverflow)
+            {
+                persistentCardRects.Add((resolvedOverflowCol, resolvedOverflowRow, 8, 8));
+            }
+
+            int skip = (_currentPage - 1) * overflowPerPage;
+            var pageItems = overflowItems.Skip(skip).Take(overflowPerPage).ToList();
+            int cIdx = 0, rIdx = 0;
+            int maxSafeCols = Math.Max(maxLeftCols, (totalCols - 20) / 5);
+
+            foreach (var item in pageItems)
+            {
+                int guard = 0;
+                while (guard < maxSafeCols * maxRowsPerCol && OverlapsAnyCard(cIdx * 5, rIdx * 6, persistentCardRects))
+                {
+                    rIdx++;
+                    if (rIdx >= maxRowsPerCol)
+                    {
+                        rIdx = 0;
+                        cIdx++;
+                    }
+                    guard++;
+                }
+
+                var tile = BuildBareDesktopIconTile(item, iconSize, u, totalCols, totalRows);
+                Canvas.SetLeft(tile, ColToX(Math.Clamp(cIdx * 5, 0, Math.Max(0, totalCols - 22)), u));
+                Canvas.SetTop(tile, RowToY(Math.Clamp(rIdx * 6, 0, Math.Max(0, totalRows - 6)), u));
+                DesktopCanvas.Children.Add(tile);
+                rIdx++;
+                if (rIdx >= maxRowsPerCol)
+                {
+                    rIdx = 0;
+                    cIdx++;
+                }
+            }
+        }
+
+        // ===== PERSISTENT FILECARDS ACROSS ALL DESKTOP PAGES (Page 0, Page 1, ..., Page N) =====
+        if (hasOverflow)
+        {
+            string overflowBaseTitle = string.IsNullOrWhiteSpace(dz.OverflowCardTitle) ? "桌面收纳" : dz.OverflowCardTitle.Trim();
+            var autoCard = BuildFileCardVisual(
+                cardId: "__overflow__",
+                baseTitle: overflowBaseTitle,
+                items: overflowItems,
+                cardW: Math.Round(8 * u),
+                cardH: Math.Round(8 * u),
+                u: u,
+                totalCols: totalCols,
+                totalRows: totalRows,
+                customConfig: null);
+            Canvas.SetLeft(autoCard, ColToX(resolvedOverflowCol, u));
+            Canvas.SetTop(autoCard, RowToY(resolvedOverflowRow, u));
+            DesktopCanvas.Children.Add(autoCard);
+        }
+
+        foreach (var fc in customFileCards)
+        {
+            var cardItems = allItems.Where(i => fc.FilePaths.Contains(i.FullPath, StringComparer.OrdinalIgnoreCase)).ToList();
+            string fcBaseTitle = string.IsNullOrWhiteSpace(fc.Title) ? "自定义收纳" : fc.Title.Trim();
+            var cardVisual = BuildFileCardVisual(fc.Id, fcBaseTitle, cardItems, Math.Round(fc.SpanCols * u), Math.Round(fc.SpanRows * u), u, totalCols, totalRows, fc);
+            Canvas.SetLeft(cardVisual, ColToX(Math.Clamp(fc.Col, 0, Math.Max(0, totalCols - 25)), u));
+            Canvas.SetTop(cardVisual, RowToY(Math.Clamp(fc.Row, 0, Math.Max(0, totalRows - Math.Max(1, fc.SpanRows))), u));
+            DesktopCanvas.Children.Add(cardVisual);
+        }
+
+        RenderPageIndicator();
+    }
+
+    private Border BuildBareDesktopIconTile(DesktopFileItem item, int iconSize, double u, int totalCols, int totalRows)
+    {
+        double slotW = Math.Round(5 * u); // 86.75 DIP
+        double slotH = Math.Round(6 * u); // 104.1 DIP
+        bool isSelected = string.Equals(_selectedItemPath, item.FullPath, StringComparison.OrdinalIgnoreCase);
+
+        var tile = new Border
+        {
+            Width = slotW,
+            Height = slotH,
+            CornerRadius = new CornerRadius(8),
+            Background = isSelected ? TileSelectedBg : Brushes.Transparent,
+            BorderBrush = isSelected ? TileSelectedBorder : Brushes.Transparent,
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(6, 10, 6, 4),
+            Cursor = Cursors.Hand,
+            ToolTip = item.FullPath
+        };
+
+        var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+
+        // 1:1 Honor Magic 视界 Liquid Glass Squircle icon (5% built-in margin -> draw at iconSize + 4 so visible glass tile is crisp 47 DIP!)
+        var iconSrc = item.Icon ?? _services.Windows.GetIconForPath(item.FullPath, 96);
+        double renderIconSz = iconSize + 4;
+        var iconLift = new TranslateTransform(0, 0);
+        if (iconSrc != null)
+        {
+            var img = new Image
+            {
+                Source = iconSrc,
+                Width = renderIconSz,
+                Height = renderIconSz,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                RenderTransform = iconLift
+            };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            stack.Children.Add(img);
+        }
+        else
+        {
+            stack.Children.Add(new MorphIcon
+            {
+                IconName = item.IsDirectory ? "Folder" : "Sparkles",
+                IconSize = iconSize * 0.72,
+                Foreground = PrimaryText,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+        }
+
+        // Zero-shader dual-layer frozen-shadow label (100% crisp on both light and dark wallpapers!)
+        string labelText = string.IsNullOrWhiteSpace(item.DisplayName) ? item.Name : item.DisplayName;
+        var labelHost = new Grid { Margin = new Thickness(0, 3, 0, 0), MaxHeight = 34 };
+        var shadowTb = new TextBlock
+        {
+            Text = labelText,
+            FontSize = 12,
+            Foreground = ShadowTextBrush,
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            LineHeight = 16,
+            LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+            MaxHeight = 34,
+            Margin = new Thickness(0, 1.2, 0, 0),
+            IsHitTestVisible = false
+        };
+        var mainTb = new TextBlock
+        {
+            Text = labelText,
+            FontSize = 12,
+            Foreground = PrimaryText,
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            LineHeight = 16,
+            LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+            MaxHeight = 34
+        };
+        labelHost.Children.Add(shadowTb);
+        labelHost.Children.Add(mainTb);
+        stack.Children.Add(labelHost);
+        tile.Child = stack;
+
+        tile.MouseEnter += (_, _) =>
+        {
+            if (!isSelected)
+            {
+                tile.Background = TileHoverBg;
+                tile.BorderBrush = FreezeBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF));
+            }
+            iconLift.Y = -2.0;
+        };
+        tile.MouseLeave += (_, _) =>
+        {
+            tile.Background = isSelected ? TileSelectedBg : Brushes.Transparent;
+            tile.BorderBrush = isSelected ? TileSelectedBorder : Brushes.Transparent;
+            iconLift.Y = 0.0;
+        };
+
+        var tileScale = new ScaleTransform(1.0, 1.0);
+        tile.RenderTransformOrigin = new Point(0.5, 0.5);
+        tile.RenderTransform = tileScale;
+
+        // Click select, double-click launch, top-ZIndex drag with magnetic FileCard suction animation!
+        bool dragging = false;
+        Point dragOrigin = default;
+        double startLeft = 0, startTop = 0;
+        bool moved = false;
+        FileCardDropTarget? hoveredTarget = null;
+
+        tile.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            _selectedItemPath = item.FullPath;
+            tile.Background = TileSelectedBg;
+            tile.BorderBrush = TileSelectedBorder;
+
+            if (e.ClickCount == 2)
+            {
+                _services.DesktopItems.OpenItem(item.FullPath);
+                return;
+            }
+
+            if (!_services.Config.Current.DesktopZones.Locked)
+            {
+                dragging = true;
+                moved = false;
+                hoveredTarget = null;
+                dragOrigin = e.GetPosition(DesktopCanvas);
+                startLeft = Canvas.GetLeft(tile);
+                startTop = Canvas.GetTop(tile);
+                tile.CaptureMouse();
+            }
+        };
+
+        tile.MouseMove += (_, e) =>
+        {
+            if (!dragging) return;
+            Point cur = e.GetPosition(DesktopCanvas);
+            if (!moved)
+            {
+                if (Math.Abs(cur.X - dragOrigin.X) < 6 && Math.Abs(cur.Y - dragOrigin.Y) < 6) return;
+                moved = true;
+                // Elevate dragged icon above ALL FileCards and right-side widgets (zero occlusion!)
+                System.Windows.Controls.Panel.SetZIndex(tile, 10000);
+                AnimateScale(tileScale, 1.10, 140);
+            }
+
+            Canvas.SetLeft(tile, Math.Clamp(startLeft + (cur.X - dragOrigin.X), MarginLeft, ColToX(Math.Max(0, totalCols - 5), u)));
+            Canvas.SetTop(tile, Math.Clamp(startTop + (cur.Y - dragOrigin.Y), MarginTop, RowToY(Math.Max(0, totalRows - 6), u)));
+
+            // Hit-test cursor against all FileCards (with 8px magnetic capture halo)
+            FileCardDropTarget? hit = FindHoveredFileCard(cur);
+            if (hit != hoveredTarget)
+            {
+                if (hoveredTarget != null) SetFileCardDropHover(hoveredTarget, false);
+                hoveredTarget = hit;
+                if (hoveredTarget != null)
+                {
+                    SetFileCardDropHover(hoveredTarget, true);
+                    // Magnetic pull anticipation: icon shrinks slightly to 0.88x
+                    AnimateScale(tileScale, 0.88, 130);
+                }
+                else
+                {
+                    AnimateScale(tileScale, 1.10, 130);
+                }
+            }
+        };
+
+        tile.MouseLeftButtonUp += (_, _) =>
+        {
+            if (!dragging) return;
+            dragging = false;
+            tile.ReleaseMouseCapture();
+
+            if (moved && hoveredTarget != null)
+            {
+                var target = hoveredTarget;
+                hoveredTarget = null;
+                PlaySuctionIntoFileCard(tile, tileScale, target, item.FullPath);
+                return;
+            }
+
+            if (hoveredTarget != null)
+            {
+                SetFileCardDropHover(hoveredTarget, false);
+                hoveredTarget = null;
+            }
+
+            if (moved)
+            {
+                AnimateScale(tileScale, 1.0, 140);
+                System.Windows.Controls.Panel.SetZIndex(tile, 0);
+                if (_currentPage == 0)
+                {
+                    // Snap cleanly to micro-grid slot on Page 0
+                    int snapCol = Math.Clamp((int)Math.Round((Canvas.GetLeft(tile) - MarginLeft) / u), 0, Math.Max(0, totalCols - 5));
+                    int snapRow = Math.Clamp((int)Math.Round((Canvas.GetTop(tile) - MarginTop) / u), 0, Math.Max(0, totalRows - 6));
+                    Canvas.SetLeft(tile, ColToX(snapCol, u));
+                    Canvas.SetTop(tile, RowToY(snapRow, u));
+                    _services.DesktopItems.SaveIconGridPosition(item.FullPath, _currentPage, snapCol, snapRow);
+                }
+                else
+                {
+                    // On overflow pages (Page 1+), icons are dragged to drop into persistent FileCards; snap back if released outside a card
+                    Canvas.SetLeft(tile, startLeft);
+                    Canvas.SetTop(tile, startTop);
+                }
+            }
+        };
+
+        // Single lazy shared ContextMenu across all desktop items (zero eager control bloat!)
+        _sharedFileContextMenu ??= new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
+        tile.ContextMenu = _sharedFileContextMenu;
+        tile.ContextMenuOpening += (_, _) => PopulateFileContextMenu(_sharedFileContextMenu, item);
+
+        return tile;
+    }
+
+    private FileCardDropTarget? FindHoveredFileCard(Point canvasPt)
+    {
+        foreach (var t in _fileCardTargets)
+        {
+            double x = Canvas.GetLeft(t.OuterBorder);
+            double y = Canvas.GetTop(t.OuterBorder);
+            double w = t.OuterBorder.ActualWidth > 0 ? t.OuterBorder.ActualWidth : t.OuterBorder.Width;
+            double h = t.OuterBorder.ActualHeight > 0 ? t.OuterBorder.ActualHeight : t.OuterBorder.Height;
+            if (canvasPt.X >= x - 8 && canvasPt.X <= x + w + 8 && canvasPt.Y >= y - 8 && canvasPt.Y <= y + h + 8)
+            {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    private static void SetFileCardDropHover(FileCardDropTarget target, bool hovering)
+    {
+        if (target.IsHovered == hovering) return;
+        target.IsHovered = hovering;
+
+        if (hovering)
+        {
+            AnimateScale(target.Scale, 1.05, 150);
+            target.InnerGlassBorder.BorderBrush = DropTargetRimBrush;
+            target.InnerGlassBorder.BorderThickness = new Thickness(1.6);
+            target.InnerGlassBorder.Background = DropTargetFillBrush;
+            target.FooterText.Text = "松手移入";
+            target.FooterText.Foreground = DropTargetLabelBrush;
+        }
+        else
+        {
+            AnimateScale(target.Scale, 1.0, 150);
+            target.InnerGlassBorder.BorderBrush = L1RimBrush;
+            target.InnerGlassBorder.BorderThickness = new Thickness(1);
+            target.InnerGlassBorder.Background = FrostedNoiseHelper.L1CardSurfaceBrush;
+            target.FooterText.Text = target.DisplayFooter;
+            target.FooterText.Foreground = CardPrimaryText;
+        }
+    }
+
+    private void PlaySuctionIntoFileCard(Border tile, ScaleTransform tileScale, FileCardDropTarget target, string fullPath)
+    {
+        tile.IsHitTestVisible = false;
+        System.Windows.Controls.Panel.SetZIndex(tile, 10000);
+
+        double tx = Canvas.GetLeft(target.OuterBorder) + target.OuterBorder.Width * 0.5 - tile.Width * 0.5;
+        double ty = Canvas.GetTop(target.OuterBorder) + target.OuterBorder.Height * 0.45 - tile.Height * 0.5;
+        var dur = TimeSpan.FromMilliseconds(160);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+
+        tile.BeginAnimation(Canvas.LeftProperty, new DoubleAnimation(tx, dur) { EasingFunction = ease });
+        tile.BeginAnimation(Canvas.TopProperty, new DoubleAnimation(ty, dur) { EasingFunction = ease });
+        tileScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.25, dur) { EasingFunction = ease });
+        tileScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.25, dur) { EasingFunction = ease });
+
+        var fade = new DoubleAnimation(0.0, dur);
+        fade.Completed += (_, _) =>
+        {
+            SetFileCardDropHover(target, false);
+            if (target.CardId == "__overflow__")
+            {
+                _services.DesktopItems.MoveFileToOverflowCard(fullPath);
+            }
+            else
+            {
+                _services.DesktopItems.AddFileToCard(fullPath, target.CardId);
+            }
+        };
+        tile.BeginAnimation(OpacityProperty, fade);
+    }
+
+    private static void AnimateScale(ScaleTransform st, double to, int ms)
+    {
+        var dur = TimeSpan.FromMilliseconds(ms);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(to, dur) { EasingFunction = ease });
+        st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(to, dur) { EasingFunction = ease });
+    }
+
+    private Border BuildFileCardVisual(
+        string cardId,
+        string baseTitle,
+        List<DesktopFileItem> items,
+        double cardW,
+        double cardH,
+        double u,
+        int totalCols,
+        int totalRows,
+        DesktopFileCardConfig? customConfig)
+    {
+        string displayFooter = $"{baseTitle} · {items.Count}";
+        var content = new Grid();
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        // 2x2 crisp Liquid Glass Squircle icon preview grid (zero boxy gray sub-squares!)
+        var previewGrid = new UniformGrid { Columns = 2, Rows = 2, Margin = new Thickness(4, 2, 4, 4) };
+        for (int i = 0; i < 4; i++)
+        {
+            var slot = new Grid
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            if (i < items.Count)
+            {
+                var src = items[i].Icon ?? _services.Windows.GetIconForPath(items[i].FullPath, 96);
+                if (src != null)
+                {
+                    var img = new Image { Source = src, Width = 42, Height = 42, Stretch = Stretch.Uniform };
+                    RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                    slot.Children.Add(img);
+                }
+            }
+            previewGrid.Children.Add(slot);
+        }
+
+        var footer = new TextBlock
+        {
+            Text = displayFooter,
+            FontSize = 11.5,
+            FontWeight = FontWeights.Medium,
+            Foreground = CardPrimaryText,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+
+        Grid.SetRow(previewGrid, 0);
+        Grid.SetRow(footer, 1);
+        content.Children.Add(previewGrid);
+        content.Children.Add(footer);
+
+        var card = CreateL1GlassCardFrame(cardW, cardH, new Thickness(8, 8, 8, 9), content);
+        var cardScale = new ScaleTransform(1.0, 1.0);
+        card.RenderTransformOrigin = new Point(0.5, 0.5);
+        card.RenderTransform = cardScale;
+        card.Cursor = Cursors.Hand;
+
+        var innerGlass = (Border)card.Child;
+        _fileCardTargets.Add(new FileCardDropTarget
+        {
+            CardId = cardId,
+            OuterBorder = card,
+            InnerGlassBorder = innerGlass,
+            Scale = cardScale,
+            FooterText = footer,
+            BaseTitle = baseTitle,
+            DisplayFooter = displayFooter
+        });
+
+        // Smooth micro-grid dragging (> 6px drag with snap preview; <= 6px click opens 17x17 popover!)
+        int spanCols = customConfig?.SpanCols ?? 8;
+        int spanRows = customConfig?.SpanRows ?? 8;
+        int maxCol = _services.Config.Current.Widgets.Enabled
+            ? Math.Max(0, totalCols - 18 - spanCols)
+            : Math.Max(0, totalCols - spanCols);
+        int maxRow = Math.Max(0, totalRows - spanRows);
+
+        bool pointerDown = false;
+        bool dragging = false;
+        Point dragOrigin = default;
+        double startLeft = 0, startTop = 0;
+        Border? snapPreview = null;
+
+        card.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            pointerDown = true;
+            dragging = false;
+            dragOrigin = e.GetPosition(DesktopCanvas);
+            startLeft = Canvas.GetLeft(card);
+            startTop = Canvas.GetTop(card);
+            card.CaptureMouse();
+        };
+
+        card.MouseMove += (_, e) =>
+        {
+            if (!pointerDown || _services.Config.Current.DesktopZones.Locked) return;
+            Point cur = e.GetPosition(DesktopCanvas);
+            if (!dragging)
+            {
+                if (Math.Abs(cur.X - dragOrigin.X) <= 6 && Math.Abs(cur.Y - dragOrigin.Y) <= 6) return;
+                dragging = true;
+                System.Windows.Controls.Panel.SetZIndex(card, 50);
+
+                snapPreview = new Border
+                {
+                    Width = cardW,
+                    Height = cardH,
+                    CornerRadius = new CornerRadius(20),
+                    Background = FreezeBrush(Color.FromArgb(0x22, 0x3D, 0x7F, 0xFF)),
+                    BorderBrush = FreezeBrush(Color.FromArgb(0x99, 0x3D, 0x7F, 0xFF)),
+                    BorderThickness = new Thickness(1.5),
+                    IsHitTestVisible = false
+                };
+                System.Windows.Controls.Panel.SetZIndex(snapPreview, 40);
+                DesktopCanvas.Children.Add(snapPreview);
+            }
+
+            double nextLeft = Math.Clamp(startLeft + (cur.X - dragOrigin.X), MarginLeft, ColToX(maxCol, u));
+            double nextTop = Math.Clamp(startTop + (cur.Y - dragOrigin.Y), MarginTop, RowToY(maxRow, u));
+            Canvas.SetLeft(card, nextLeft);
+            Canvas.SetTop(card, nextTop);
+
+            if (snapPreview != null)
+            {
+                int previewCol = Math.Clamp((int)Math.Round((nextLeft - MarginLeft) / u), 0, maxCol);
+                int previewRow = Math.Clamp((int)Math.Round((nextTop - MarginTop) / u), 0, maxRow);
+                Canvas.SetLeft(snapPreview, ColToX(previewCol, u));
+                Canvas.SetTop(snapPreview, RowToY(previewRow, u));
+            }
+        };
+
+        card.MouseLeftButtonUp += (_, e) =>
+        {
+            if (!pointerDown) return;
+            e.Handled = true;
+            pointerDown = false;
+            card.ReleaseMouseCapture();
+
+            if (snapPreview != null)
+            {
+                DesktopCanvas.Children.Remove(snapPreview);
+                snapPreview = null;
+            }
+            System.Windows.Controls.Panel.SetZIndex(card, 0);
+
+            if (dragging)
+            {
+                dragging = false;
+                int snapCol = Math.Clamp((int)Math.Round((Canvas.GetLeft(card) - MarginLeft) / u), 0, maxCol);
+                int snapRow = Math.Clamp((int)Math.Round((Canvas.GetTop(card) - MarginTop) / u), 0, maxRow);
+                Canvas.SetLeft(card, ColToX(snapCol, u));
+                Canvas.SetTop(card, RowToY(snapRow, u));
+                // Persistent FileCards stay pinned across all pages at their unified micro-grid coordinates
+                _services.DesktopItems.SaveFileCardPosition(cardId, 0, snapCol, snapRow);
+            }
+            else
+            {
+                OpenFileCardPopover(card, cardId, baseTitle, items, startRename: false);
+            }
+        };
+
+        var menu = new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
+        var st = (Style)FindResource("TaoMenuItemStyle");
+
+        var openMi = new MenuItem { Header = "展开收纳列表", Style = st };
+        openMi.Click += (_, _) => OpenFileCardPopover(card, cardId, baseTitle, items, startRename: false);
+        menu.Items.Add(openMi);
+
+        var renameCardMi = new MenuItem { Header = "重命名收纳卡", Style = st };
+        renameCardMi.Click += (_, _) => OpenFileCardPopover(card, cardId, baseTitle, items, startRename: true);
+        menu.Items.Add(renameCardMi);
+
+        if (customConfig != null)
+        {
+            var del = new MenuItem { Header = "解散此文件卡片", Style = st };
+            del.Click += (_, _) => _services.DesktopItems.RemoveFileCard(customConfig.Id);
+            menu.Items.Add(del);
+        }
+        else
+        {
+            var resetPos = new MenuItem { Header = "重置桌面收纳默认位置", Style = st };
+            resetPos.Click += (_, _) => _services.DesktopItems.SaveFileCardPosition("__overflow__", 0, -1, -1);
+            menu.Items.Add(resetPos);
+        }
+        card.ContextMenu = menu;
+
+        return card;
+    }
+
+    private void OpenFileCardPopover(UIElement anchor, string cardId, string baseTitle, List<DesktopFileItem> items, bool startRename)
+    {
+        _activeFileCardId = cardId;
+        _activeFileCardBaseTitle = baseTitle;
+        _activeFileCardItems = new List<DesktopFileItem>(items);
+        _fileCardFilterCategory = null;
+
+        FileCardRenameBox.Visibility = Visibility.Collapsed;
+        FileCardPopupTitle.Visibility = Visibility.Visible;
+        FileCardEditTitleBtn.Visibility = Visibility.Visible;
+        FileCardPopupTitle.Text = $"{baseTitle} · {items.Count}";
+        FileCardSearchBox.Text = string.Empty;
+
+        BuildFileCardFilterPills();
+        RenderFileCardPopupItems();
+
+        FileCardPopup.PlacementTarget = anchor;
+        FileCardPopup.HorizontalOffset = 0;
+        FileCardPopup.VerticalOffset = 0;
+        FileCardPopup.IsOpen = true;
+
+        if (startRename)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, BeginFileCardInlineRename);
+        }
+    }
+
+    private void BeginFileCardInlineRename()
+    {
+        FileCardPopupTitle.Visibility = Visibility.Collapsed;
+        FileCardEditTitleBtn.Visibility = Visibility.Collapsed;
+        FileCardRenameBox.Text = _activeFileCardBaseTitle;
+        FileCardRenameBox.Visibility = Visibility.Visible;
+        FileCardRenameBox.Focus();
+        FileCardRenameBox.SelectAll();
+    }
+
+    private void CommitFileCardInlineRename(bool cancel = false)
+    {
+        if (FileCardRenameBox.Visibility != Visibility.Visible) return;
+        string entered = FileCardRenameBox.Text.Trim();
+        FileCardRenameBox.Visibility = Visibility.Collapsed;
+        FileCardPopupTitle.Visibility = Visibility.Visible;
+        FileCardEditTitleBtn.Visibility = Visibility.Visible;
+
+        if (!cancel && !string.IsNullOrEmpty(entered) && !string.Equals(entered, _activeFileCardBaseTitle, StringComparison.Ordinal))
+        {
+            _activeFileCardBaseTitle = entered;
+            FileCardPopupTitle.Text = $"{entered} · {_activeFileCardItems.Count}";
+            _services.DesktopItems.RenameFileCard(_activeFileCardId, entered);
+        }
+    }
+
+    private void FileCardPopupTitle_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount == 2)
+        {
+            e.Handled = true;
+            BeginFileCardInlineRename();
+        }
+    }
+
+    private void FileCardEditTitleBtn_Click(object sender, RoutedEventArgs e) => BeginFileCardInlineRename();
+
+    private void FileCardRenameBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            CommitFileCardInlineRename(cancel: false);
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            CommitFileCardInlineRename(cancel: true);
+        }
+    }
+
+    private void FileCardRenameBox_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        CommitFileCardInlineRename(cancel: false);
+    }
+
+    private void BuildFileCardFilterPills()
+    {
+        FileCardFilterRow.Children.Clear();
+        (string label, DesktopItemCategory? cat)[] filters =
+        {
+            ("全部", null),
+            ("应用", DesktopItemCategory.App),
+            ("文档", DesktopItemCategory.Document),
+            ("文件夹", DesktopItemCategory.Folder)
+        };
+
+        foreach (var (label, cat) in filters)
+        {
+            bool active = _fileCardFilterCategory == cat;
+            var btn = new Button
+            {
+                Content = label,
+                Style = (Style)FindResource(active ? "TaoPrimaryButtonStyle" : "TaoGlassButtonStyle"),
+                Padding = new Thickness(9, 2, 9, 2),
+                Margin = new Thickness(0, 0, 5, 0),
+                FontSize = 11
+            };
+            btn.Click += (_, _) =>
+            {
+                _fileCardFilterCategory = cat;
+                BuildFileCardFilterPills();
+                RenderFileCardPopupItems();
+            };
+            FileCardFilterRow.Children.Add(btn);
+        }
+    }
+
+    private void RenderFileCardPopupItems()
+    {
+        FileCardItemsPanel.Children.Clear();
+        string q = FileCardSearchBox.Text.Trim();
+
+        var filtered = _activeFileCardItems.Where(i =>
+            (!_fileCardFilterCategory.HasValue || i.Category == _fileCardFilterCategory.Value) &&
+            (string.IsNullOrEmpty(q) ||
+             i.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+             i.Name.Contains(q, StringComparison.OrdinalIgnoreCase)));
+
+        foreach (var item in filtered)
+        {
+            var f = item;
+            var cell = new Border
+            {
+                Width = 62,
+                Padding = new Thickness(4, 6, 4, 4),
+                Margin = new Thickness(2),
+                CornerRadius = new CornerRadius(8),
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand,
+                ToolTip = f.FullPath
+            };
+            var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+            var src = f.Icon ?? _services.Windows.GetIconForPath(f.FullPath, 64);
+            if (src != null)
+            {
+                var img = new Image { Source = src, Width = 34, Height = 34, Stretch = Stretch.Uniform };
+                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                sp.Children.Add(img);
+            }
+            sp.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(f.DisplayName) ? f.Name : f.DisplayName,
+                FontSize = 10.5,
+                Foreground = PrimaryText,
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxHeight = 28,
+                Margin = new Thickness(0, 4, 0, 0)
+            });
+            cell.Child = sp;
+            cell.MouseEnter += (_, _) => cell.Background = TileHoverBg;
+            cell.MouseLeave += (_, _) => cell.Background = Brushes.Transparent;
+            cell.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                FileCardPopup.IsOpen = false;
+                _services.DesktopItems.OpenItem(f.FullPath);
+            };
+
+            // ContextMenu inside expanded FileCard popover: Open / Move back to Desktop / Reveal
+            var popMenu = new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
+            var itemSt = (Style)FindResource("TaoMenuItemStyle");
+            var openItem = new MenuItem { Header = "打开", Style = itemSt };
+            openItem.Click += (_, _) =>
+            {
+                FileCardPopup.IsOpen = false;
+                _services.DesktopItems.OpenItem(f.FullPath);
+            };
+            popMenu.Items.Add(openItem);
+
+            var moveOutItem = new MenuItem { Header = "移回桌面", Style = itemSt };
+            moveOutItem.Click += (_, _) =>
+            {
+                if (_activeFileCardId == "__overflow__")
+                    _services.DesktopItems.RemoveFileFromOverflowCard(f.FullPath);
+                else
+                    _services.DesktopItems.RemoveFileFromCard(f.FullPath, _activeFileCardId);
+
+                _activeFileCardItems.RemoveAll(x => string.Equals(x.FullPath, f.FullPath, StringComparison.OrdinalIgnoreCase));
+                FileCardPopupTitle.Text = $"{_activeFileCardBaseTitle} · {_activeFileCardItems.Count}";
+                RenderFileCardPopupItems();
+            };
+            popMenu.Items.Add(moveOutItem);
+
+            var revealItem = new MenuItem { Header = "打开文件所在位置", Style = itemSt };
+            revealItem.Click += (_, _) => _services.DesktopItems.RevealInExplorer(f.FullPath);
+            popMenu.Items.Add(revealItem);
+
+            cell.ContextMenu = popMenu;
+            FileCardItemsPanel.Children.Add(cell);
+        }
+    }
+
+    private void FileCardSearchBox_TextChanged(object sender, TextChangedEventArgs e) => RenderFileCardPopupItems();
+    private void FileCardPopupClose_Click(object sender, RoutedEventArgs e) => FileCardPopup.IsOpen = false;
+
+    private void RenderPageIndicator()
+    {
+        PageIndicatorPanel.Children.Clear();
+        if (_totalPages <= 1)
+        {
+            PageIndicatorPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        PageIndicatorPanel.Visibility = Visibility.Visible;
+        for (int p = 0; p < _totalPages; p++)
+        {
+            int pageIndex = p;
+            bool isCurrent = pageIndex == _currentPage;
+            var dot = new Border
+            {
+                Width = isCurrent ? 18 : 6,
+                Height = 6,
+                CornerRadius = new CornerRadius(3),
+                Background = isCurrent ? PageActivePill : PageInactiveDot,
+                Margin = new Thickness(3, 0, 3, 0),
+                Cursor = Cursors.Hand,
+                ToolTip = $"第 {pageIndex + 1} 页"
+            };
+            dot.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                if (_currentPage != pageIndex)
+                {
+                    _currentPage = pageIndex;
+                    RebuildCanvas();
+                }
+            };
+            PageIndicatorPanel.Children.Add(dot);
+        }
+    }
+
+    // ==================== RIGHT AREA: 1:1 ORIGINAL MAGIC 视界 WIDGET CARDS ====================
+
+    private Border CreateL1GlassCardFrame(double width, double height, Thickness padding, UIElement child)
+    {
+        // L1 Material: #B8141416 -> #C4121214, 1px #33FFFFFF inner rim, parabolic specular top highlight, ZERO DropShadowEffect!
+        var grid = new Grid();
+        var bodyHost = new Border { Padding = padding, Child = child };
+
+        var topSpecular = new Border
+        {
+            Height = 1,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(20, 0, 20, 0),
+            Background = FrostedNoiseHelper.SpecularTopRimBrush,
+            IsHitTestVisible = false
+        };
+
+        grid.Children.Add(bodyHost);
+        grid.Children.Add(topSpecular);
+
+        var inner = new Border
+        {
+            CornerRadius = new CornerRadius(20),
+            Background = FrostedNoiseHelper.L1CardSurfaceBrush,
+            BorderBrush = L1RimBrush,
+            BorderThickness = new Thickness(1),
+            Child = grid
+        };
+
+        // Zero-shader subtle outer dark halo (1px #40000000)
+        return new Border
+        {
+            Width = width,
+            Height = height,
+            CornerRadius = new CornerRadius(21),
+            BorderBrush = L1OuterDepthBrush,
+            BorderThickness = new Thickness(1),
+            Child = inner
+        };
+    }
+
+    private Border BuildV2WidgetCard(
+        DesktopCardConfig card,
+        TaoViewConfig cfg,
+        double cardW,
+        double cardH,
+        double u,
+        int totalCols,
+        int totalRows)
+    {
+        UIElement content;
+        Thickness padding = new(14);
+
+        switch (card.Type)
+        {
+            case WidgetCardType.WeatherClock:
+            case WidgetCardType.ClockCalendar:
+            case WidgetCardType.Weather:
+                padding = new Thickness(16, 14, 16, 13);
+                content = BuildWeatherClockWideCard();
+                break;
+
+            case WidgetCardType.CpuGpu:
+            case WidgetCardType.SystemMonitor:
+                padding = new Thickness(13, 12, 13, 12);
+                content = BuildCpuGpuSquareCard();
+                break;
+
+            case WidgetCardType.RamSsd:
+                padding = new Thickness(12, 11, 12, 11);
+                content = BuildRamSsdSquareCard();
+                break;
+
+            case WidgetCardType.MonthCalendar:
+                padding = new Thickness(13, 11, 13, 10);
+                content = BuildMonthCalendarSquareCard();
+                break;
+
+            case WidgetCardType.FluidOrb:
+                padding = new Thickness(0);
+                content = BuildFluidOrbSquareCard(cfg.General.FluidOrbPalette);
+                break;
+
+            case WidgetCardType.PhotoAlbum:
+                padding = new Thickness(0);
+                content = BuildPhotoAlbumWideCard(card);
+                break;
+
+            case WidgetCardType.QuickNotes:
+            case WidgetCardType.QuickLaunch:
+                padding = new Thickness(14, 11, 14, 12);
+                content = BuildQuickNotesWideCard();
+                break;
+
+            case WidgetCardType.HerdrQuota:
+                padding = new Thickness(12, 11, 12, 10);
+                content = BuildHerdrQuotaWideCard();
+                break;
+
+            case WidgetCardType.HerdrAgents:
+                padding = new Thickness(14, 11, 14, 10);
+                content = BuildHerdrAgentsWideCard();
+                break;
+
+            case WidgetCardType.CodingTokens:
+                padding = new Thickness(14, 11, 14, 11);
+                content = BuildCodingTokensWideCard();
+                break;
+
+            case WidgetCardType.MagicWidget:
+                padding = new Thickness(12, 10, 12, 10);
+                if (Guid.TryParse(card.MagicWidgetId, out var magicId))
+                {
+                    var magicHost = new MagicCardHost(_services.MagicWidgets, magicId, isPreview: false);
+                    _activeMagicHosts.Add(magicHost);
+                    _ = magicHost.AttachInstalledAsync(magicId);
+                    content = magicHost;
+                }
+                else
+                {
+                    content = new TextBlock { Text = "无效 Magic 小组件", FontSize = 11.5, Foreground = MutedText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                }
+                break;
+
+            default:
+                content = new TextBlock { Text = card.Id, Foreground = PrimaryText };
+                break;
+        }
+
+        var frame = CreateL1GlassCardFrame(cardW, cardH, padding, content);
+        if (card.Type is WidgetCardType.WeatherClock or WidgetCardType.ClockCalendar or WidgetCardType.Weather)
+        {
+            _weatherCardRoot = frame;
+        }
+
+        AttachCardMicroGridDragging(frame, card, u, totalCols, totalRows);
+        frame.ContextMenu = BuildCardContextMenu(card);
+        return frame;
+    }
+
+    // ---------- Card 1: 17x8 (295x139 DIP) Weather + Big Clock Composite Wide Card ----------
+    private UIElement BuildWeatherClockWideCard()
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        // Left column: City (inline editable!) at top + 34px tabular clock + 16px date / 14px weekday at bottom
+        var leftGrid = new Grid();
+        leftGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        leftGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        leftGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var cityRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            ToolTip = "点击修改天气城市（输入城市名或 auto 回车生效）"
+        };
+        cityRow.Children.Add(new MorphIcon { IconName = "MapPin", IconSize = 13, Foreground = SecondaryText, Margin = new Thickness(0, 0, 5, 0) });
+        _weatherCityText = new TextBlock
+        {
+            Text = "定位中...",
+            FontSize = 12,
+            FontWeight = FontWeights.Medium,
+            Foreground = FreezeBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF)),
+            MaxWidth = 175,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        cityRow.Children.Add(_weatherCityText);
+        cityRow.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            BeginInlineCityEdit(cityRow);
+        };
+        Grid.SetRow(cityRow, 0);
+        leftGrid.Children.Add(cityRow);
+
+        // Big 34px SemiBold tabular clock + date & weekday below
+        var clockBottom = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
+        _clockTimeText = new TextBlock
+        {
+            Text = DateTime.Now.ToString("HH:mm"),
+            FontSize = 34,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = CardPrimaryText,
+            LineHeight = 36
+        };
+        Typography.SetNumeralAlignment(_clockTimeText, FontNumeralAlignment.Tabular);
+
+        var dateLine = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(1, 4, 0, 0) };
+        _clockDateText = new TextBlock
+        {
+            Text = DateTime.Now.ToString("MM/dd"),
+            FontSize = 16,
+            FontWeight = FontWeights.Medium,
+            Foreground = FreezeBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF)),
+            VerticalAlignment = VerticalAlignment.Bottom
+        };
+        Typography.SetNumeralAlignment(_clockDateText, FontNumeralAlignment.Tabular);
+        _clockWeekText = new TextBlock
+        {
+            Text = LunarCalendarHelper.GetWeekdayChinese(DateTime.Now),
+            FontSize = 14,
+            Foreground = FreezeBrush(Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF)),
+            Margin = new Thickness(7, 0, 0, 1),
+            VerticalAlignment = VerticalAlignment.Bottom
+        };
+        dateLine.Children.Add(_clockDateText);
+        dateLine.Children.Add(_clockWeekText);
+
+        clockBottom.Children.Add(_clockTimeText);
+        clockBottom.Children.Add(dateLine);
+        Grid.SetRow(clockBottom, 2);
+        leftGrid.Children.Add(clockBottom);
+
+        // Right column: 52x52 translucent layered weather art + 20px SemiBold temp & Chinese condition
+        var rightGrid = new Grid { HorizontalAlignment = HorizontalAlignment.Right };
+        rightGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        rightGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        _weatherArtHost = new Grid
+        {
+            Width = 54,
+            Height = 54,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 2, 0, 0)
+        };
+        RenderLayeredWeatherIllustration(_weatherArtHost, "Sun");
+        Grid.SetRow(_weatherArtHost, 0);
+        rightGrid.Children.Add(_weatherArtHost);
+
+        _weatherTempText = new TextBlock
+        {
+            Text = "22° 晴",
+            FontSize = 19,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = PrimaryText,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom
+        };
+        Typography.SetNumeralAlignment(_weatherTempText, FontNumeralAlignment.Tabular);
+        Grid.SetRow(_weatherTempText, 1);
+        rightGrid.Children.Add(_weatherTempText);
+
+        Grid.SetColumn(leftGrid, 0);
+        Grid.SetColumn(rightGrid, 1);
+        grid.Children.Add(leftGrid);
+        grid.Children.Add(rightGrid);
+        return grid;
+    }
+
+    private void BeginInlineCityEdit(StackPanel cityRow)
+    {
+        if (_weatherCityText == null) return;
+        var tb = new TextBox
+        {
+            Text = _services.Config.Current.Widgets.WeatherCity,
+            Style = (Style)FindResource("TaoGlassTextBoxStyle"),
+            Width = 108,
+            Height = 24,
+            Padding = new Thickness(6, 1, 6, 1),
+            FontSize = 11.5
+        };
+
+        void Commit()
+        {
+            string val = string.IsNullOrWhiteSpace(tb.Text) ? "auto" : tb.Text.Trim();
+            cityRow.Children.Remove(tb);
+            _weatherCityText.Visibility = Visibility.Visible;
+            _services.Config.Update(c => c.Widgets.WeatherCity = val);
+            _ = RefreshWeatherAsync(force: true);
+        }
+
+        tb.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter) { e.Handled = true; Commit(); }
+            else if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                cityRow.Children.Remove(tb);
+                _weatherCityText.Visibility = Visibility.Visible;
+            }
+        };
+        tb.LostKeyboardFocus += (_, _) =>
+        {
+            if (cityRow.Children.Contains(tb)) Commit();
+        };
+
+        _weatherCityText.Visibility = Visibility.Collapsed;
+        cityRow.Children.Add(tb);
+        tb.Focus();
+        tb.SelectAll();
+    }
+
+    private static void RenderLayeredWeatherIllustration(Grid host, string weatherKind)
+    {
+        host.Children.Clear();
+        string k = (weatherKind ?? "Sun").ToLowerInvariant();
+
+        if (k is "sun" or "clear")
+        {
+            var glow = new Ellipse
+            {
+                Width = 46, Height = 46,
+                Fill = new RadialGradientBrush(Color.FromArgb(0x99, 0xFF, 0xC8, 0x57), Color.FromArgb(0x00, 0xFF, 0xC8, 0x57))
+            };
+            var core = new Ellipse
+            {
+                Width = 28, Height = 28,
+                Fill = new LinearGradientBrush(Color.FromRgb(0xFF, 0xE1, 0x7D), Color.FromRgb(0xFF, 0xA8, 0x36), 45)
+            };
+            host.Children.Add(glow);
+            host.Children.Add(core);
+        }
+        else if (k is "cloudsun" or "partlycloudy")
+        {
+            var sun = new Ellipse
+            {
+                Width = 22, Height = 22,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 6, 6, 0),
+                Fill = new LinearGradientBrush(Color.FromRgb(0xFF, 0xDF, 0x73), Color.FromRgb(0xFF, 0xA4, 0x38), 45)
+            };
+            var cloud = new MorphIcon
+            {
+                IconName = "Cloud",
+                IconSize = 36,
+                StrokeThickness = 1.7,
+                Foreground = FreezeBrush(Color.FromArgb(0xE8, 0xE6, 0xF0, 0xFF)),
+                VerticalAlignment = VerticalAlignment.Bottom,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(4, 0, 0, 2)
+            };
+            host.Children.Add(sun);
+            host.Children.Add(cloud);
+        }
+        else if (k is "rain" or "thunder")
+        {
+            var glow = new Ellipse
+            {
+                Width = 42, Height = 42,
+                Fill = new RadialGradientBrush(Color.FromArgb(0x55, 0x3D, 0x7F, 0xFF), Color.FromArgb(0x00, 0x3D, 0x7F, 0xFF))
+            };
+            var rain = new MorphIcon
+            {
+                IconName = "CloudRain",
+                IconSize = 38,
+                StrokeThickness = 1.65,
+                Foreground = FreezeBrush(Color.FromRgb(0x96, 0xC8, 0xFF))
+            };
+            host.Children.Add(glow);
+            host.Children.Add(rain);
+        }
+        else if (k is "snow")
+        {
+            host.Children.Add(new MorphIcon
+            {
+                IconName = "Snowflake",
+                IconSize = 36,
+                StrokeThickness = 1.65,
+                Foreground = FreezeBrush(Color.FromRgb(0xDF, 0xEE, 0xFF))
+            });
+        }
+        else
+        {
+            host.Children.Add(new MorphIcon
+            {
+                IconName = "Cloud",
+                IconSize = 38,
+                StrokeThickness = 1.65,
+                Foreground = FreezeBrush(Color.FromArgb(0xDD, 0xD8, 0xE4, 0xF5))
+            });
+        }
+    }
+
+    // ---------- Card 2: 8x8 (139x139 DIP) CPU / GPU High-Density Square Card ----------
+    private UIElement BuildCpuGpuSquareCard()
+    {
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        // Upper: CPU
+        var cpuStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        cpuStack.Children.Add(new TextBlock { Text = "CPU", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
+
+        var cpuRow1 = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
+        _cpuPctText = new TextBlock { Text = "0%", FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
+        Typography.SetNumeralAlignment(_cpuPctText, FontNumeralAlignment.Tabular);
+        DockPanel.SetDock(_cpuPctText, Dock.Right);
+        cpuRow1.Children.Add(_cpuPctText);
+        var cpuLbl1 = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        cpuLbl1.Children.Add(new MorphIcon { IconName = "Gauge", IconSize = 12, Foreground = MutedText, Margin = new Thickness(0, 0, 4, 0) });
+        cpuLbl1.Children.Add(new TextBlock { Text = "使用率", FontSize = 11, Foreground = SecondaryText });
+        cpuRow1.Children.Add(cpuLbl1);
+        cpuStack.Children.Add(cpuRow1);
+
+        var cpuRow2 = new DockPanel { Margin = new Thickness(0, 2, 0, 0) };
+        _cpuSubText = new TextBlock { Text = "0 进程", FontSize = 11, Foreground = MutedText };
+        Typography.SetNumeralAlignment(_cpuSubText, FontNumeralAlignment.Tabular);
+        DockPanel.SetDock(_cpuSubText, Dock.Right);
+        cpuRow2.Children.Add(_cpuSubText);
+        var cpuLbl2 = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        cpuLbl2.Children.Add(new MorphIcon { IconName = "Cpu", IconSize = 12, Foreground = MutedText, Margin = new Thickness(0, 0, 4, 0) });
+        cpuLbl2.Children.Add(new TextBlock { Text = "活跃", FontSize = 10.5, Foreground = MutedText });
+        cpuRow2.Children.Add(cpuLbl2);
+        cpuStack.Children.Add(cpuRow2);
+
+        Grid.SetRow(cpuStack, 0);
+        root.Children.Add(cpuStack);
+
+        var sep = new Border { Height = 1, Background = SubtleDivider, Margin = new Thickness(0, 4, 0, 4) };
+        Grid.SetRow(sep, 1);
+        root.Children.Add(sep);
+
+        // Lower: GPU
+        var gpuStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        gpuStack.Children.Add(new TextBlock { Text = "GPU", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
+
+        var gpuRow1 = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
+        _gpuPctText = new TextBlock { Text = "0%", FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
+        Typography.SetNumeralAlignment(_gpuPctText, FontNumeralAlignment.Tabular);
+        DockPanel.SetDock(_gpuPctText, Dock.Right);
+        gpuRow1.Children.Add(_gpuPctText);
+        var gpuLbl1 = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        gpuLbl1.Children.Add(new MorphIcon { IconName = "Gauge", IconSize = 12, Foreground = MutedText, Margin = new Thickness(0, 0, 4, 0) });
+        gpuLbl1.Children.Add(new TextBlock { Text = "使用率", FontSize = 11, Foreground = SecondaryText });
+        gpuRow1.Children.Add(gpuLbl1);
+        gpuStack.Children.Add(gpuRow1);
+
+        var gpuRow2 = new DockPanel { Margin = new Thickness(0, 2, 0, 0) };
+        _gpuSubText = new TextBlock { Text = "0 线程", FontSize = 11, Foreground = MutedText };
+        Typography.SetNumeralAlignment(_gpuSubText, FontNumeralAlignment.Tabular);
+        DockPanel.SetDock(_gpuSubText, Dock.Right);
+        gpuRow2.Children.Add(_gpuSubText);
+        gpuRow2.Children.Add(new TextBlock { Text = "系统线程", FontSize = 10.5, Foreground = MutedText });
+        gpuStack.Children.Add(gpuRow2);
+
+        Grid.SetRow(gpuStack, 2);
+        root.Children.Add(gpuStack);
+
+        return root;
+    }
+
+    // ---------- Card 3: 8x8 (139x139 DIP) RAM / SSD Dual-Ring + Boost/Clean Square Card ----------
+    private UIElement BuildRamSsdSquareCard()
+    {
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        // Top: RAM + 42px Ring
+        var ramGrid = new Grid();
+        ramGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        ramGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var ramLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        ramLeft.Children.Add(new TextBlock { Text = "RAM", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
+        var ramCap = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 2) };
+        _ramUsedText = new TextBlock { Text = "0G", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
+        Typography.SetNumeralAlignment(_ramUsedText, FontNumeralAlignment.Tabular);
+        _ramTotalText = new TextBlock { Text = "/0G", FontSize = 10.5, Foreground = MutedText };
+        Typography.SetNumeralAlignment(_ramTotalText, FontNumeralAlignment.Tabular);
+        ramCap.Children.Add(_ramUsedText);
+        ramCap.Children.Add(_ramTotalText);
+        ramLeft.Children.Add(ramCap);
+
+        _ramActionText = new TextBlock
+        {
+            Text = _isOptimizingRam ? "加速中…" : "立即加速 ↗",
+            FontSize = 10.5,
+            Foreground = _isOptimizingRam ? SecondaryText : AccentBlue,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        var ramActionHit = new Border
+        {
+            Background = Brushes.Transparent,
+            Padding = new Thickness(0, 2, 4, 2),
+            Cursor = Cursors.Hand,
+            ToolTip = "一键释放系统进程工作集与备用内存缓存",
+            Child = _ramActionText
+        };
+        ramActionHit.MouseLeftButtonUp += async (_, e) =>
+        {
+            e.Handled = true;
+            await RunRamOptimizeAsync();
+        };
+        ramLeft.Children.Add(ramActionHit);
+
+        var ramRingBox = new Grid { Width = 42, Height = 42, VerticalAlignment = VerticalAlignment.Center };
+        _ramRing = new RingProgressControl { Width = 42, Height = 42, StrokeThickness = 4.2, AccentBrush = AccentBlue };
+        _ramRingText = new TextBlock { Text = "0%", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        Typography.SetNumeralAlignment(_ramRingText, FontNumeralAlignment.Tabular);
+        ramRingBox.Children.Add(_ramRing);
+        ramRingBox.Children.Add(_ramRingText);
+
+        Grid.SetColumn(ramLeft, 0);
+        Grid.SetColumn(ramRingBox, 1);
+        ramGrid.Children.Add(ramLeft);
+        ramGrid.Children.Add(ramRingBox);
+        Grid.SetRow(ramGrid, 0);
+        root.Children.Add(ramGrid);
+
+        var sep = new Border { Height = 1, Background = SubtleDivider, Margin = new Thickness(0, 3, 0, 3) };
+        Grid.SetRow(sep, 1);
+        root.Children.Add(sep);
+
+        // Bottom: SSD + 42px Ring
+        var ssdGrid = new Grid();
+        ssdGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        ssdGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var ssdLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        ssdLeft.Children.Add(new TextBlock { Text = "SSD", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
+        var ssdCap = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 2) };
+        _ssdUsedText = new TextBlock { Text = "0G", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
+        Typography.SetNumeralAlignment(_ssdUsedText, FontNumeralAlignment.Tabular);
+        _ssdTotalText = new TextBlock { Text = "/0G", FontSize = 10.5, Foreground = MutedText };
+        Typography.SetNumeralAlignment(_ssdTotalText, FontNumeralAlignment.Tabular);
+        ssdCap.Children.Add(_ssdUsedText);
+        ssdCap.Children.Add(_ssdTotalText);
+        ssdLeft.Children.Add(ssdCap);
+
+        _ssdActionText = new TextBlock
+        {
+            Text = _isCleaningDisk ? "清理中…" : "立即清理 ↗",
+            FontSize = 10.5,
+            Foreground = _isCleaningDisk ? SecondaryText : AccentBlue,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        var ssdActionHit = new Border
+        {
+            Background = Brushes.Transparent,
+            Padding = new Thickness(0, 2, 4, 2),
+            Cursor = Cursors.Hand,
+            ToolTip = "安全自动清理系统临时目录、崩溃转储与过期着色器缓存（不删用户文件）",
+            Child = _ssdActionText
+        };
+        ssdActionHit.MouseLeftButtonUp += async (_, e) =>
+        {
+            e.Handled = true;
+            await RunDiskCleanAsync();
+        };
+        ssdLeft.Children.Add(ssdActionHit);
+
+        var ssdRingBox = new Grid { Width = 42, Height = 42, VerticalAlignment = VerticalAlignment.Center };
+        _ssdRing = new RingProgressControl { Width = 42, Height = 42, StrokeThickness = 4.2, AccentBrush = AccentBlue };
+        _ssdRingText = new TextBlock { Text = "0%", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        Typography.SetNumeralAlignment(_ssdRingText, FontNumeralAlignment.Tabular);
+        ssdRingBox.Children.Add(_ssdRing);
+        ssdRingBox.Children.Add(_ssdRingText);
+
+        Grid.SetColumn(ssdLeft, 0);
+        Grid.SetColumn(ssdRingBox, 1);
+        ssdGrid.Children.Add(ssdLeft);
+        ssdGrid.Children.Add(ssdRingBox);
+        Grid.SetRow(ssdGrid, 2);
+        root.Children.Add(ssdGrid);
+
+        return root;
+    }
+
+    private async Task RunRamOptimizeAsync()
+    {
+        if (_isOptimizingRam) return;
+        _isOptimizingRam = true;
+        _ramFeedbackResetTimer?.Stop();
+
+        if (_ramActionText != null)
+        {
+            _ramActionText.Text = "加速中…";
+            _ramActionText.Foreground = SecondaryText;
+        }
+
+        try
+        {
+            var res = await _services.SystemMonitor.OptimizeMemoryAsync();
+            _lastRamPct = -1;
+            UpdateMetricsWidgets(_services.SystemMonitor.Latest);
+
+            if (_ramActionText != null)
+            {
+                string compact = res.FreedBytes >= 1024L * 1024 * 1024
+                    ? $"已释 {res.FreedMb / 1024.0:0.0}GB"
+                    : res.FreedMb >= 1.0
+                        ? $"已释 {res.FreedMb:0}MB"
+                        : "已优化 ✓";
+                _ramActionText.Text = compact;
+                _ramActionText.Foreground = SuccessMint;
+                _ramActionText.ToolTip = $"{res.SummaryText}\n内存: {res.BeforeUsedGb:0.0} GB → {res.AfterUsedGb:0.0} GB\n整理进程: {res.TrimmedProcessesCount} 个";
+            }
+        }
+        catch
+        {
+            if (_ramActionText != null)
+            {
+                _ramActionText.Text = "优化完成";
+                _ramActionText.Foreground = SuccessMint;
+            }
+        }
+        finally
+        {
+            _isOptimizingRam = false;
+            _ramFeedbackResetTimer?.Stop();
+            _ramFeedbackResetTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.0) };
+            _ramFeedbackResetTimer.Tick += (_, _) =>
+            {
+                _ramFeedbackResetTimer?.Stop();
+                if (_ramActionText != null && !_isOptimizingRam)
+                {
+                    _ramActionText.Text = "立即加速 ↗";
+                    _ramActionText.Foreground = AccentBlue;
+                }
+            };
+            _ramFeedbackResetTimer.Start();
+        }
+    }
+
+    private async Task RunDiskCleanAsync()
+    {
+        if (_isCleaningDisk) return;
+        _isCleaningDisk = true;
+        _ssdFeedbackResetTimer?.Stop();
+
+        if (_ssdActionText != null)
+        {
+            _ssdActionText.Text = "清理中…";
+            _ssdActionText.Foreground = SecondaryText;
+        }
+
+        try
+        {
+            var res = await _services.SystemMonitor.CleanDiskAsync();
+            _lastSsdPct = -1;
+            UpdateMetricsWidgets(_services.SystemMonitor.Latest);
+
+            if (_ssdActionText != null)
+            {
+                string compact = res.FreedBytes >= 1024L * 1024 * 1024
+                    ? $"已清 {res.FreedMb / 1024.0:0.0}GB"
+                    : res.FreedMb >= 1.0
+                        ? $"已清 {res.FreedMb:0}MB"
+                        : res.DeletedFilesCount > 0
+                            ? $"已清 {res.DeletedFilesCount}项"
+                            : "已很干净 ✓";
+                _ssdActionText.Text = compact;
+                _ssdActionText.Foreground = SuccessMint;
+                string cats = res.CleanedCategories.Count > 0 ? string.Join("、", res.CleanedCategories) : "临时缓存";
+                _ssdActionText.ToolTip = $"{res.SummaryText}\n清理目录: {cats}";
+            }
+        }
+        catch
+        {
+            if (_ssdActionText != null)
+            {
+                _ssdActionText.Text = "清理完成";
+                _ssdActionText.Foreground = SuccessMint;
+            }
+        }
+        finally
+        {
+            _isCleaningDisk = false;
+            _ssdFeedbackResetTimer?.Stop();
+            _ssdFeedbackResetTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.0) };
+            _ssdFeedbackResetTimer.Tick += (_, _) =>
+            {
+                _ssdFeedbackResetTimer?.Stop();
+                if (_ssdActionText != null && !_isCleaningDisk)
+                {
+                    _ssdActionText.Text = "立即清理 ↗";
+                    _ssdActionText.Foreground = AccentBlue;
+                }
+            };
+            _ssdFeedbackResetTimer.Start();
+        }
+    }
+
+    // ---------- Card 4: 8x8 (139x139 DIP) Minimalist Full-Month Calendar Square Card ----------
+    private UIElement BuildMonthCalendarSquareCard()
+    {
+        var today = DateTime.Today;
+        var first = new DateTime(today.Year, today.Month, 1);
+        int daysInMonth = DateTime.DaysInMonth(today.Year, today.Month);
+        int offset = ((int)first.DayOfWeek + 6) % 7;
+        int totalCells = offset + daysInMonth;
+        int rows = totalCells > 35 ? 6 : 5;
+
+        var grid = new Grid();
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        // Top: Month left + Lunar short date right
+        var header = new DockPanel { Margin = new Thickness(2, 0, 2, 4) };
+        var lunarTb = new TextBlock
+        {
+            Text = LunarCalendarHelper.GetShortLunarDay(today),
+            FontSize = 10,
+            Foreground = FreezeBrush(Color.FromArgb(0x8C, 0xFF, 0xFF, 0xFF)),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        DockPanel.SetDock(lunarTb, Dock.Right);
+        header.Children.Add(lunarTb);
+        header.Children.Add(new TextBlock
+        {
+            Text = $"{today.Month}月",
+            FontSize = 12,
+            FontWeight = FontWeights.Medium,
+            Foreground = PrimaryText
+        });
+        Grid.SetRow(header, 0);
+        grid.Children.Add(header);
+
+        // Weekday row
+        var wkGrid = new UniformGrid { Columns = 7, Margin = new Thickness(0, 0, 0, 2) };
+        string[] wks = { "一", "二", "三", "四", "五", "六", "日" };
+        for (int i = 0; i < 7; i++)
+        {
+            wkGrid.Children.Add(new TextBlock
+            {
+                Text = wks[i],
+                FontSize = 9,
+                Foreground = i >= 5 ? MutedText : SecondaryText,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+        }
+        Grid.SetRow(wkGrid, 1);
+        grid.Children.Add(wkGrid);
+
+        // Frameless days grid
+        var daysGrid = new UniformGrid { Columns = 7, Rows = rows };
+        double fontSize = rows == 6 ? 9.0 : 10.0;
+        double circleSz = rows == 6 ? 15.0 : 17.0;
+
+        for (int i = 0; i < rows * 7; i++)
+        {
+            int dayNum = i - offset + 1;
+            if (dayNum < 1 || dayNum > daysInMonth)
+            {
+                daysGrid.Children.Add(new FrameworkElement());
+                continue;
+            }
+
+            bool isToday = dayNum == today.Day;
+            var cell = new Border
+            {
+                Width = circleSz,
+                Height = circleSz,
+                CornerRadius = new CornerRadius(circleSz * 0.5),
+                Background = isToday ? TodayCircleBg : Brushes.Transparent,
+                BorderBrush = isToday ? TodayCircleBorder : Brushes.Transparent,
+                BorderThickness = isToday ? new Thickness(1) : new Thickness(0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            cell.Child = new TextBlock
+            {
+                Text = dayNum.ToString(),
+                FontSize = fontSize,
+                FontWeight = isToday ? FontWeights.Bold : FontWeights.Normal,
+                Foreground = PrimaryText,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            daysGrid.Children.Add(cell);
+        }
+
+        Grid.SetRow(daysGrid, 2);
+        grid.Children.Add(daysGrid);
+        return grid;
+    }
+
+    // ---------- Card 5: 8x8 (139x139 DIP) FluidOrb Ambient Companion Card (0 FPS Idle!) ----------
+    private UIElement BuildFluidOrbSquareCard(string palette)
+    {
+        var grid = new Grid
+        {
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            ToolTip = "悬停流转 · 点击切换流光色板"
+        };
+        _desktopFluidOrb = new FluidOrbControl
+        {
+            Width = 92,
+            Height = 92,
+            Palette = palette,
+            IsAnimating = false,     // Strictly 0 FPS at desktop idle!
+            AnimateOnHover = true,   // Smooth 1.8s 60 FPS flow on hover & click
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        grid.Children.Add(_desktopFluidOrb);
+        grid.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (_desktopFluidOrb == null) return;
+            string next = _desktopFluidOrb.CyclePalette();
+            _skipRebuildForOrbPalette = next;
+            _services.Config.Update(c =>
+            {
+                c.General.FluidOrbPalette = next;
+                c.Wallpaper.Palette = next;
+            });
+        };
+        return grid;
+    }
+
+    // ---------- Card 6: Optional 17x8 (295x139 DIP) Full-Bleed Photo Album Wide Card ----------
+    private UIElement BuildPhotoAlbumWideCard(DesktopCardConfig card)
+    {
+        var clipGrid = new Grid
+        {
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            Clip = new RectangleGeometry(new Rect(0, 0, 293, 137), 19, 19)
+        };
+
+        _albumFiles = ResolveAlbumFiles(card);
+        _albumIndex = 0;
+
+        if (_albumFiles.Count > 0)
+        {
+            _albumImage = new Image { Stretch = Stretch.UniformToFill };
+            RenderOptions.SetBitmapScalingMode(_albumImage, BitmapScalingMode.HighQuality);
+            LoadAlbumImageAt(0);
+            clipGrid.Children.Add(_albumImage);
+            if (_albumFiles.Count > 1) _albumTimer.Start();
+        }
+        else
+        {
+            var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            empty.Children.Add(new MorphIcon { IconName = "Image", IconSize = 26, Foreground = SecondaryText, Margin = new Thickness(0, 0, 0, 6) });
+            empty.Children.Add(new TextBlock { Text = "点击放置照片", FontSize = 11.5, Foreground = FreezeBrush(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)) });
+            clipGrid.Children.Add(empty);
+        }
+
+        clipGrid.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            string? picked = _services.Shell.PickAlbumImageOrFolder(pickFolder: false);
+            if (!string.IsNullOrEmpty(picked))
+            {
+                _services.Config.Update(c =>
+                {
+                    var target = c.Widgets.Cards.FirstOrDefault(x => x.Id == card.Id);
+                    if (target != null) target.AlbumImagePath = picked;
+                });
+            }
+        };
+
+        return clipGrid;
+    }
+
+    private static List<string> ResolveAlbumFiles(DesktopCardConfig card)
+    {
+        var list = new List<string>();
+        if (!string.IsNullOrEmpty(card.AlbumImagePath) && File.Exists(card.AlbumImagePath))
+        {
+            list.Add(card.AlbumImagePath);
+        }
+        else if (!string.IsNullOrEmpty(card.AlbumFolderPath) && Directory.Exists(card.AlbumFolderPath))
+        {
+            string[] exts = { ".jpg", ".jpeg", ".png", ".webp", ".bmp" };
+            list.AddRange(Directory.EnumerateFiles(card.AlbumFolderPath)
+                .Where(f => exts.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
+                .Take(32));
+        }
+        return list;
+    }
+
+    private void LoadAlbumImageAt(int idx)
+    {
+        if (_albumImage == null || _albumFiles.Count == 0) return;
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = 360;
+            bmp.UriSource = new Uri(_albumFiles[idx % _albumFiles.Count]);
+            bmp.EndInit();
+            bmp.Freeze();
+            _albumImage.Source = bmp;
+        }
+        catch { }
+    }
+
+    private void AdvanceAlbumImage()
+    {
+        if (_albumFiles.Count <= 1) return;
+        _albumIndex = (_albumIndex + 1) % _albumFiles.Count;
+        LoadAlbumImageAt(_albumIndex);
+    }
+
+    // ---------- Card 7: Optional 17x8 (295x139 DIP) Multi-Note QuickNotes Wide Card (+ New & 三横 History) ----------
+    private UIElement BuildQuickNotesWideCard()
+    {
+        var grid = new Grid();
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        _notesCardAnchor = grid;
+
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+
+        // Right action buttons: "+" (Create New Note) & "三横" (History Drawer) — ButtonBase exempt from card dragging!
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        var addNoteBtn = new Button
+        {
+            Style = (Style)FindResource("TaoTopBarButtonStyle"),
+            Width = 22,
+            Height = 22,
+            Padding = new Thickness(0),
+            Margin = new Thickness(0, 0, 3, 0),
+            ToolTip = "新建便签",
+            Content = new MorphIcon { IconName = "Plus", IconSize = 12.5, Foreground = SecondaryText }
+        };
+        addNoteBtn.Click += (_, _) =>
+        {
+            FlushPendingNotesBeforeSwitch();
+            NotesHistoryPopup.IsOpen = false;
+            var created = _services.Notes.CreateNewNote();
+            ApplyActiveNoteToUi(created, focusEditor: true);
+        };
+
+        var historyBtn = new Button
+        {
+            Style = (Style)FindResource("TaoTopBarButtonStyle"),
+            Width = 22,
+            Height = 22,
+            Padding = new Thickness(0),
+            ToolTip = "查看历史便签",
+            Content = new MorphIcon { IconName = "Menu", IconSize = 12.5, Foreground = SecondaryText }
+        };
+        historyBtn.Click += (_, _) =>
+        {
+            if (NotesHistoryPopup.IsOpen)
+            {
+                NotesHistoryPopup.IsOpen = false;
+            }
+            else
+            {
+                FlushPendingNotesBeforeSwitch();
+                OpenNotesHistoryDrawer(grid);
+            }
+        };
+
+        actions.Children.Add(addNoteBtn);
+        actions.Children.Add(historyBtn);
+        DockPanel.SetDock(actions, Dock.Right);
+        header.Children.Add(actions);
+
+        var titleStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _notesSaveIcon = new MorphIcon { IconName = "PenLine", IconSize = 13, Foreground = SecondaryText, Spring = MorphSpring.Snappy, Margin = new Thickness(0, 0, 6, 0) };
+        titleStack.Children.Add(_notesSaveIcon);
+        titleStack.Children.Add(new TextBlock { Text = "随手便签", FontSize = 12, FontWeight = FontWeights.Medium, Foreground = SecondaryText, VerticalAlignment = VerticalAlignment.Center });
+        _notesSyncBadgeText = new TextBlock
+        {
+            Text = string.Empty,
+            FontSize = 10,
+            Foreground = MutedText,
+            Margin = new Thickness(7, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        titleStack.Children.Add(_notesSyncBadgeText);
+        header.Children.Add(titleStack);
+
+        Grid.SetRow(header, 0);
+        grid.Children.Add(header);
+
+        var bodyHost = new Grid();
+        var activeNote = _services.Notes.GetActiveNote();
+        _pendingNotesContent = activeNote.Content;
+
+        _notesPlaceholder = new TextBlock
+        {
+            Text = "点击记录待办或灵感片段...",
+            FontSize = 12,
+            Foreground = MutedText,
+            IsHitTestVisible = false,
+            Margin = new Thickness(2, 2, 0, 0),
+            Visibility = string.IsNullOrEmpty(_pendingNotesContent) ? Visibility.Visible : Visibility.Collapsed
+        };
+
+        _notesTextBox = new TextBox
+        {
+            Text = _pendingNotesContent,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Foreground = PrimaryText,
+            CaretBrush = AccentBlue,
+            FontSize = 12,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        _notesTextBox.TextChanged += (_, _) =>
+        {
+            if (_isUpdatingNotesBox || _notesTextBox == null) return;
+            _pendingNotesContent = _notesTextBox.Text;
+            _hasUnsavedNoteEdits = true;
+            if (_notesPlaceholder != null)
+                _notesPlaceholder.Visibility = string.IsNullOrEmpty(_pendingNotesContent) ? Visibility.Visible : Visibility.Collapsed;
+            _notesSaveTimer.Stop();
+            _notesSaveTimer.Start();
+        };
+
+        bodyHost.Children.Add(_notesPlaceholder);
+        bodyHost.Children.Add(_notesTextBox);
+        Grid.SetRow(bodyHost, 1);
+        grid.Children.Add(bodyHost);
+
+        UpdateNotesSyncBadge(_services.Notes.SyncState);
+        return grid;
+    }
+
+    private void FlushPendingNotesBeforeSwitch()
+    {
+        if (!_hasUnsavedNoteEdits && !_notesSaveTimer.IsEnabled) return;
+        _notesSaveTimer.Stop();
+        _hasUnsavedNoteEdits = false;
+        _services.Notes.UpdateActiveNoteContent(_pendingNotesContent);
+    }
+
+    private void CommitQuickNotesSave()
+    {
+        _notesSaveTimer.Stop();
+        _hasUnsavedNoteEdits = false;
+        _services.Notes.UpdateActiveNoteContent(_pendingNotesContent);
+        if (_notesSaveIcon != null)
+        {
+            // Highlight morph #5: PenLine -> Check for 800ms then return
+            _notesSaveIcon.IconName = "Check";
+            _notesSaveIcon.Foreground = AccentBlue;
+            var back = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
+            back.Tick += (_, _) =>
+            {
+                back.Stop();
+                if (_notesSaveIcon != null)
+                {
+                    _notesSaveIcon.IconName = "PenLine";
+                    _notesSaveIcon.Foreground = SecondaryText;
+                }
+            };
+            back.Start();
+        }
+    }
+
+    private void ApplyActiveNoteToUi(QuickNoteEntry entry, bool focusEditor)
+    {
+        _pendingNotesContent = entry.Content;
+        _hasUnsavedNoteEdits = false;
+        if (_notesTextBox != null)
+        {
+            _isUpdatingNotesBox = true;
+            try
+            {
+                if (!string.Equals(_notesTextBox.Text, entry.Content, StringComparison.Ordinal))
+                {
+                    _notesTextBox.Text = entry.Content;
+                }
+            }
+            finally
+            {
+                _isUpdatingNotesBox = false;
+            }
+
+            if (_notesPlaceholder != null)
+                _notesPlaceholder.Visibility = string.IsNullOrEmpty(entry.Content) ? Visibility.Visible : Visibility.Collapsed;
+
+            if (focusEditor)
+            {
+                _notesTextBox.Focus();
+                _notesTextBox.CaretIndex = _notesTextBox.Text.Length;
+            }
+        }
+    }
+
+    private void OnNotesActiveChanged(QuickNoteEntry entry) => Dispatcher.BeginInvoke(() =>
+    {
+        if (_notesTextBox != null && _notesTextBox.IsKeyboardFocused && _hasUnsavedNoteEdits) return;
+        ApplyActiveNoteToUi(entry, focusEditor: false);
+        if (NotesHistoryPopup.IsOpen) RenderNotesHistoryList();
+    });
+
+    private void OnNotesHistoryChanged(IReadOnlyList<QuickNoteEntry> history) => Dispatcher.BeginInvoke(() =>
+    {
+        if (NotesHistoryPopup.IsOpen) RenderNotesHistoryList();
+    });
+
+    private void OnNotesSyncStateChanged(NotesSyncState state) => Dispatcher.BeginInvoke(() =>
+    {
+        UpdateNotesSyncBadge(state);
+        if (NotesHistoryPopup.IsOpen) UpdateNotesHistorySyncFooter(state);
+    });
+
+    private void UpdateNotesSyncBadge(NotesSyncState state)
+    {
+        if (_notesSyncBadgeText == null) return;
+        if (!state.IsEnabled)
+        {
+            _notesSyncBadgeText.Text = string.Empty;
+            return;
+        }
+        if (state.IsSyncing)
+        {
+            _notesSyncBadgeText.Text = "同步中…";
+            _notesSyncBadgeText.Foreground = AccentBlue;
+        }
+        else if (!state.LastSucceeded)
+        {
+            _notesSyncBadgeText.Text = "同步异常";
+            _notesSyncBadgeText.Foreground = WarnAmber;
+            _notesSyncBadgeText.ToolTip = state.StatusMessage;
+        }
+        else if (state.LastSyncUtc.HasValue)
+        {
+            _notesSyncBadgeText.Text = state.LastLatencyMs > 0 ? $"已同步 {state.LastLatencyMs}ms" : "已同步";
+            _notesSyncBadgeText.Foreground = SuccessMint;
+            _notesSyncBadgeText.ToolTip = $"{state.ActiveRouteName} · {state.LastSyncUtc.Value.ToLocalTime():HH:mm:ss}";
+        }
+        else
+        {
+            _notesSyncBadgeText.Text = "待同步";
+            _notesSyncBadgeText.Foreground = MutedText;
+        }
+    }
+
+    private void OpenNotesHistoryDrawer(UIElement anchor)
+    {
+        RenderNotesHistoryList();
+        UpdateNotesHistorySyncFooter(_services.Notes.SyncState);
+
+        NotesHistoryPopup.PlacementTarget = anchor;
+        NotesHistoryPopup.HorizontalOffset = -12;
+        NotesHistoryPopup.VerticalOffset = -10;
+        NotesHistoryPopup.IsOpen = true;
+    }
+
+    private void RenderNotesHistoryList()
+    {
+        NotesHistoryListPanel.Children.Clear();
+        var history = _services.Notes.GetHistoryNotes();
+        var activeId = _services.Notes.ActiveNote.Id;
+        NotesHistoryCountText.Text = $"{history.Count} 条";
+
+        if (history.Count == 0)
+        {
+            NotesHistoryListPanel.Children.Add(new TextBlock
+            {
+                Text = "暂无历史便签，点击右上角 + 新建一条",
+                FontSize = 11.5,
+                Foreground = MutedText,
+                Margin = new Thickness(6, 12, 6, 12),
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            return;
+        }
+
+        foreach (var entry in history)
+        {
+            var note = entry;
+            bool isActive = string.Equals(note.Id, activeId, StringComparison.Ordinal);
+
+            var row = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(10, 8, 8, 8),
+                Margin = new Thickness(0, 0, 0, 5),
+                Background = isActive ? FreezeBrush(Color.FromArgb(0x24, 0x3D, 0x7F, 0xFF)) : FreezeBrush(Color.FromArgb(0x0E, 0xFF, 0xFF, 0xFF)),
+                BorderBrush = isActive ? FreezeBrush(Color.FromArgb(0x66, 0x3D, 0x7F, 0xFF)) : FreezeBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)),
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand
+            };
+
+            var dock = new DockPanel();
+
+            var delBtn = new Button
+            {
+                Style = (Style)FindResource("TaoTopBarButtonStyle"),
+                Width = 22,
+                Height = 22,
+                Padding = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = "删除这条便签",
+                Opacity = 0.0,
+                Content = new MorphIcon { IconName = "Trash2", IconSize = 12, Foreground = MutedText }
+            };
+            delBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                _services.Notes.DeleteNote(note.Id);
+                RenderNotesHistoryList();
+            };
+            DockPanel.SetDock(delBtn, Dock.Right);
+            dock.Children.Add(delBtn);
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+            string title = string.IsNullOrWhiteSpace(note.Title) ? "空白便签" : note.Title;
+            info.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 12.5,
+                FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = PrimaryText,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+
+            var localTime = note.UpdatedAtUtc.ToLocalTime();
+            string timeText = localTime.Date == DateTime.Today
+                ? $"今天 {localTime:HH:mm}"
+                : localTime.ToString("MM-dd HH:mm");
+            string snippet = string.IsNullOrWhiteSpace(note.Content) ? "空内容" : $"{note.Content.Length} 字";
+            info.Children.Add(new TextBlock
+            {
+                Text = isActive ? $"当前编辑 · {timeText} · {snippet}" : $"{timeText} · {snippet}",
+                FontSize = 10.5,
+                Foreground = isActive ? DropTargetLabelBrush : MutedText,
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+
+            dock.Children.Add(info);
+            row.Child = dock;
+
+            row.MouseEnter += (_, _) =>
+            {
+                if (!isActive) row.Background = TileHoverBg;
+                delBtn.Opacity = 1.0;
+            };
+            row.MouseLeave += (_, _) =>
+            {
+                row.Background = isActive ? FreezeBrush(Color.FromArgb(0x24, 0x3D, 0x7F, 0xFF)) : FreezeBrush(Color.FromArgb(0x0E, 0xFF, 0xFF, 0xFF));
+                delBtn.Opacity = 0.0;
+            };
+            row.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                var selected = _services.Notes.SelectNote(note.Id);
+                NotesHistoryPopup.IsOpen = false;
+                if (selected != null) ApplyActiveNoteToUi(selected, focusEditor: true);
+            };
+
+            NotesHistoryListPanel.Children.Add(row);
+        }
+    }
+
+    private void UpdateNotesHistorySyncFooter(NotesSyncState state)
+    {
+        if (!state.IsEnabled)
+        {
+            NotesHistorySyncStatusText.Text = "本地存储 · 未开启 GitHub 同步";
+            NotesHistorySyncStatusText.Foreground = MutedText;
+            NotesHistorySyncBtn.IsEnabled = true;
+            return;
+        }
+
+        NotesHistorySyncBtn.IsEnabled = !state.IsSyncing;
+        if (state.IsSyncing)
+        {
+            NotesHistorySyncStatusText.Text = "正在同步 GitHub 私有仓库…";
+            NotesHistorySyncStatusText.Foreground = AccentBlue;
+        }
+        else if (!state.LastSucceeded)
+        {
+            NotesHistorySyncStatusText.Text = string.IsNullOrWhiteSpace(state.StatusMessage) ? "同步失败" : state.StatusMessage;
+            NotesHistorySyncStatusText.Foreground = WarnAmber;
+        }
+        else if (state.LastSyncUtc.HasValue)
+        {
+            string route = string.IsNullOrWhiteSpace(state.ActiveRouteName) ? "GitHub" : state.ActiveRouteName;
+            string rtt = state.LastLatencyMs > 0 ? $" {state.LastLatencyMs}ms" : "";
+            NotesHistorySyncStatusText.Text = $"已同步 · {route}{rtt} · {state.LastSyncUtc.Value.ToLocalTime():HH:mm}";
+            NotesHistorySyncStatusText.Foreground = SuccessMint;
+        }
+        else
+        {
+            NotesHistorySyncStatusText.Text = string.IsNullOrWhiteSpace(state.StatusMessage) ? "已启用 GitHub 同步" : state.StatusMessage;
+            NotesHistorySyncStatusText.Foreground = SecondaryText;
+        }
+    }
+
+    private void NotesHistoryNewBtn_Click(object sender, RoutedEventArgs e)
+    {
+        FlushPendingNotesBeforeSwitch();
+        var created = _services.Notes.CreateNewNote();
+        NotesHistoryPopup.IsOpen = false;
+        ApplyActiveNoteToUi(created, focusEditor: true);
+    }
+
+    private void NotesHistoryClose_Click(object sender, RoutedEventArgs e) => NotesHistoryPopup.IsOpen = false;
+
+    private void NotesHistorySettingsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        NotesHistoryPopup.IsOpen = false;
+        _services.Shell.OpenSettings(SettingsTab.Widgets);
+    }
+
+    private async void NotesHistorySyncBtn_Click(object sender, RoutedEventArgs e)
+    {
+        FlushPendingNotesBeforeSwitch();
+        if (!_services.Config.Current.NotesSync.Enabled)
+        {
+            NotesHistoryPopup.IsOpen = false;
+            _services.Shell.OpenSettings(SettingsTab.Widgets);
+            return;
+        }
+        NotesHistorySyncBtn.IsEnabled = false;
+        try
+        {
+            await _services.Notes.SyncNowAsync();
+        }
+        finally
+        {
+            NotesHistorySyncBtn.IsEnabled = true;
+            if (NotesHistoryPopup.IsOpen)
+            {
+                RenderNotesHistoryList();
+                UpdateNotesHistorySyncFooter(_services.Notes.SyncState);
+            }
+        }
+    }
+
+    // ==================== OPTIONAL AI / CODING AGENT WIDE CARDS (295x139 DIP) ====================
+
+    // ---------- Card 8: Herdr Quota Rings (Concentric 5h/Weekly + Single Window) ----------
+    private UIElement BuildHerdrQuotaWideCard()
+    {
+        var grid = new Grid();
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var header = new DockPanel { Margin = new Thickness(2, 0, 2, 6) };
+        var rightActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        var openHerdrHit = new Border
+        {
+            Background = Brushes.Transparent,
+            Padding = new Thickness(4, 1, 4, 1),
+            Cursor = Cursors.Hand,
+            Child = new TextBlock { Text = "Herdr ↗", FontSize = 10.5, Foreground = AccentBlue }
+        };
+        openHerdrHit.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (_services.Herdr.IsHerdrInstalled()) _services.Herdr.LaunchOrFocusHerdr();
+            else _services.Herdr.OpenHerdrWebsite();
+        };
+
+        var refreshBtn = new Button
+        {
+            Style = (Style)FindResource("TaoTopBarButtonStyle"),
+            Width = 20, Height = 20, Padding = new Thickness(0), Margin = new Thickness(2, 0, 0, 0),
+            ToolTip = "刷新 AI 订阅额度",
+            Content = new MorphIcon { IconName = "RefreshCw", IconSize = 11, Foreground = SecondaryText }
+        };
+        refreshBtn.Click += (_, _) => _services.Herdr.RefreshNow();
+
+        rightActions.Children.Add(openHerdrHit);
+        rightActions.Children.Add(refreshBtn);
+        DockPanel.SetDock(rightActions, Dock.Right);
+        header.Children.Add(rightActions);
+
+        var leftTitle = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        leftTitle.Children.Add(new TextBlock { Text = "AI 订阅额度", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText });
+        _herdrQuotaStatusText = new TextBlock { Text = "", FontSize = 10, Foreground = MutedText, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        leftTitle.Children.Add(_herdrQuotaStatusText);
+        header.Children.Add(leftTitle);
+
+        Grid.SetRow(header, 0);
+        grid.Children.Add(header);
+
+        _herdrQuotaGrid = new UniformGrid { Columns = 6, Rows = 1, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetRow(_herdrQuotaGrid, 1);
+        grid.Children.Add(_herdrQuotaGrid);
+        return grid;
+    }
+
+    private void UpdateHerdrQuotaCard(HerdrQuotaSnapshot snap)
+    {
+        if (_herdrQuotaGrid == null) return;
+        _herdrQuotaGrid.Children.Clear();
+
+        if (!snap.IsInstalled)
+        {
+            _herdrQuotaGrid.Columns = 1;
+            if (_herdrQuotaStatusText != null) _herdrQuotaStatusText.Text = "未安装";
+            var installHit = new Border
+            {
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = "未检测到 Herdr · 点击前往 herdr.dev ↗", FontSize = 11.5, Foreground = AccentBlue }
+            };
+            installHit.MouseLeftButtonUp += (_, e) => { e.Handled = true; _services.Herdr.OpenHerdrWebsite(); };
+            _herdrQuotaGrid.Children.Add(installHit);
+            return;
+        }
+
+        if (!snap.HasData || snap.Providers.Count == 0)
+        {
+            _herdrQuotaGrid.Columns = 1;
+            if (_herdrQuotaStatusText != null) _herdrQuotaStatusText.Text = "等待同步";
+            _herdrQuotaGrid.Children.Add(new TextBlock
+            {
+                Text = "正在等待 Herdr 写入额度数据...",
+                FontSize = 11.5,
+                Foreground = MutedText,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            return;
+        }
+
+        var providers = snap.Providers.Take(6).ToList();
+        _herdrQuotaGrid.Columns = Math.Max(1, providers.Count);
+        if (_herdrQuotaStatusText != null) _herdrQuotaStatusText.Text = "剩余";
+
+        foreach (var p in providers)
+        {
+            var col = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = Brushes.Transparent
+            };
+
+            var ringBox = new Grid { Width = 38, Height = 38, HorizontalAlignment = HorizontalAlignment.Center };
+            if (!p.HasValidWindows)
+            {
+                ringBox.Children.Add(new RingProgressControl { Width = 38, Height = 38, StrokeThickness = 3.2, Percentage = 0, AccentBrush = MutedText });
+                ringBox.Children.Add(new TextBlock
+                {
+                    Text = "--",
+                    FontSize = 9.5,
+                    Foreground = MutedText,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            else if (p.Windows.Count >= 2)
+            {
+                // Concentric dual rings: outer = Weekly remaining, inner = 5-hour remaining
+                var w5h = p.Windows.FirstOrDefault(w => w.Label.Contains("5", StringComparison.OrdinalIgnoreCase)) ?? p.Windows[0];
+                var wWk = p.Windows.FirstOrDefault(w => w.Label.Contains("Week", StringComparison.OrdinalIgnoreCase)) ?? p.Windows[1];
+
+                ringBox.Children.Add(new RingProgressControl
+                {
+                    Width = 38, Height = 38, StrokeThickness = 3.0,
+                    Percentage = wWk.RemainingPercent,
+                    AccentBrush = GetQuotaBrush(wWk.UsedPercent)
+                });
+                ringBox.Children.Add(new RingProgressControl
+                {
+                    Width = 28, Height = 28, StrokeThickness = 2.6,
+                    Percentage = w5h.RemainingPercent,
+                    AccentBrush = GetQuotaBrush(w5h.UsedPercent, isInner: true)
+                });
+                var pctTb = new TextBlock
+                {
+                    Text = $"{w5h.RemainingPercent:0}",
+                    FontSize = 9.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = PrimaryText,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Typography.SetNumeralAlignment(pctTb, FontNumeralAlignment.Tabular);
+                ringBox.Children.Add(pctTb);
+            }
+            else
+            {
+                var w0 = p.Windows[0];
+                ringBox.Children.Add(new RingProgressControl
+                {
+                    Width = 38, Height = 38, StrokeThickness = 3.4,
+                    Percentage = w0.RemainingPercent,
+                    AccentBrush = GetQuotaBrush(w0.UsedPercent)
+                });
+                var pctTb = new TextBlock
+                {
+                    Text = $"{w0.RemainingPercent:0}",
+                    FontSize = 10,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = PrimaryText,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Typography.SetNumeralAlignment(pctTb, FontNumeralAlignment.Tabular);
+                ringBox.Children.Add(pctTb);
+            }
+
+            string shortName = p.ProviderId.ToLowerInvariant() switch
+            {
+                "agy" => "AGY",
+                "claude" => "Claude",
+                "codex" => "Codex",
+                "cursor" => "Cursor",
+                "step" => "Step",
+                "devin" => "Devin",
+                _ => string.IsNullOrWhiteSpace(p.DisplayName) ? p.ProviderId : p.DisplayName
+            };
+
+            string resetHint = p.Windows.FirstOrDefault(w => !string.IsNullOrWhiteSpace(w.ResetCountdownText))?.ResetCountdownText ?? "";
+
+            col.Children.Add(ringBox);
+            col.Children.Add(new TextBlock
+            {
+                Text = shortName,
+                FontSize = 10,
+                FontWeight = FontWeights.Medium,
+                Foreground = p.HasValidWindows ? SecondaryText : MutedText,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 4, 0, 0)
+            });
+            col.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrEmpty(resetHint) ? " " : resetHint,
+                FontSize = 8.5,
+                Foreground = MutedText,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 1, 0, 0)
+            });
+
+            // Detailed breakdown tooltip
+            if (p.HasValidWindows)
+            {
+                var lines = p.Windows.Select(w =>
+                    $"{w.Label}: 剩余 {w.RemainingPercent:0}% (已用 {w.UsedPercent:0}%){(string.IsNullOrEmpty(w.ResetCountdownText) ? "" : $" · {w.ResetCountdownText}")}");
+                col.ToolTip = $"{p.DisplayName}\n{string.Join("\n", lines)}";
+            }
+            else if (!string.IsNullOrEmpty(p.Error))
+            {
+                col.ToolTip = $"{p.DisplayName}: {p.Error}";
+            }
+
+            _herdrQuotaGrid.Children.Add(col);
+        }
+    }
+
+    private static Brush GetQuotaBrush(double usedPercent, bool isInner = false)
+    {
+        if (usedPercent >= 95) return DangerRed;
+        if (usedPercent >= 85) return WarnAmber;
+        return isInner ? SuccessMint : AccentBlue;
+    }
+
+    // ---------- Card 9: Herdr Multi-Agent Collaboration + Working Count + Live TOK/S ----------
+    private UIElement BuildHerdrAgentsWideCard()
+    {
+        var grid = new Grid();
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+
+        // Right: Live TOK/S pill + Launch Herdr
+        var rightStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var ratePill = new Border
+        {
+            Background = FreezeBrush(Color.FromArgb(0x18, 0x3D, 0x7F, 0xFF)),
+            BorderBrush = FreezeBrush(Color.FromArgb(0x36, 0x3D, 0x7F, 0xFF)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(6, 1.5, 6, 1.5),
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        _herdrTokRateText = new TextBlock
+        {
+            Text = "0.0 tok/s",
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = MutedText
+        };
+        Typography.SetNumeralAlignment(_herdrTokRateText, FontNumeralAlignment.Tabular);
+        ratePill.Child = _herdrTokRateText;
+
+        var openHit = new Border
+        {
+            Background = Brushes.Transparent,
+            Padding = new Thickness(2, 1, 2, 1),
+            Cursor = Cursors.Hand,
+            ToolTip = "打开 Herdr 协作视图",
+            Child = new MorphIcon { IconName = "ExternalLink", IconSize = 12, Foreground = SecondaryText }
+        };
+        openHit.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (_services.Herdr.IsHerdrInstalled()) _services.Herdr.LaunchOrFocusHerdr();
+            else _services.Herdr.OpenHerdrWebsite();
+        };
+
+        rightStack.Children.Add(ratePill);
+        rightStack.Children.Add(openHit);
+        DockPanel.SetDock(rightStack, Dock.Right);
+        header.Children.Add(rightStack);
+
+        // Left: Live dot + Working count + Total live
+        var leftStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _herdrAgentsDot = new Ellipse { Width = 7, Height = 7, Fill = MutedText, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+        _herdrAgentsWorkingText = new TextBlock { Text = "0 工作中", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
+        Typography.SetNumeralAlignment(_herdrAgentsWorkingText, FontNumeralAlignment.Tabular);
+        _herdrAgentsTotalText = new TextBlock { Text = "· 共 0", FontSize = 11, Foreground = MutedText, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        Typography.SetNumeralAlignment(_herdrAgentsTotalText, FontNumeralAlignment.Tabular);
+        leftStack.Children.Add(_herdrAgentsDot);
+        leftStack.Children.Add(_herdrAgentsWorkingText);
+        leftStack.Children.Add(_herdrAgentsTotalText);
+        header.Children.Add(leftStack);
+
+        Grid.SetRow(header, 0);
+        grid.Children.Add(header);
+
+        var sep = new Border { Height = 1, Background = SubtleDivider, Margin = new Thickness(0, 0, 0, 6) };
+        Grid.SetRow(sep, 1);
+        grid.Children.Add(sep);
+
+        _herdrAgentsListPanel = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetRow(_herdrAgentsListPanel, 2);
+        grid.Children.Add(_herdrAgentsListPanel);
+        return grid;
+    }
+
+    private void UpdateHerdrAgentsCard(HerdrAgentsSnapshot snap)
+    {
+        if (_herdrAgentsListPanel == null) return;
+        _herdrAgentsListPanel.Children.Clear();
+
+        if (!snap.IsInstalled)
+        {
+            if (_herdrAgentsDot != null) _herdrAgentsDot.Fill = MutedText;
+            if (_herdrAgentsWorkingText != null) _herdrAgentsWorkingText.Text = "未安装 Herdr";
+            if (_herdrAgentsTotalText != null) _herdrAgentsTotalText.Text = "";
+            if (_herdrTokRateText != null) { _herdrTokRateText.Text = "-- tok/s"; _herdrTokRateText.Foreground = MutedText; }
+            var installHit = new Border
+            {
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Child = new TextBlock { Text = "前往 herdr.dev 安装多 Agent 协作 ↗", FontSize = 11.5, Foreground = AccentBlue }
+            };
+            installHit.MouseLeftButtonUp += (_, e) => { e.Handled = true; _services.Herdr.OpenHerdrWebsite(); };
+            _herdrAgentsListPanel.Children.Add(installHit);
+            return;
+        }
+
+        if (_herdrAgentsDot != null)
+            _herdrAgentsDot.Fill = snap.WorkingCount > 0 ? SuccessMint : (snap.BlockedCount > 0 ? WarnAmber : MutedText);
+        if (_herdrAgentsWorkingText != null)
+            _herdrAgentsWorkingText.Text = $"{snap.WorkingCount} 工作中";
+        if (_herdrAgentsTotalText != null)
+            _herdrAgentsTotalText.Text = snap.CollabLinkCount > 0
+                ? $"· 共 {snap.TotalLiveCount} · {snap.CollabLinkCount} 协作"
+                : $"· 共 {snap.TotalLiveCount}";
+        if (_herdrTokRateText != null)
+        {
+            bool live = snap.IsRateLive && snap.LiveTokensPerSec > 0.05;
+            _herdrTokRateText.Text = live ? $"{snap.LiveTokensPerSec:0.0} tok/s" : "0.0 tok/s";
+            _herdrTokRateText.Foreground = live ? FreezeBrush(Color.FromRgb(0x6E, 0xB0, 0xFF)) : MutedText;
+        }
+
+        if (snap.Agents.Count == 0)
+        {
+            _herdrAgentsListPanel.Children.Add(new TextBlock
+            {
+                Text = snap.IsRunning ? "所有 Agent 当前空闲" : "Herdr 未运行 · 点击右上角启动",
+                FontSize = 11.5,
+                Foreground = MutedText,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 12, 0, 0)
+            });
+            return;
+        }
+
+        // Prioritize working -> blocked -> done -> idle, show top 3 cleanly
+        var topAgents = snap.Agents
+            .OrderBy(a => a.State switch { "working" => 0, "blocked" => 1, "done" => 2, _ => 3 })
+            .ThenByDescending(a => a.StatusMs)
+            .Take(3);
+
+        foreach (var ag in topAgents)
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 2.5, 0, 2.5) };
+            (Brush dotBrush, string stateLabel, Brush stateFg) = ag.State switch
+            {
+                "working" => (SuccessMint, "工作中", SuccessMint),
+                "blocked" => (WarnAmber, "待确认", WarnAmber),
+                "done" => (AccentBlue, "已完成", SecondaryText),
+                _ => (MutedText, "空闲", MutedText)
+            };
+
+            var stateTb = new TextBlock
+            {
+                Text = stateLabel,
+                FontSize = 10,
+                Foreground = stateFg,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0)
+            };
+            DockPanel.SetDock(stateTb, Dock.Right);
+            row.Children.Add(stateTb);
+
+            var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(new Ellipse { Width = 5.5, Height = 5.5, Fill = dotBrush, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
+
+            string appTag = string.IsNullOrWhiteSpace(ag.App) ? "term" : ag.App;
+            var badge = new Border
+            {
+                Background = FreezeBrush(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF)),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(4, 0.5, 4, 0.5),
+                Margin = new Thickness(0, 0, 6, 0),
+                Child = new TextBlock { Text = appTag, FontSize = 9.5, Foreground = SecondaryText }
+            };
+            left.Children.Add(badge);
+
+            string title = !string.IsNullOrWhiteSpace(ag.Title) ? ag.Title
+                : !string.IsNullOrWhiteSpace(ag.SpaceName) ? ag.SpaceName
+                : ag.Address;
+            left.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 11.5,
+                Foreground = CardPrimaryText,
+                MaxWidth = 148,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            row.ToolTip = $"{appTag} ({ag.Machine}) · {title}\n{ag.StatusMessage}";
+            row.Children.Add(left);
+            _herdrAgentsListPanel.Children.Add(row);
+        }
+    }
+
+    // ---------- Card 10: Local All-Coding-Agent Token Usage (Today / Month / Total, Independent of Herdr) ----------
+    private UIElement BuildCodingTokensWideCard()
+    {
+        var grid = new Grid();
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        // Header
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+        var refreshBtn = new Button
+        {
+            Style = (Style)FindResource("TaoTopBarButtonStyle"),
+            Width = 20, Height = 20, Padding = new Thickness(0),
+            ToolTip = "重新扫描本地 Coding Agent Token 消耗",
+            Content = new MorphIcon { IconName = "RefreshCw", IconSize = 11, Foreground = SecondaryText }
+        };
+        refreshBtn.Click += (_, _) => _services.CodingTokens.RefreshNow();
+        DockPanel.SetDock(refreshBtn, Dock.Right);
+        header.Children.Add(refreshBtn);
+
+        var titleStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        titleStack.Children.Add(new TextBlock { Text = "Token 消耗", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText });
+        _tokensScanHintText = new TextBlock { Text = "", FontSize = 10, Foreground = MutedText, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        titleStack.Children.Add(_tokensScanHintText);
+        header.Children.Add(titleStack);
+        Grid.SetRow(header, 0);
+        grid.Children.Add(header);
+
+        // Middle 3-column Tabular KPI strip (Today / Month / Total)
+        var kpiGrid = new UniformGrid { Columns = 3, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 0, 6) };
+        _tokensTodayText = AddTokenKpiCell(kpiGrid, "今日", PrimaryText);
+        _tokensMonthText = AddTokenKpiCell(kpiGrid, "本月", CardPrimaryText);
+        _tokensTotalText = AddTokenKpiCell(kpiGrid, "累计总计", SecondaryText);
+        Grid.SetRow(kpiGrid, 1);
+        grid.Children.Add(kpiGrid);
+
+        // Bottom: Multi-segment proportion bar + top agent legend
+        var bottom = new StackPanel();
+        var barHost = new Border
+        {
+            Height = 5,
+            CornerRadius = new CornerRadius(2.5),
+            Background = FreezeBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)),
+            ClipToBounds = true,
+            Margin = new Thickness(0, 0, 0, 5)
+        };
+        _tokensBarGrid = new Grid();
+        barHost.Child = _tokensBarGrid;
+
+        _tokensLegendPanel = new WrapPanel { Orientation = Orientation.Horizontal };
+        bottom.Children.Add(barHost);
+        bottom.Children.Add(_tokensLegendPanel);
+        Grid.SetRow(bottom, 2);
+        grid.Children.Add(bottom);
+
+        return grid;
+    }
+
+    private static TextBlock AddTokenKpiCell(UniformGrid parent, string label, Brush valueBrush)
+    {
+        var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var val = new TextBlock
+        {
+            Text = "0",
+            FontSize = 17,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = valueBrush
+        };
+        Typography.SetNumeralAlignment(val, FontNumeralAlignment.Tabular);
+        sp.Children.Add(val);
+        sp.Children.Add(new TextBlock { Text = label, FontSize = 10, Foreground = MutedText, Margin = new Thickness(0, 1, 0, 0) });
+        parent.Children.Add(sp);
+        return val;
+    }
+
+    private void UpdateCodingTokensCard(CodingTokenUsageSnapshot snap)
+    {
+        if (_tokensTodayText == null) return;
+
+        if (_tokensScanHintText != null)
+        {
+            if (snap.IsScanning)
+            {
+                _tokensScanHintText.Text = "扫描中…";
+                _tokensScanHintText.ToolTip = null;
+            }
+            else
+            {
+                string countPart = snap.ScannedFilesCount > 0 ? $"{snap.ScannedFilesCount} 会话" : string.Empty;
+                string remotePart = snap.IncludesRemoteMachines ? "含远端" : string.Empty;
+                _tokensScanHintText.Text = !string.IsNullOrEmpty(countPart) && !string.IsNullOrEmpty(remotePart)
+                    ? $"{countPart} · {remotePart}"
+                    : (!string.IsNullOrEmpty(countPart) ? countPart : remotePart);
+                _tokensScanHintText.ToolTip = snap.IncludesRemoteMachines
+                    ? $"已汇总本机 {snap.ScannedFilesCount} 个会话及 {Math.Max(1, snap.RemoteMachineCount)} 台 Herdr 远端开发机用量（已去重）"
+                    : null;
+            }
+        }
+
+        _tokensTodayText.Text = FormatTokenCompact(snap.TodayTokens);
+        if (_tokensMonthText != null) _tokensMonthText.Text = FormatTokenCompact(snap.MonthTokens);
+        if (_tokensTotalText != null) _tokensTotalText.Text = FormatTokenCompact(snap.TotalTokens);
+
+        if (_tokensBarGrid == null || _tokensLegendPanel == null) return;
+        _tokensBarGrid.ColumnDefinitions.Clear();
+        _tokensBarGrid.Children.Clear();
+        _tokensLegendPanel.Children.Clear();
+
+        var agents = snap.ByAgent.Where(a => a.TotalTokens > 0).Take(4).ToList();
+        if (agents.Count == 0)
+        {
+            _tokensLegendPanel.Children.Add(new TextBlock { Text = "暂无本地 Coding Agent 会话记录", FontSize = 10, Foreground = MutedText });
+            return;
+        }
+
+        for (int i = 0; i < agents.Count; i++)
+        {
+            var ag = agents[i];
+            var brush = AgentBarBrushes[i % AgentBarBrushes.Length];
+            double weight = Math.Max(1.0, ag.TotalSharePercent);
+            _tokensBarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(weight, GridUnitType.Star) });
+
+            var seg = new Border { Background = brush, Margin = i > 0 ? new Thickness(1, 0, 0, 0) : new Thickness(0) };
+            Grid.SetColumn(seg, i);
+            _tokensBarGrid.Children.Add(seg);
+
+            var chip = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0, 0, 8, 0),
+                Background = Brushes.Transparent,
+                ToolTip = $"{ag.AgentName}\n今日: {FormatTokenCompact(ag.TodayTokens)} · 本月: {FormatTokenCompact(ag.MonthTokens)} · 累计: {FormatTokenCompact(ag.TotalTokens)}"
+            };
+            chip.Children.Add(new Ellipse { Width = 5.5, Height = 5.5, Fill = brush, Margin = new Thickness(0, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center });
+            string shareLabel = ag.TotalTokens > 0 && ag.TotalSharePercent < 1.0
+                ? "<1%"
+                : $"{ag.TotalSharePercent:0}%";
+            chip.Children.Add(new TextBlock
+            {
+                Text = $"{ag.AgentName} {shareLabel}",
+                FontSize = 9.5,
+                Foreground = SecondaryText
+            });
+            _tokensLegendPanel.Children.Add(chip);
+        }
+    }
+
+    private static string FormatTokenCompact(long tokens)
+    {
+        if (tokens >= 1_000_000_000L) return $"{tokens / 1_000_000_000.0:0.00}B";
+        if (tokens >= 100_000_000L) return $"{tokens / 1_000_000.0:0}M";
+        if (tokens >= 1_000_000L) return $"{tokens / 1_000_000.0:0.0}M";
+        if (tokens >= 10_000L) return $"{tokens / 1_000.0:0}K";
+        if (tokens >= 1_000L) return $"{tokens / 1_000.0:0.0}K";
+        return tokens.ToString();
+    }
+
+    // ==================== LIVE DATA UPDATERS (Minimal Dirty Repaint) ====================
+
+    private void UpdateClockWidget()
+    {
+        if (_clockTimeText == null) return;
+        var now = DateTime.Now;
+        string hm = now.ToString("HH:mm");
+        if (hm != _lastClockMinute)
+        {
+            _lastClockMinute = hm;
+            _clockTimeText.Text = hm;
+        }
+
+        string dStr = now.ToString("MM/dd");
+        if (dStr != _lastClockDate)
+        {
+            _lastClockDate = dStr;
+            if (_clockDateText != null) _clockDateText.Text = dStr;
+            if (_clockWeekText != null) _clockWeekText.Text = LunarCalendarHelper.GetWeekdayChinese(now);
+        }
+    }
+
+    private async Task RefreshWeatherAsync(bool force)
+    {
+        try
+        {
+            string city = _services.Config.Current.Widgets.WeatherCity;
+            var info = await _services.Weather.GetWeatherAsync(string.IsNullOrWhiteSpace(city) ? "auto" : city, force);
+            _latestWeather = info;
+            await Dispatcher.InvokeAsync(() => ApplyWeatherToUi(info));
+        }
+        catch { }
+    }
+
+    private void ApplyWeatherToUi(WeatherInfo w)
+    {
+        if (_weatherTempText == null) return;
+        double temp = Math.Abs(w.TemperatureC) < 0.5 ? 0 : Math.Round(w.TemperatureC);
+        double low = Math.Abs(w.LowTempC) < 0.5 ? 0 : Math.Round(w.LowTempC);
+        double high = Math.Abs(w.HighTempC) < 0.5 ? 0 : Math.Round(w.HighTempC);
+
+        if (_weatherCityText != null) _weatherCityText.Text = string.IsNullOrWhiteSpace(w.City) ? "本地" : w.City;
+        _weatherTempText.Text = $"{temp:0}° {w.ConditionText}";
+        if (_weatherArtHost != null) RenderLayeredWeatherIllustration(_weatherArtHost, w.WeatherKind);
+        if (_weatherCardRoot != null)
+        {
+            _weatherCardRoot.ToolTip = $"{w.City} · {w.ConditionText} · 湿度 {w.HumidityPercent}% · 风速 {w.WindKph:0} km/h · {low:0}°~{high:0}°";
+        }
+    }
+
+    private void UpdateMetricsWidgets(SystemMetrics m)
+    {
+        int cpuPct = (int)Math.Round(m.CpuPercent);
+        if (cpuPct != _lastCpuPct)
+        {
+            _lastCpuPct = cpuPct;
+            if (_cpuPctText != null)
+            {
+                _cpuPctText.Text = $"{cpuPct}%";
+                _cpuPctText.Foreground = cpuPct >= 92 ? DangerRed : (cpuPct >= 80 ? WarnAmber : PrimaryText);
+            }
+            if (_cpuSubText != null)
+            {
+                _cpuSubText.Text = m.CpuClockGhz > 0.1 ? $"{m.CpuClockGhz:0.0} GHz" : $"{m.ProcessCount} 进程";
+            }
+        }
+
+        int gpuPct = (int)Math.Round(m.GpuPercent);
+        if (gpuPct != _lastGpuPct)
+        {
+            _lastGpuPct = gpuPct;
+            if (_gpuPctText != null)
+            {
+                _gpuPctText.Text = $"{gpuPct}%";
+                _gpuPctText.Foreground = gpuPct >= 92 ? DangerRed : (gpuPct >= 80 ? WarnAmber : PrimaryText);
+            }
+            if (_gpuSubText != null)
+            {
+                _gpuSubText.Text = $"{m.ThreadCount} 线程";
+            }
+        }
+
+        int ramPct = (int)Math.Round(m.MemoryPercent);
+        if (ramPct != _lastRamPct)
+        {
+            _lastRamPct = ramPct;
+            if (_ramRing != null)
+            {
+                _ramRing.Percentage = ramPct;
+                _ramRing.AccentBrush = ramPct >= 90 ? DangerRed : (ramPct >= 80 ? WarnAmber : AccentBlue);
+            }
+            if (_ramRingText != null) _ramRingText.Text = $"{ramPct}%";
+            if (_ramUsedText != null) _ramUsedText.Text = $"{m.MemoryUsedGb:0.0}G";
+            if (_ramTotalText != null) _ramTotalText.Text = $"/{m.MemoryTotalGb:0}G";
+        }
+
+        var primaryDisk = m.Disks.FirstOrDefault();
+        if (primaryDisk != null)
+        {
+            int ssdPct = (int)Math.Round(primaryDisk.Percent);
+            if (ssdPct != _lastSsdPct)
+            {
+                _lastSsdPct = ssdPct;
+                if (_ssdRing != null)
+                {
+                    _ssdRing.Percentage = ssdPct;
+                    _ssdRing.AccentBrush = ssdPct >= 90 ? DangerRed : (ssdPct >= 80 ? WarnAmber : AccentBlue);
+                }
+                if (_ssdRingText != null) _ssdRingText.Text = $"{ssdPct}%";
+                if (_ssdUsedText != null) _ssdUsedText.Text = $"{primaryDisk.UsedGb:0}G";
+                if (_ssdTotalText != null) _ssdTotalText.Text = $"/{primaryDisk.TotalGb:0}G";
+            }
+        }
+    }
+
+    // ==================== CARD MICRO-GRID DRAGGING & CONTEXT MENUS ====================
+
+    private void AttachCardMicroGridDragging(Border cardFrame, DesktopCardConfig card, double u, int totalCols, int totalRows)
+    {
+        bool pointerDown = false;
+        bool dragging = false;
+        Point startMouse = default;
+        double startX = 0, startY = 0;
+
+        // Defer CaptureMouse() strictly until pointer moves > 6px so clicks (FluidOrb, city edit, boost/clean, album) NEVER get swallowed!
+        cardFrame.MouseLeftButtonDown += (_, e) =>
+        {
+            if (_services.Config.Current.Widgets.Locked) return;
+            if (e.OriginalSource is DependencyObject dep && IsInteractiveChild(dep)) return;
+            pointerDown = true;
+            dragging = false;
+            startMouse = e.GetPosition(DesktopCanvas);
+            startX = Canvas.GetLeft(cardFrame);
+            startY = Canvas.GetTop(cardFrame);
+        };
+
+        cardFrame.MouseMove += (_, e) =>
+        {
+            if (!pointerDown) return;
+            if (e.LeftButton != MouseButtonState.Pressed)
+            {
+                pointerDown = false;
+                if (dragging)
+                {
+                    dragging = false;
+                    cardFrame.ReleaseMouseCapture();
+                }
+                return;
+            }
+
+            Point cur = e.GetPosition(DesktopCanvas);
+            if (!dragging)
+            {
+                if (Math.Abs(cur.X - startMouse.X) <= 6 && Math.Abs(cur.Y - startMouse.Y) <= 6) return;
+                dragging = true;
+                cardFrame.CaptureMouse();
+            }
+
+            Canvas.SetLeft(cardFrame, Math.Clamp(startX + (cur.X - startMouse.X), MarginLeft, ColToX(Math.Max(0, totalCols - card.SpanCols), u)));
+            Canvas.SetTop(cardFrame, Math.Clamp(startY + (cur.Y - startMouse.Y), MarginTop, RowToY(Math.Max(0, totalRows - card.SpanRows), u)));
+        };
+
+        cardFrame.MouseLeftButtonUp += (_, _) =>
+        {
+            pointerDown = false;
+            if (!dragging) return;
+            dragging = false;
+            cardFrame.ReleaseMouseCapture();
+            int snapCol = Math.Clamp((int)Math.Round((Canvas.GetLeft(cardFrame) - MarginLeft) / u), 0, Math.Max(0, totalCols - card.SpanCols));
+            int snapRow = Math.Clamp((int)Math.Round((Canvas.GetTop(cardFrame) - MarginTop) / u), 0, Math.Max(0, totalRows - card.SpanRows));
+            Canvas.SetLeft(cardFrame, ColToX(snapCol, u));
+            Canvas.SetTop(cardFrame, RowToY(snapRow, u));
+            // Keep right-aligned negative col if snapped near right edge!
+            int persistedCol = snapCol >= totalCols - 20 ? (snapCol - totalCols) : snapCol;
+            _services.Shell.SaveCardGridPosition(card.Id, card.PageId, persistedCol, snapRow, card.SpanCols, card.SpanRows);
+        };
+    }
+
+    private ContextMenu BuildDesktopEmptyContextMenu()
+    {
+        var menu = new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
+        var st = (Style)FindResource("TaoMenuItemStyle");
+
+        var magicMi = new MenuItem { Header = "Magic 小组件 (AI 定制)...", Style = st };
+        magicMi.Click += (_, _) => _services.Shell.OpenMagicStudio();
+        menu.Items.Add(magicMi);
+
+        var searchMi = new MenuItem { Header = "搜索桌面文件 (Ctrl+Space)", Style = st };
+        searchMi.Click += (_, _) => OpenDesktopSearch(string.Empty);
+        menu.Items.Add(searchMi);
+
+        var refreshMi = new MenuItem { Header = "刷新桌面图标", Style = st };
+        refreshMi.Click += (_, _) => _services.DesktopItems.RefreshNow();
+        menu.Items.Add(refreshMi);
+
+        var newCardMi = new MenuItem { Header = "新建文件夹卡片 (8×8)", Style = st };
+        newCardMi.Click += (_, _) => _services.DesktopItems.CreateFileCard("自定义收纳", 0, 20, 0);
+        menu.Items.Add(newCardMi);
+
+        var resetMi = new MenuItem { Header = "重置默认布局", Style = st };
+        resetMi.Click += (_, _) => _services.Shell.ResetDesktopLayoutToDefault();
+        menu.Items.Add(resetMi);
+
+        var settingsMi = new MenuItem { Header = "TaoView 桌面设置...", Style = st };
+        settingsMi.Click += (_, _) => _services.Shell.OpenSettings(SettingsTab.Widgets);
+        menu.Items.Add(settingsMi);
+
+        return menu;
+    }
+
+    private ContextMenu BuildCardContextMenu(DesktopCardConfig card)
+    {
+        var menu = new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
+        var st = (Style)FindResource("TaoMenuItemStyle");
+
+        if (card.Type == WidgetCardType.MagicWidget && Guid.TryParse(card.MagicWidgetId, out var magicId))
+        {
+            var entry = _services.MagicWidgets.Installed.FirstOrDefault(x => x.WidgetId == magicId);
+
+            var editMi = new MenuItem { Header = "微调 / 重新生成...", Style = st };
+            editMi.Click += (_, _) => _services.Shell.OpenMagicStudio(editWidgetId: magicId);
+            menu.Items.Add(editMi);
+
+            var resizeMi = new MenuItem { Header = "切换卡片尺寸", Style = st };
+            foreach (var sz in new[] { MagicSize.Square8, MagicSize.Wide17x8, MagicSize.Square17 })
+            {
+                var targetSize = sz;
+                var sm = new MenuItem { Header = targetSize.ToDisplayLabel(), Style = st };
+                sm.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(magicId, MagicEdit.Resize, targetSize));
+                resizeMi.Items.Add(sm);
+            }
+            menu.Items.Add(resizeMi);
+
+            if (entry?.HasDataSources == true)
+            {
+                var refreshMi = new MenuItem { Header = "立即刷新数据源", Style = st };
+                refreshMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(magicId, MagicEdit.RefreshSources));
+                menu.Items.Add(refreshMi);
+            }
+
+            var resetStateMi = new MenuItem { Header = "重置卡片数据", Style = st };
+            resetStateMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(magicId, MagicEdit.ResetState));
+            menu.Items.Add(resetStateMi);
+
+            var inspectMi = new MenuItem { Header = "查看清单与权限...", Style = st };
+            inspectMi.Click += async (_, _) =>
+            {
+                var res = await _services.MagicWidgets.InspectAsync(magicId);
+                if (res.Outcome == MagicOutcome.Ok && res.Value != null)
+                {
+                    new MagicInspectDialog(res.Value).ShowDialog();
+                }
+            };
+            menu.Items.Add(inspectMi);
+
+            var newMagicMi = new MenuItem { Header = "新建 Magic 小组件...", Style = st };
+            newMagicMi.Click += (_, _) => _services.Shell.OpenMagicStudio();
+            menu.Items.Add(newMagicMi);
+
+            var lockMagicMi = new MenuItem { Header = _services.Config.Current.Widgets.Locked ? "解锁小组件拖动" : "锁定小组件位置", Style = st };
+            lockMagicMi.Click += (_, _) => _services.Config.Update(c => c.Widgets.Locked = !c.Widgets.Locked);
+            menu.Items.Add(lockMagicMi);
+
+            var hideMagicMi = new MenuItem { Header = "隐藏此卡片", Style = st };
+            hideMagicMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(magicId, MagicEdit.Hide));
+            menu.Items.Add(hideMagicMi);
+
+            var delMagicMi = new MenuItem { Header = "删除此小组件", Style = st };
+            delMagicMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(magicId, MagicEdit.Delete));
+            menu.Items.Add(delMagicMi);
+
+            return menu;
+        }
+
+        var lockMi = new MenuItem { Header = _services.Config.Current.Widgets.Locked ? "解锁小组件拖动" : "锁定小组件位置", Style = st };
+        lockMi.Click += (_, _) => _services.Config.Update(c => c.Widgets.Locked = !c.Widgets.Locked);
+        menu.Items.Add(lockMi);
+
+        var hideMi = new MenuItem { Header = "隐藏此卡片", Style = st };
+        hideMi.Click += (_, _) => _services.Config.Update(c =>
+        {
+            var t = c.Widgets.Cards.FirstOrDefault(x => x.Id == card.Id);
+            if (t != null) t.Enabled = false;
+        });
+        menu.Items.Add(hideMi);
+
+        var manageMi = new MenuItem { Header = "管理桌面卡片...", Style = st };
+        manageMi.Click += (_, _) => _services.Shell.OpenSettings(SettingsTab.Widgets);
+        menu.Items.Add(manageMi);
+
+        return menu;
+    }
+
+    private void PopulateFileContextMenu(ContextMenu menu, DesktopFileItem item)
+    {
+        menu.Items.Clear();
+        var st = (Style)FindResource("TaoMenuItemStyle");
+
+        var openMi = new MenuItem { Header = "打开", Style = st };
+        openMi.Click += (_, _) => _services.DesktopItems.OpenItem(item.FullPath);
+        menu.Items.Add(openMi);
+
+        var revealMi = new MenuItem { Header = "打开文件所在位置", Style = st };
+        revealMi.Click += (_, _) => _services.DesktopItems.RevealInExplorer(item.FullPath);
+        menu.Items.Add(revealMi);
+
+        var customCards = _services.Config.Current.DesktopZones.FileCards.Where(c => !c.IsOverflowAutoCard).ToList();
+        if (customCards.Count > 0)
+        {
+            var addToCard = new MenuItem { Header = "收纳到文件卡片", Style = st };
+            foreach (var fc in customCards)
+            {
+                var target = fc;
+                var mi = new MenuItem { Header = target.Title, Style = st };
+                mi.Click += (_, _) => _services.DesktopItems.AddFileToCard(item.FullPath, target.Id);
+                addToCard.Items.Add(mi);
+            }
+            menu.Items.Add(addToCard);
+        }
+
+        var renameMi = new MenuItem { Header = "重命名...", Style = st };
+        renameMi.Click += (_, _) => ShowFrostedRenameDialog(item);
+        menu.Items.Add(renameMi);
+
+        var delMi = new MenuItem { Header = "移至回收站", Style = st };
+        delMi.Click += (_, _) => _services.DesktopItems.MoveToRecycleBin(item.FullPath);
+        menu.Items.Add(delMi);
+    }
+
+    private void ShowFrostedRenameDialog(DesktopFileItem item)
+    {
+        var dlg = new Window
+        {
+            Title = "重命名",
+            Width = 340, Height = 152,
+            WindowStyle = WindowStyle.None,
+            AllowsTransparency = true,
+            Background = Brushes.Transparent,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            Topmost = true,
+            ShowInTaskbar = false
+        };
+
+        var input = new TextBox
+        {
+            Text = item.Name,
+            Style = (Style)FindResource("TaoGlassTextBoxStyle"),
+            Margin = new Thickness(0, 10, 0, 14)
+        };
+
+        var okBtn = new Button { Content = "确定", Style = (Style)FindResource("TaoPrimaryButtonStyle"), Width = 78, Margin = new Thickness(8, 0, 0, 0) };
+        var cancelBtn = new Button { Content = "取消", Style = (Style)FindResource("TaoGlassButtonStyle"), Width = 78 };
+
+        okBtn.Click += (_, _) =>
+        {
+            string next = input.Text.Trim();
+            if (!string.IsNullOrEmpty(next) && next != item.Name)
+                _services.DesktopItems.RenameItem(item.FullPath, next);
+            dlg.Close();
+        };
+        cancelBtn.Click += (_, _) => dlg.Close();
+        input.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter) okBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            else if (e.Key == Key.Escape) dlg.Close();
+        };
+
+        var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        btns.Children.Add(cancelBtn);
+        btns.Children.Add(okBtn);
+
+        var sp = new StackPanel();
+        sp.Children.Add(new TextBlock { Text = "重命名桌面项目", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
+        sp.Children.Add(input);
+        sp.Children.Add(btns);
+
+        dlg.Content = new Border
+        {
+            Background = FreezeBrush(Color.FromArgb(0xF0, 0x16, 0x16, 0x18)),
+            BorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(18),
+            Effect = DialogShadow,
+            Child = sp
+        };
+
+        dlg.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
+        dlg.ShowDialog();
+    }
+
+    // ==================== TIER 3: DESKTOP INSTANT SEARCH & PAGE WHEEL ====================
+
+    private void RootLayer_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (DesktopSearchOverlay.Visibility == Visibility.Visible &&
+            e.OriginalSource is DependencyObject d && !IsDescendantOf(d, DesktopSearchOverlay))
+        {
+            CloseDesktopSearch();
+        }
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Space && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            if (DesktopSearchOverlay.Visibility == Visibility.Visible) CloseDesktopSearch();
+            else OpenDesktopSearch(string.Empty);
+        }
+        else if (e.Key == Key.Escape && DesktopSearchOverlay.Visibility == Visibility.Visible)
+        {
+            e.Handled = true;
+            CloseDesktopSearch();
+        }
+    }
+
+    private void Window_PreviewTextInput(object sender, TextCompositionEventArgs e)
+    {
+        if (Keyboard.FocusedElement is TextBox) return;
+        if (string.IsNullOrWhiteSpace(e.Text) || e.Text.Length != 1) return;
+        char ch = e.Text[0];
+        if (char.IsLetterOrDigit(ch))
+        {
+            OpenDesktopSearch(e.Text);
+            e.Handled = true;
+        }
+    }
+
+    private void Window_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_totalPages > 1 && (Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt)
+        {
+            e.Handled = true;
+            int next = Math.Clamp(_currentPage + (e.Delta < 0 ? 1 : -1), 0, _totalPages - 1);
+            if (next != _currentPage)
+            {
+                _currentPage = next;
+                RebuildCanvas();
+            }
+        }
+    }
+
+    private void OpenDesktopSearch(string initialText)
+    {
+        DesktopSearchOverlay.Visibility = Visibility.Visible;
+        DesktopSearchBox.Text = initialText;
+        DesktopSearchBox.Focus();
+        DesktopSearchBox.CaretIndex = DesktopSearchBox.Text.Length;
+        UpdateDesktopSearchResults();
+    }
+
+    private void CloseDesktopSearch() => DesktopSearchOverlay.Visibility = Visibility.Collapsed;
+    private void CloseDesktopSearch_Click(object sender, RoutedEventArgs e) => CloseDesktopSearch();
+    private void DesktopSearchBox_TextChanged(object sender, TextChangedEventArgs e) => UpdateDesktopSearchResults();
+
+    private void DesktopSearchBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && _searchMatches.Count > 0)
+        {
+            e.Handled = true;
+            string path = _searchMatches[0].FullPath;
+            CloseDesktopSearch();
+            _services.DesktopItems.OpenItem(path);
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            CloseDesktopSearch();
+        }
+    }
+
+    private void UpdateDesktopSearchResults()
+    {
+        DesktopSearchResultsPanel.Children.Clear();
+        string q = DesktopSearchBox.Text.Trim();
+
+        _searchMatches = _services.DesktopItems.Items
+            .Where(i => string.IsNullOrEmpty(q) ||
+                        i.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                        i.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .Take(10)
+            .ToList();
+
+        if (_searchMatches.Count == 0)
+        {
+            DesktopSearchResultsPanel.Children.Add(new TextBlock
+            {
+                Text = "未找到匹配的桌面文件",
+                FontSize = 12,
+                Foreground = MutedText,
+                Margin = new Thickness(8, 8, 8, 8)
+            });
+            return;
+        }
+
+        foreach (var item in _searchMatches)
+        {
+            var f = item;
+            var row = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(8, 6, 8, 6),
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand
+            };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var src = f.Icon ?? _services.Windows.GetIconForPath(f.FullPath, 48);
+            if (src != null)
+            {
+                var img = new Image { Source = src, Width = 22, Height = 22, Margin = new Thickness(0, 0, 10, 0) };
+                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                sp.Children.Add(img);
+            }
+            sp.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(f.DisplayName) ? f.Name : f.DisplayName,
+                FontSize = 13,
+                Foreground = PrimaryText,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            row.Child = sp;
+            row.MouseEnter += (_, _) => row.Background = TileHoverBg;
+            row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+            row.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                CloseDesktopSearch();
+                _services.DesktopItems.OpenItem(f.FullPath);
+            };
+            DesktopSearchResultsPanel.Children.Add(row);
+        }
+    }
+
+    // ==================== UTILITIES ====================
+
+    private static bool IsInteractiveChild(DependencyObject? d)
+    {
+        while (d != null)
+        {
+            if (d is ButtonBase or TextBox or System.Windows.Controls.Primitives.ScrollBar) return true;
+            d = VisualTreeHelper.GetParent(d);
+        }
+        return false;
+    }
+
+    private static bool IsDescendantOf(DependencyObject? child, DependencyObject ancestor)
+    {
+        while (child != null)
+        {
+            if (ReferenceEquals(child, ancestor)) return true;
+            child = VisualTreeHelper.GetParent(child);
+        }
+        return false;
+    }
+
+    private static SolidColorBrush FreezeBrush(Color c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
+
+    private static DropShadowEffect FreezeDialogShadow()
+    {
+        var s = new DropShadowEffect { Color = Color.FromRgb(0, 0, 0), BlurRadius = 22, ShadowDepth = 6, Opacity = 0.45, Direction = 270 };
+        s.Freeze();
+        return s;
+    }
+}

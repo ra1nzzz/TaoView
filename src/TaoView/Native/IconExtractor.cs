@@ -1,0 +1,517 @@
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using TaoView.Models;
+
+namespace TaoView.Native;
+
+/// <summary>
+/// Extracts crisp icons from Windows SHIL_JUMBO (256px) downscaled cleanly to target size,
+/// resolves .lnk shortcuts via COM IShellLinkW, extracts Windows 11 native Settings icon,
+/// and computes opaque-bounding-box fillRatio (&lt; 0.72 -&gt; optical glass backplate in Dock).
+/// </summary>
+public sealed class IconExtractor : IIconExtractor
+{
+    private const int MaxCacheEntries = 256;
+    private const uint SHGFI_SYSICONINDEX = 0x000004000;
+    private const uint SHGFI_USEFILEATTRIBUTES = 0x000000010;
+    private const uint SHGFI_PIDL = 0x000000008;
+    private const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
+    private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
+    private const int ILD_TRANSPARENT = 0x00000001;
+    private const int ILD_IMAGE = 0x00000020;
+
+    private const int WM_GETICON = 0x007F;
+    private static readonly nint ICON_BIG = 1;
+    private static readonly nint ICON_SMALL2 = 2;
+    private const int GCLP_HICON = -14;
+
+    private static readonly Guid IID_IImageList = new("46EB5926-582E-4017-9FDF-E8998DAA0950");
+
+    private readonly object _cacheLock = new();
+    private readonly Dictionary<string, LinkedListNode<(string Key, ImageSource Image)>> _cacheMap = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LinkedList<(string Key, ImageSource Image)> _lruList = new();
+    private readonly ConditionalWeakTable<ImageSource, StrongBox<double>> _fillRatioCache = new();
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct SHFILEINFOW
+    {
+        public nint hIcon;
+        public int iIcon;
+        public uint dwAttributes;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szDisplayName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)]
+        public string szTypeName;
+    }
+
+    [ComImport]
+    [Guid("46EB5926-582E-4017-9FDF-E8998DAA0950")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IImageList
+    {
+        int Add(nint hbmImage, nint hbmMask, ref int pi);
+        int ReplaceIcon(int i, nint hicon, ref int pi);
+        int SetOverlayImage(int iImage, int iOverlay);
+        int Replace(int i, nint hbmImage, nint hbmMask);
+        int AddMasked(nint hbmImage, int crMask, ref int pi);
+        int Draw(nint pimldp);
+        int Remove(int i);
+        int GetIcon(int i, int flags, out nint picon);
+    }
+
+    [ComImport]
+    [Guid("00021401-0000-0000-C000-000000000046")]
+    private class ShellLink { }
+
+    [ComImport]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("000214F9-0000-0000-C000-000000000046")]
+    private interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszFile, int cchMaxPath, nint pfd, uint fFlags);
+        void GetIDList(out nint ppidl);
+        void SetIDList(nint pidl);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, int cchMaxName);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszDir, int cchMaxPath);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszArgs, int cchMaxPath);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+        void GetHotkey(out short pwHotkey);
+        void SetHotkey(short wHotkey);
+        void GetShowCmd(out int piShowCmd);
+        void SetShowCmd(int iShowCmd);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszIconPath, int cchIconPath, out int piIcon);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
+        void Resolve(nint hwnd, uint fFlags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+    }
+
+    [ComImport]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("0000010b-0000-0000-C000-000000000046")]
+    private interface IPersistFile
+    {
+        void GetClassID(out Guid pClassID);
+        [PreserveSig] int IsDirty();
+        void Load([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
+        void Save([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, [MarshalAs(UnmanagedType.Bool)] bool fRemember);
+        void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);
+        void GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string ppszFileName);
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint SHGetFileInfoW(string pszPath, uint dwFileAttributes, ref SHFILEINFOW psfi, uint cbFileInfo, uint uFlags);
+
+    [DllImport("shell32.dll", EntryPoint = "SHGetFileInfoW")]
+    private static extern nint SHGetFileInfoPidl(nint pidl, uint dwFileAttributes, ref SHFILEINFOW psfi, uint cbFileInfo, uint uFlags);
+
+    [DllImport("shell32.dll", EntryPoint = "#727")]
+    private static extern int SHGetImageList(int iImageList, ref Guid riid, out IImageList ppv);
+
+    [DllImport("shell32.dll")]
+    private static extern int SHGetSpecialFolderLocation(nint hwndOwner, int nFolder, out nint ppidl);
+
+    [DllImport("ole32.dll")]
+    private static extern void CoTaskMemFree(nint pv);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyIcon(nint hIcon);
+
+    [DllImport("user32.dll")]
+    private static extern nint SendMessageTimeoutW(nint hWnd, int msg, nint wParam, nint lParam, uint flags, uint timeout, out nint result);
+
+    [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")]
+    private static extern nint GetClassLongPtrW(nint hWnd, int nIndex);
+
+    public ImageSource? ExtractIcon(string filePath, int preferredSize = 96)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return null;
+
+        int targetPx = Math.Clamp(preferredSize, 32, 256);
+        string cacheKey = $"{targetPx}|{filePath}";
+        if (TryGetCache(cacheKey, out var cached)) return cached;
+
+        try
+        {
+            string lookupPath = filePath;
+            var shfi = new SHFILEINFOW();
+            uint flags = SHGFI_SYSICONINDEX;
+            uint attrs = 0;
+
+            if (!File.Exists(lookupPath) && !Directory.Exists(lookupPath))
+            {
+                flags |= SHGFI_USEFILEATTRIBUTES;
+                attrs = FILE_ATTRIBUTE_NORMAL;
+            }
+            else if (Directory.Exists(lookupPath))
+            {
+                attrs = FILE_ATTRIBUTE_DIRECTORY;
+            }
+
+            nint res = SHGetFileInfoW(lookupPath, attrs, ref shfi, (uint)Marshal.SizeOf<SHFILEINFOW>(), flags);
+            if (res == 0) return null;
+
+            int listType = targetPx >= 64 ? Win32Constants.SHIL_JUMBO : Win32Constants.SHIL_EXTRALARGE;
+            var rawImg = ExtractFromSystemImageList(shfi.iIcon, listType, 0)
+                         ?? ExtractFromSystemImageList(shfi.iIcon, Win32Constants.SHIL_EXTRALARGE, 0)
+                         ?? ExtractFromSystemImageList(shfi.iIcon, Win32Constants.SHIL_LARGE, 0);
+
+            ImageSource? img = rawImg is BitmapSource rawBs
+                ? IconCompositor.Composite(rawBs, targetPx, isDock: targetPx >= 112)
+                : rawImg;
+
+            if (img is not null)
+            {
+                PutCache(cacheKey, img);
+            }
+            return img;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public ImageSource? ExtractWindowsSettingsIcon()
+    {
+        const string key = "SYS_WIN11_SETTINGS";
+        if (TryGetCache(key, out var cached)) return cached;
+
+        var windir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string[] candidates =
+        {
+            Path.Combine(windir, @"ImmersiveControlPanel\images\logo.scale-200.png"),
+            Path.Combine(windir, @"ImmersiveControlPanel\images\logo.scale-150.png"),
+            Path.Combine(windir, @"ImmersiveControlPanel\images\logo.scale-100.png"),
+            Path.Combine(windir, @"ImmersiveControlPanel\SystemSettings.exe"),
+            Path.Combine(windir, @"System32\control.exe")
+        };
+
+        foreach (string path in candidates)
+        {
+            if (!File.Exists(path)) continue;
+            if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var bi = new BitmapImage();
+                    bi.BeginInit();
+                    bi.CacheOption = BitmapCacheOption.OnLoad;
+                    bi.DecodePixelWidth = 128;
+                    bi.UriSource = new Uri(path, UriKind.Absolute);
+                    bi.EndInit();
+                    bi.Freeze();
+                    var composited = IconCompositor.Composite(bi, 128, isDock: true);
+                    PutCache(key, composited);
+                    return composited;
+                }
+                catch { }
+            }
+            else
+            {
+                var img = ExtractIcon(path, 128);
+                if (img is not null)
+                {
+                    PutCache(key, img);
+                    return img;
+                }
+            }
+        }
+        return null;
+    }
+
+    public ImageSource? ExtractShellFolderIcon(PinnedItemKind kind)
+    {
+        if (kind == PinnedItemKind.WindowsSettings)
+            return ExtractWindowsSettingsIcon();
+
+        string key = "SHELL_KIND|" + kind;
+        if (TryGetCache(key, out var cached)) return cached;
+
+        int csidl = kind switch
+        {
+            PinnedItemKind.ThisPC => 0x0011,       // CSIDL_DRIVES
+            PinnedItemKind.RecycleBin => 0x000A,   // CSIDL_BITBUCKET
+            PinnedItemKind.Folder => 0x0005,       // CSIDL_PERSONAL
+            _ => -1
+        };
+
+        if (csidl < 0) return null;
+
+        nint pidl = 0;
+        try
+        {
+            if (SHGetSpecialFolderLocation(0, csidl, out pidl) != 0 || pidl == 0) return null;
+
+            var shfi = new SHFILEINFOW();
+            nint res = SHGetFileInfoPidl(pidl, 0, ref shfi, (uint)Marshal.SizeOf<SHFILEINFOW>(), SHGFI_PIDL | SHGFI_SYSICONINDEX);
+            if (res == 0) return null;
+
+            var rawImg = ExtractFromSystemImageList(shfi.iIcon, Win32Constants.SHIL_JUMBO, 0)
+                         ?? ExtractFromSystemImageList(shfi.iIcon, Win32Constants.SHIL_EXTRALARGE, 0);
+
+            ImageSource? img = rawImg is BitmapSource rawBs
+                ? IconCompositor.Composite(rawBs, 128, isDock: true)
+                : rawImg;
+
+            if (img is not null) PutCache(key, img);
+            return img;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (pidl != 0) CoTaskMemFree(pidl);
+        }
+    }
+
+    public ImageSource? ExtractFromWindow(nint hwnd, string? fallbackExePath = null)
+    {
+        if (!string.IsNullOrWhiteSpace(fallbackExePath))
+        {
+            var exeIcon = ExtractIcon(fallbackExePath, 128);
+            if (exeIcon is not null) return exeIcon;
+        }
+
+        if (hwnd == 0) return null;
+
+        try
+        {
+            nint hIcon = 0;
+            SendMessageTimeoutW(hwnd, WM_GETICON, ICON_BIG, 0, 0x0002, 120, out hIcon);
+            if (hIcon == 0)
+            {
+                hIcon = GetClassLongPtrW(hwnd, GCLP_HICON);
+            }
+            if (hIcon == 0)
+            {
+                SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL2, 0, 0x0002, 120, out hIcon);
+            }
+
+            if (hIcon != 0)
+            {
+                string key = $"HICON|{hIcon}";
+                if (TryGetCache(key, out var cached)) return cached;
+                var raw = ConvertHIconToFrozenBitmapSource(hIcon, destroyAfter: false, targetPx: 0);
+                ImageSource? img = raw is not null ? IconCompositor.Composite(raw, 128, isDock: true) : null;
+                if (img is not null) PutCache(key, img);
+                return img;
+            }
+        }
+        catch
+        {
+            // Ignore unresponsive windows
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Computes the non-transparent bounding-box fill ratio of an icon (0.0..1.0).
+    /// Modern full-bleed Win11/Electron icons score &gt;= 0.72 (rendered bare at 48 DIP);
+    /// legacy small/irregular Win32 icons score &lt; 0.72 (placed on a 48 DIP rounded optical glass backplate).
+    /// Cached per ImageSource instance via ConditionalWeakTable (zero repeated work).
+    /// </summary>
+    public double MeasureIconFillRatio(ImageSource? icon)
+    {
+        if (icon is not BitmapSource bs) return 1.0;
+
+        if (_fillRatioCache.TryGetValue(icon, out var cached))
+            return cached.Value;
+
+        double ratio = 1.0;
+        try
+        {
+            BitmapSource bgra = bs.Format == PixelFormats.Bgra32 || bs.Format == PixelFormats.Pbgra32
+                ? bs
+                : new FormatConvertedBitmap(bs, PixelFormats.Bgra32, null, 0);
+
+            int w = bgra.PixelWidth;
+            int h = bgra.PixelHeight;
+            if (w >= 8 && h >= 8 && w <= 512 && h <= 512)
+            {
+                int stride = w * 4;
+                byte[] pixels = new byte[stride * h];
+                bgra.CopyPixels(pixels, stride, 0);
+
+                int minX = w, maxX = -1, minY = h, maxY = -1;
+                int step = w >= 96 ? 2 : 1;
+
+                for (int y = 0; y < h; y += step)
+                {
+                    int rowOffset = y * stride;
+                    for (int x = 0; x < w; x += step)
+                    {
+                        byte alpha = pixels[rowOffset + x * 4 + 3];
+                        if (alpha > 20)
+                        {
+                            if (x < minX) minX = x;
+                            if (x > maxX) maxX = x;
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
+                        }
+                    }
+                }
+
+                if (maxX >= minX && maxY >= minY)
+                {
+                    double bw = (maxX - minX + step) / (double)w;
+                    double bh = (maxY - minY + step) / (double)h;
+                    ratio = Math.Clamp(Math.Sqrt(bw * bh), 0.0, 1.0);
+                }
+                else
+                {
+                    ratio = 0.0;
+                }
+            }
+        }
+        catch
+        {
+            ratio = 1.0;
+        }
+
+        _fillRatioCache.AddOrUpdate(icon, new StrongBox<double>(ratio));
+        return ratio;
+    }
+
+    public (string? TargetPath, string? IconLocation)? ResolveShortcut(string lnkPath)
+    {
+        if (string.IsNullOrWhiteSpace(lnkPath) || !File.Exists(lnkPath)) return null;
+        if (!lnkPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return null;
+
+        object? shellObj = null;
+        try
+        {
+            shellObj = new ShellLink();
+            var link = (IShellLinkW)shellObj;
+            var file = (IPersistFile)shellObj;
+            file.Load(lnkPath, 0);
+
+            var targetSb = new StringBuilder(520);
+            link.GetPath(targetSb, targetSb.Capacity, 0, 0);
+
+            var iconSb = new StringBuilder(520);
+            link.GetIconLocation(iconSb, iconSb.Capacity, out _);
+
+            string? target = targetSb.Length > 0 ? targetSb.ToString() : null;
+            string? iconLoc = iconSb.Length > 0 ? iconSb.ToString() : null;
+            return (target, iconLoc);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (shellObj is not null) Marshal.FinalReleaseComObject(shellObj);
+        }
+    }
+
+    public void ClearCache()
+    {
+        lock (_cacheLock)
+        {
+            _cacheMap.Clear();
+            _lruList.Clear();
+        }
+    }
+
+    private static ImageSource? ExtractFromSystemImageList(int iconIndex, int shilType, int targetPx)
+    {
+        IImageList? imgList = null;
+        nint hIcon = 0;
+        try
+        {
+            Guid iid = IID_IImageList;
+            int hr = SHGetImageList(shilType, ref iid, out imgList);
+            if (hr != 0 || imgList is null) return null;
+
+            hr = imgList.GetIcon(iconIndex, ILD_TRANSPARENT | ILD_IMAGE, out hIcon);
+            if (hr != 0 || hIcon == 0) return null;
+
+            return ConvertHIconToFrozenBitmapSource(hIcon, destroyAfter: true, targetPx: targetPx);
+        }
+        catch
+        {
+            if (hIcon != 0) DestroyIcon(hIcon);
+            return null;
+        }
+        finally
+        {
+            if (imgList is not null) Marshal.ReleaseComObject(imgList);
+        }
+    }
+
+    private static BitmapSource? ConvertHIconToFrozenBitmapSource(nint hIcon, bool destroyAfter, int targetPx)
+    {
+        try
+        {
+            var sizeOpts = targetPx > 0
+                ? BitmapSizeOptions.FromWidthAndHeight(targetPx, targetPx)
+                : BitmapSizeOptions.FromEmptyOptions();
+
+            var src = Imaging.CreateBitmapSourceFromHIcon(
+                hIcon,
+                Int32Rect.Empty,
+                sizeOpts);
+            if (src.CanFreeze) src.Freeze();
+            return src;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (destroyAfter && hIcon != 0) DestroyIcon(hIcon);
+        }
+    }
+
+    private bool TryGetCache(string key, out ImageSource? image)
+    {
+        lock (_cacheLock)
+        {
+            if (_cacheMap.TryGetValue(key, out var node))
+            {
+                _lruList.Remove(node);
+                _lruList.AddFirst(node);
+                image = node.Value.Image;
+                return true;
+            }
+            image = null;
+            return false;
+        }
+    }
+
+    private void PutCache(string key, ImageSource image)
+    {
+        lock (_cacheLock)
+        {
+            if (_cacheMap.TryGetValue(key, out var existing))
+            {
+                _lruList.Remove(existing);
+                _cacheMap.Remove(key);
+            }
+
+            var node = new LinkedListNode<(string, ImageSource)>((key, image));
+            _lruList.AddFirst(node);
+            _cacheMap[key] = node;
+
+            while (_lruList.Count > MaxCacheEntries && _lruList.Last is not null)
+            {
+                var oldest = _lruList.Last;
+                _lruList.RemoveLast();
+                _cacheMap.Remove(oldest.Value.Key);
+            }
+        }
+    }
+}

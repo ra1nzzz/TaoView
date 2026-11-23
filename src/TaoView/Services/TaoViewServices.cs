@@ -1,0 +1,158 @@
+using TaoView.Native;
+
+namespace TaoView.Services;
+
+/// <summary>
+/// Concrete production composition root for TaoView v2 services.
+/// </summary>
+public sealed class TaoViewServices : ITaoViewServices, IDisposable
+{
+    private readonly AppBarHelper _appBar;
+    private readonly TaskbarHelper _taskbar;
+    private readonly DesktopIconsToggle _desktopIcons;
+    private readonly DesktopLayerHelper _desktopLayer;
+    private readonly WorkerWHelper _workerW;
+    private readonly SystemAnimationHelper _systemAnim;
+    private readonly WindowCaptureHelper _capture;
+    private readonly WinEventMonitor _winEvents;
+    private readonly IconExtractor _iconExtractor;
+    private readonly TrayBridge _trayBridge;
+    private readonly WindowEnumerator _windowEnumerator;
+    private readonly SystemMetricsCollector _metricsCollector;
+
+    private readonly ConfigService _configService;
+    private readonly GenieService _genieService;
+    private readonly WindowTrackerService _windowTrackerService;
+    private readonly DesktopItemsService _desktopItemsService;
+    private readonly SystemTrayService _systemTrayService;
+    private readonly SystemMonitorService _systemMonitorService;
+    private readonly WeatherService _weatherService;
+    private readonly HerdrService _herdrService;
+    private readonly CodingTokenUsageService _codingTokenUsageService;
+    private readonly HotkeyService _hotkeyService;
+    private readonly GitHubNotesSyncService _gitHubNotesSyncService;
+    private readonly NotesService _notesService;
+    private readonly AgentCliService _agentCliService;
+    private readonly MagicWidgetService _magicWidgetService;
+    private readonly ShellCoordinator _shellCoordinator;
+    private readonly TrayIconService _trayIconService;
+
+    public IConfigService Config => _configService;
+    public IWindowTrackerService Windows => _windowTrackerService;
+    public IDesktopItemsService DesktopItems => _desktopItemsService;
+    public ITrayService Tray => _systemTrayService;
+    public ISystemMonitorService SystemMonitor => _systemMonitorService;
+    public IGenieService Genie => _genieService;
+    public IWeatherService Weather => _weatherService;
+    public IHerdrService Herdr => _herdrService;
+    public ICodingTokenUsageService CodingTokens => _codingTokenUsageService;
+    public IHotkeyService Hotkeys => _hotkeyService;
+    public INotesService Notes => _notesService;
+    public IAgentCliService AgentClis => _agentCliService;
+    public IMagicWidgetService MagicWidgets => _magicWidgetService;
+    public IShellCoordinator Shell => _shellCoordinator;
+
+    public TaoViewServices()
+    {
+        _configService = new ConfigService();
+        _appBar = new AppBarHelper();
+        _taskbar = new TaskbarHelper();
+        _desktopIcons = new DesktopIconsToggle();
+        _desktopLayer = new DesktopLayerHelper();
+        _workerW = new WorkerWHelper();
+        _systemAnim = new SystemAnimationHelper();
+        _capture = new WindowCaptureHelper();
+        _winEvents = new WinEventMonitor();
+        _iconExtractor = new IconExtractor();
+        _windowEnumerator = new WindowEnumerator(_iconExtractor);
+        _metricsCollector = new SystemMetricsCollector();
+
+        ShellCoordinator? shellRef = null;
+        Func<Models.DisplayInfo> primaryProvider = () => shellRef?.PrimaryDisplay ?? DisplayHelper.GetPrimaryDisplay();
+
+        _trayBridge = new TrayBridge(
+            _iconExtractor,
+            _taskbar,
+            primaryProvider,
+            () => _configService.Current.Dock.BottomMargin);
+
+        _genieService = new GenieService(
+            _configService,
+            _systemAnim,
+            _capture,
+            _winEvents,
+            _windowEnumerator,
+            primaryProvider);
+
+        _shellCoordinator = new ShellCoordinator(
+            _configService,
+            _appBar,
+            _taskbar,
+            _desktopIcons,
+            _desktopLayer,
+            _workerW,
+            _windowEnumerator,
+            _genieService,
+            _trayBridge,
+            _winEvents);
+        shellRef = _shellCoordinator;
+
+        _systemTrayService = new SystemTrayService(_trayBridge, primaryProvider);
+
+        _windowTrackerService = new WindowTrackerService(
+            _configService,
+            _windowEnumerator,
+            _iconExtractor,
+            _genieService,
+            tab => _shellCoordinator.OpenSettings(tab));
+
+        _desktopItemsService = new DesktopItemsService(_configService, _iconExtractor);
+        _systemMonitorService = new SystemMonitorService(_configService, _metricsCollector, _windowEnumerator);
+        _weatherService = new WeatherService();
+        _herdrService = new HerdrService(_configService);
+        _codingTokenUsageService = new CodingTokenUsageService(_configService);
+        _hotkeyService = new HotkeyService(_configService, _shellCoordinator, _systemMonitorService);
+        _gitHubNotesSyncService = new GitHubNotesSyncService();
+        _notesService = new NotesService(_configService, _gitHubNotesSyncService);
+        _agentCliService = new AgentCliService(_configService);
+        _magicWidgetService = new MagicWidgetService(_configService, _shellCoordinator, _desktopItemsService, _agentCliService);
+
+        _winEvents.ForegroundChanged += _ => _windowTrackerService.RefreshNow();
+        _winEvents.WindowMinimizeStarting += _ => _windowTrackerService.RefreshNow();
+        _winEvents.WindowMinimizeEnded += _ => _windowTrackerService.RefreshNow();
+
+        // Keep WinEventMonitor running for app lifetime (taskbar SW_HIDE guard + floating Start Menu + Genie)
+        _winEvents.Start();
+
+        _shellCoordinator.Initialize(this);
+        _trayIconService = new TrayIconService(_configService, _shellCoordinator);
+    }
+
+    public void RestoreAllNativeStateSafe()
+    {
+        _hotkeyService.UnregisterAllSafe();
+        _shellCoordinator.RestoreAllNativeStateSafe();
+    }
+
+    public void Dispose()
+    {
+        _hotkeyService.Dispose();
+        _magicWidgetService.Dispose();
+        _agentCliService.Dispose();
+        _notesService.Dispose();
+        _trayIconService.Dispose();
+        _herdrService.Dispose();
+        _codingTokenUsageService.Dispose();
+        _systemTrayService.Dispose();
+        _windowTrackerService.Dispose();
+        _desktopItemsService.Dispose();
+        _systemMonitorService.Dispose();
+        _shellCoordinator.Dispose();
+        _genieService.Dispose();
+        _winEvents.Dispose();
+        _capture.Dispose();
+        _workerW.Dispose();
+        _desktopLayer.Dispose();
+        _appBar.Dispose();
+    }
+}

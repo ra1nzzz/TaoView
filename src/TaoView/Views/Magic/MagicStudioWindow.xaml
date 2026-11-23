@@ -1,0 +1,285 @@
+<Window x:Class="TaoView.Views.Magic.MagicStudioWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:TaoView.Controls"
+        Title="Magic 小组件"
+        Width="860" Height="580"
+        MinWidth="760" MinHeight="500"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        WindowStartupLocation="CenterScreen"
+        FontFamily="{StaticResource TaoFontFamily}"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="ClearType"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+
+    <!-- L3 Neutral Smoked Charcoal Modal (#EC161618, 92.5% opaque) -->
+    <Border Margin="14"
+            CornerRadius="12"
+            Background="#EC161618"
+            BorderBrush="#38FFFFFF"
+            BorderThickness="1"
+            Effect="{StaticResource TaoCardShadow}">
+        <Grid>
+            <Border x:Name="ModalNoiseLayer" CornerRadius="12" IsHitTestVisible="False" />
+
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="52" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- Title Bar -->
+                <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown" Margin="20,0,14,0">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <controls:MorphIcon IconName="Sparkles" IconSize="16" Foreground="#3D7FFF" Margin="0,0,9,0" />
+                        <TextBlock x:Name="StudioHeaderTitle" Text="Magic 小组件" FontSize="15.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                        <TextBlock x:Name="StudioModeBadge" Text="默认 agy · 自动降级" FontSize="11" Foreground="#73FFFFFF" Margin="10,1,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button Style="{StaticResource TaoCloseButtonStyle}"
+                            Width="28" Height="28" Padding="0"
+                            HorizontalAlignment="Right" VerticalAlignment="Center"
+                            Click="CloseBtn_Click">
+                        <controls:MorphIcon IconName="X" IconSize="13" Foreground="#FFFFFFFF" />
+                    </Button>
+                </Grid>
+
+                <!-- Main Dual-Column Workspace -->
+                <Grid Grid.Row="1" Margin="20,0,20,18">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="382" />
+                        <ColumnDefinition Width="18" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- ==================== LEFT: INPUT & CONTROLS ==================== -->
+                    <Grid Grid.Column="0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Zero-CLI Warning Banner (Hidden when >=1 CLI Ready) -->
+                        <Border x:Name="ZeroCliBanner"
+                                Grid.Row="0"
+                                Visibility="Collapsed"
+                                Background="#24F2BE00"
+                                BorderBrush="#7AF2BE00"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Padding="12,10"
+                                Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="未检测到可用 Agent CLI，请至少安装一个（如 agy / codex / claude）"
+                                           FontSize="12" FontWeight="SemiBold" Foreground="#F2BE00" TextWrapping="Wrap" />
+                                <WrapPanel Margin="0,8,0,0">
+                                    <Button Content="安装 agy ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="11" Padding="8,3" Margin="0,0,6,0" Click="InstallAgy_Click" />
+                                    <Button Content="Codex ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="11" Padding="8,3" Margin="0,0,6,0" Click="InstallCodex_Click" />
+                                    <Button Content="Claude ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="11" Padding="8,3" Margin="0,0,6,0" Click="InstallClaude_Click" />
+                                    <Button Content="重新检测" Style="{StaticResource TaoGlassButtonStyle}" FontSize="11" Padding="8,3" Click="RefreshClis_Click" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Row 1: Agent CLI Picker -->
+                        <StackPanel Grid.Row="1" Margin="0,0,0,12">
+                            <DockPanel Margin="0,0,0,6">
+                                <TextBlock x:Name="CliStatusShortText" DockPanel.Dock="Right" Text="检测中…" FontSize="11" Foreground="#73FFFFFF" VerticalAlignment="Center" />
+                                <TextBlock Text="生成引擎" FontSize="12" FontWeight="Medium" Foreground="#B3FFFFFF" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="CmbProvider" Grid.Column="0" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbProvider_SelectionChanged" />
+                                <Button x:Name="BtnRefreshClis"
+                                        Grid.Column="1"
+                                        Style="{StaticResource TaoGlassButtonStyle}"
+                                        Width="32" Height="32" Padding="0" Margin="6,0,0,0"
+                                        ToolTip="重新检测本机 CLI"
+                                        Click="RefreshClis_Click">
+                                    <controls:MorphIcon IconName="RefreshCw" IconSize="13" Foreground="#B3FFFFFF" />
+                                </Button>
+                            </Grid>
+                        </StackPanel>
+
+                        <!-- Row 2: Card Size Preset -->
+                        <StackPanel Grid.Row="2" Margin="0,0,0,12">
+                            <TextBlock Text="卡片尺寸" FontSize="12" FontWeight="Medium" Foreground="#B3FFFFFF" Margin="0,0,0,6" />
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="RadSizeAuto" Content="自动" Style="{StaticResource MagicSizePillRadioStyle}" GroupName="MagicSize" IsChecked="True" Tag="" />
+                                <RadioButton x:Name="RadSize8x8" Content="8×8" Style="{StaticResource MagicSizePillRadioStyle}" GroupName="MagicSize" Tag="Square8" />
+                                <RadioButton x:Name="RadSize17x8" Content="17×8" Style="{StaticResource MagicSizePillRadioStyle}" GroupName="MagicSize" Tag="Wide17x8" />
+                                <RadioButton x:Name="RadSize17x17" Content="17×17" Style="{StaticResource MagicSizePillRadioStyle}" GroupName="MagicSize" Tag="Square17" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- Row 3: Requirement Input -->
+                        <Grid Grid.Row="3" Margin="0,0,0,10">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <TextBlock x:Name="LblRequirement" Grid.Row="0" Text="描述想要的小组件" FontSize="12" FontWeight="Medium" Foreground="#B3FFFFFF" Margin="0,0,0,6" />
+                            <TextBox x:Name="TxtRequirement"
+                                     Grid.Row="1"
+                                     Style="{StaticResource TaoGlassTextBoxStyle}"
+                                     AcceptsReturn="True"
+                                     TextWrapping="Wrap"
+                                     MaxLength="2000"
+                                     VerticalContentAlignment="Top"
+                                     VerticalScrollBarVisibility="Auto"
+                                     Padding="10,9"
+                                     FontSize="13" />
+                        </Grid>
+
+                        <!-- Row 4: Quick Idea Chips -->
+                        <WrapPanel x:Name="IdeaChipsPanel" Grid.Row="4" Margin="0,0,0,12" />
+
+                        <!-- Row 5: Primary Action / Live Progress -->
+                        <StackPanel Grid.Row="5">
+                            <Border x:Name="ProgressBanner"
+                                    Visibility="Collapsed"
+                                    Background="#183D7FFF"
+                                    BorderBrush="#553D7FFF"
+                                    BorderThickness="1"
+                                    CornerRadius="9"
+                                    Padding="10,7"
+                                    Margin="0,0,0,10">
+                                <DockPanel>
+                                    <TextBlock x:Name="TxtProgressElapsed" DockPanel.Dock="Right" Text="0.0s" FontSize="11.5" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                    <TextBlock x:Name="TxtProgressStatus" Text="正在生成…" FontSize="12" Foreground="#FFFFFFFF" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </Border>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="BtnGenerate"
+                                        Grid.Column="0"
+                                        Style="{StaticResource TaoPrimaryButtonStyle}"
+                                        Height="36"
+                                        Click="GenerateBtn_Click">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <controls:MorphIcon IconName="Sparkles" IconSize="13.5" Foreground="#FFFFFFFF" Margin="0,0,7,0" />
+                                        <TextBlock x:Name="TxtGenerateBtn" Text="开始生成" FontSize="13" FontWeight="SemiBold" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="BtnCancel"
+                                        Grid.Column="1"
+                                        Content="取消"
+                                        Style="{StaticResource TaoDangerButtonStyle}"
+                                        Height="36"
+                                        Padding="14,0"
+                                        Margin="8,0,0,0"
+                                        Visibility="Collapsed"
+                                        Click="CancelBtn_Click" />
+                            </Grid>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- ==================== RIGHT: 1:1 LIVE SANDBOX PREVIEW & CONFIRM ==================== -->
+                    <Border Grid.Column="2"
+                            Background="#0CFFFFFF"
+                            BorderBrush="#1EFFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="16,14">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <!-- Preview Header -->
+                            <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                                <TextBlock x:Name="PreviewMetaText" DockPanel.Dock="Right" Text="" FontSize="11" Foreground="#73FFFFFF" VerticalAlignment="Center" />
+                                <TextBlock Text="实时预览" FontSize="12.5" FontWeight="SemiBold" Foreground="#E6FFFFFF" VerticalAlignment="Center" />
+                            </DockPanel>
+
+                            <!-- 1:1 Frosted Card Stage -->
+                            <Grid Grid.Row="1">
+                                <StackPanel x:Name="PreviewEmptyState" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <controls:MorphIcon IconName="LayoutGrid" IconSize="28" Foreground="#40FFFFFF" HorizontalAlignment="Center" Margin="0,0,0,8" />
+                                    <TextBlock Text="实时交互预览" FontSize="12" Foreground="#73FFFFFF" HorizontalAlignment="Center" />
+                                </StackPanel>
+
+                                <ScrollViewer x:Name="PreviewStageScroll"
+                                              Visibility="Collapsed"
+                                              VerticalScrollBarVisibility="Auto"
+                                              HorizontalScrollBarVisibility="Auto">
+                                    <Border x:Name="PreviewGlassFrame"
+                                            CornerRadius="20"
+                                            Background="{StaticResource TaoGlassSurfaceGradient}"
+                                            BorderBrush="#33FFFFFF"
+                                            BorderThickness="1"
+                                            Padding="12,10"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center" />
+                                </ScrollViewer>
+                            </Grid>
+
+                            <!-- Compact Permissions & Source Test Strip -->
+                            <Border x:Name="PermissionsStrip"
+                                    Grid.Row="2"
+                                    Visibility="Collapsed"
+                                    Background="#12FFFFFF"
+                                    BorderBrush="#22FFFFFF"
+                                    BorderThickness="1"
+                                    CornerRadius="9"
+                                    Padding="10,7"
+                                    Margin="0,10,0,10">
+                                <DockPanel>
+                                    <Button x:Name="BtnTestSources"
+                                            DockPanel.Dock="Right"
+                                            Content="测试拉取"
+                                            Style="{StaticResource MagicSubtleButtonStyle}"
+                                            FontSize="11"
+                                            Padding="8,3"
+                                            Margin="8,0,0,0"
+                                            Visibility="Collapsed"
+                                            Click="TestSourcesBtn_Click" />
+                                    <StackPanel VerticalAlignment="Center">
+                                        <WrapPanel x:Name="PermissionsBadgesPanel" />
+                                        <TextBlock x:Name="PermissionsDetailText" FontSize="10.5" Foreground="#99FFFFFF" TextWrapping="Wrap" Margin="0,3,0,0" Visibility="Collapsed" />
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- Confirm Action Bar -->
+                            <DockPanel Grid.Row="3">
+                                <Button x:Name="BtnDiscard"
+                                        DockPanel.Dock="Left"
+                                        Content="放弃"
+                                        Style="{StaticResource TaoGlassButtonStyle}"
+                                        Height="34"
+                                        Padding="14,0"
+                                        Visibility="Collapsed"
+                                        Click="DiscardBtn_Click" />
+                                <Button x:Name="BtnCommit"
+                                        DockPanel.Dock="Right"
+                                        Content="添加到桌面"
+                                        Style="{StaticResource TaoPrimaryButtonStyle}"
+                                        Height="34"
+                                        Padding="18,0"
+                                        IsEnabled="False"
+                                        Click="CommitBtn_Click" />
+                            </DockPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

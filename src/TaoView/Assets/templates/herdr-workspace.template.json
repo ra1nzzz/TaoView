@@ -1,0 +1,102 @@
+{
+  "$schema": "https://herdr.dev/schemas/workspace-template.v1.json",
+  "meta": {
+    "templateName": "TaoView Command Center Workspace",
+    "version": "1.0.0",
+    "officialUrl": "https://herdr.dev",
+    "sanitized": true
+  },
+  "workspace": {
+    "layout": "command-center",
+    "theme": "dark",
+    "sidebar": {
+      "width": 268,
+      "collapsed": false
+    },
+    "roots": [
+      "/path/to/workspace"
+    ],
+    "spaces": [
+      {
+        "id": "space-primary",
+        "name": "my-project",
+        "cwd": "/path/to/workspace/my-project",
+        "color": "#3D7FFF"
+      }
+    ],
+    "machines": [
+      {
+        "id": "local",
+        "label": "local-workstation",
+        "transport": "local"
+      },
+      {
+        "id": "dev-server",
+        "label": "dev-server",
+        "transport": "ssh",
+        "host": "user@dev-server.example.local",
+        "port": 22
+      }
+    ]
+  },
+  "commandCenter": {
+    "repoRoots": [
+      "/path/to/workspace"
+    ],
+    "github": {
+      "enabled": false,
+      "everyMin": 5,
+      "reviews": "mine"
+    },
+    "linear": {
+      "enabled": false,
+      "everyMin": 15,
+      "hours": [9, 18],
+      "model": "default"
+    },
+    "slack": {
+      "enabled": false,
+      "everyMin": 60,
+      "hours": [9, 18],
+      "model": "default"
+    },
+    "standup": {
+      "enabled": false,
+      "times": [18],
+      "weekdaysOnly": true,
+      "cutover": 18,
+      "model": "default"
+    },
+    "usage": {
+      "claude": true,
+      "codex": true,
+      "agy": true,
+      "cursor": true,
+      "step": true,
+      "devin": true
+    },
+    "demo": false
+  },
+  "layoutMods": [
+    "spaces",
+    "agents",
+    "cc-tabs",
+    "cc-status",
+    "cc-usage",
+    "cc-termbar",
+    "workspace-chrome",
+    "pane",
+    "files",
+    "changes"
+  ],
+  "settings": {
+    "zoom": 1,
+    "sounds": { "enabled": true },
+    "font_ligatures": false,
+    "terminal_line_height": 1,
+    "terminal_cell_width": 1,
+    "terminal_scroll_speed": 1,
+    "minimum_contrast": 1,
+    "telemetry": false
+  }
+}

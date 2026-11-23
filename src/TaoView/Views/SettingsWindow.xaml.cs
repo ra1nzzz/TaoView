@@ -1,0 +1,1646 @@
+using System.Collections.Immutable;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media.Imaging;
+using TaoView.Controls;
+using TaoView.Models;
+using TaoView.Native;
+using TaoView.Services;
+using TaoView.Views.Magic;
+using Brush = System.Windows.Media.Brush;
+using Button = System.Windows.Controls.Button;
+using CheckBox = System.Windows.Controls.CheckBox;
+using Color = System.Windows.Media.Color;
+using HorizontalAlignment = System.Windows.HorizontalAlignment;
+using Key = System.Windows.Input.Key;
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+using Orientation = System.Windows.Controls.Orientation;
+using Path = System.IO.Path;
+using RadioButton = System.Windows.Controls.RadioButton;
+using SolidColorBrush = System.Windows.Media.SolidColorBrush;
+using VerticalAlignment = System.Windows.VerticalAlignment;
+
+namespace TaoView.Views;
+
+public partial class SettingsWindow : Window
+{
+    private readonly ITaoViewServices _services;
+    private bool _isBinding;
+    private SettingsTab _currentTab = SettingsTab.General;
+    private string? _recordingHotkeyActionId;
+
+    private static readonly Brush RowBg = FreezeBrush(Color.FromArgb(0x0E, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush RowBorder = FreezeBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush TextPrimary = FreezeBrush(Color.FromRgb(0xFF, 0xFF, 0xFF));
+    private static readonly Brush TextMuted = FreezeBrush(Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush AccentBlueBrush = FreezeBrush(Color.FromRgb(0x3D, 0x7F, 0xFF));
+    private static readonly Brush RecordingPillBg = FreezeBrush(Color.FromArgb(0x33, 0x3D, 0x7F, 0xFF));
+    private static readonly Brush KeycapPillBg = FreezeBrush(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush KeycapPillBorder = FreezeBrush(Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush MintTextBrush = FreezeBrush(Color.FromRgb(0x3A, 0xD2, 0x9F));
+    private static readonly Brush MintBadgeBg = FreezeBrush(Color.FromArgb(0x22, 0x3A, 0xD2, 0x9F));
+    private static readonly Brush AmberTextBrush = FreezeBrush(Color.FromRgb(0xF2, 0xBE, 0x00));
+    private static readonly Brush AmberBadgeBg = FreezeBrush(Color.FromArgb(0x28, 0xF2, 0xBE, 0x00));
+    private static readonly Brush AmberBannerBorder = FreezeBrush(Color.FromArgb(0x7A, 0xF2, 0xBE, 0x00));
+    private static readonly Brush InfoBannerBg = FreezeBrush(Color.FromArgb(0x20, 0x3D, 0x7F, 0xFF));
+    private static readonly Brush InfoBannerBorder = FreezeBrush(Color.FromArgb(0x66, 0x3D, 0x7F, 0xFF));
+    private static readonly Brush MutedBadgeBg = FreezeBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
+
+    public SettingsWindow(ITaoViewServices services, SettingsTab initialTab = SettingsTab.General)
+    {
+        _services = services;
+        InitializeComponent();
+
+        ModalNoiseLayer.Background = FrostedNoiseHelper.NoiseBrush;
+        LoadBrandLogos();
+
+        _services.Config.ConfigChanged += OnConfigChanged;
+        _services.Shell.StatusChanged += OnStatusChanged;
+        _services.Hotkeys.BindingsChanged += OnHotkeysBindingsChanged;
+        _services.Notes.SyncStateChanged += OnNotesSyncStateChanged;
+        _services.AgentClis.Changed += OnMagicClisChanged;
+        _services.MagicWidgets.InstalledChanged += OnMagicInstalledChanged;
+
+        PreviewKeyDown += SettingsWindow_PreviewKeyDown;
+        Activated += (_, _) => UpdateAboutOrbPlayback();
+        Deactivated += (_, _) =>
+        {
+            AboutFluidOrb.IsAnimating = false;
+            CancelHotkeyRecording();
+        };
+
+        BuildMagicSettingsIdeas();
+        BindConfigToUi(_services.Config.Current);
+        RebuildHotkeysList(_services.Hotkeys.GetAllBindings());
+        RenderNotesSyncState(_services.Notes.SyncState);
+        RenderMagicClis(_services.AgentClis.Current);
+        RebuildMagicInstalledList(_services.MagicWidgets.Installed);
+        RefreshDiagnostics();
+        SelectTab(initialTab);
+    }
+
+    private void LoadBrandLogos()
+    {
+        try
+        {
+            string logoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "branding", "taoview-logo.png");
+            Uri src = File.Exists(logoPath)
+                ? new Uri(logoPath)
+                : new Uri("pack://application:,,,/Assets/branding/taoview-logo.png", UriKind.Absolute);
+
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = 176;
+            bmp.UriSource = src;
+            bmp.EndInit();
+            bmp.Freeze();
+
+            SidebarLogoImage.Source = bmp;
+            AboutLogoImage.Source = bmp;
+        }
+        catch { }
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        var hwnd = DwmGlassHelper.GetHwnd(this);
+        DwmGlassHelper.ApplyWin11DarkMode(hwnd, true);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        CancelHotkeyRecording();
+        AboutFluidOrb.IsAnimating = false;
+        _services.Config.ConfigChanged -= OnConfigChanged;
+        _services.Shell.StatusChanged -= OnStatusChanged;
+        _services.Hotkeys.BindingsChanged -= OnHotkeysBindingsChanged;
+        _services.Notes.SyncStateChanged -= OnNotesSyncStateChanged;
+        _services.AgentClis.Changed -= OnMagicClisChanged;
+        _services.MagicWidgets.InstalledChanged -= OnMagicInstalledChanged;
+        base.OnClosed(e);
+    }
+
+    public void SelectTab(SettingsTab tab)
+    {
+        if (tab != SettingsTab.Hotkeys) CancelHotkeyRecording();
+        _currentTab = tab;
+        TabGeneral.Visibility = tab == SettingsTab.General ? Visibility.Visible : Visibility.Collapsed;
+        TabTopBar.Visibility = tab == SettingsTab.TopBar ? Visibility.Visible : Visibility.Collapsed;
+        TabDock.Visibility = tab == SettingsTab.Dock ? Visibility.Visible : Visibility.Collapsed;
+        TabWidgets.Visibility = tab == SettingsTab.Widgets ? Visibility.Visible : Visibility.Collapsed;
+        TabMagicWidgets.Visibility = tab == SettingsTab.MagicWidgets ? Visibility.Visible : Visibility.Collapsed;
+        TabDesktopZones.Visibility = tab == SettingsTab.DesktopZones ? Visibility.Visible : Visibility.Collapsed;
+        TabGenie.Visibility = tab == SettingsTab.Genie ? Visibility.Visible : Visibility.Collapsed;
+        TabWallpaper.Visibility = tab == SettingsTab.Wallpaper ? Visibility.Visible : Visibility.Collapsed;
+        TabHotkeys.Visibility = tab == SettingsTab.Hotkeys ? Visibility.Visible : Visibility.Collapsed;
+        TabAbout.Visibility = tab == SettingsTab.About ? Visibility.Visible : Visibility.Collapsed;
+
+        (RadioButton nav, string title) = tab switch
+        {
+            SettingsTab.TopBar => (NavTopBar, "顶部状态栏"),
+            SettingsTab.Dock => (NavDock, "底部 Dock 与托盘"),
+            SettingsTab.Widgets => (NavWidgets, "桌面与小组件"),
+            SettingsTab.MagicWidgets => (NavMagicWidgets, "Magic 小组件"),
+            SettingsTab.DesktopZones => (NavZones, "图标网格与收纳"),
+            SettingsTab.Genie => (NavGenie, "神奇效果动画"),
+            SettingsTab.Wallpaper => (NavWallpaper, "动态流体壁纸"),
+            SettingsTab.Hotkeys => (NavHotkeys, "快捷键管理"),
+            SettingsTab.About => (NavAbout, "运行状态与关于"),
+            _ => (NavGeneral, "常规与启动")
+        };
+
+        nav.IsChecked = true;
+        PageHeaderTitle.Text = title;
+
+        UpdateAboutOrbPlayback();
+        if (tab == SettingsTab.MagicWidgets)
+        {
+            _ = RefreshMagicClisAsync(forceRefresh: false);
+            RebuildMagicInstalledList(_services.MagicWidgets.Installed);
+        }
+        if (tab == SettingsTab.Hotkeys) RebuildHotkeysList(_services.Hotkeys.GetAllBindings());
+        if (tab == SettingsTab.About) RefreshDiagnostics();
+    }
+
+    private void UpdateAboutOrbPlayback()
+    {
+        AboutFluidOrb.IsAnimating = _currentTab == SettingsTab.About && IsVisible;
+    }
+
+    private void OnConfigChanged(TaoViewConfig cfg) => Dispatcher.BeginInvoke(() => BindConfigToUi(cfg));
+    private void OnStatusChanged(AppRuntimeStatus status) => Dispatcher.BeginInvoke(() => RenderDiagnostics(status));
+    private void OnHotkeysBindingsChanged(IReadOnlyList<HotkeyBindingInfo> bindings) => Dispatcher.BeginInvoke(() => RebuildHotkeysList(bindings));
+    private void OnNotesSyncStateChanged(NotesSyncState state) => Dispatcher.BeginInvoke(() => RenderNotesSyncState(state));
+    private void OnMagicClisChanged(ImmutableArray<AgentCliInfo> clis) => Dispatcher.BeginInvoke(() => RenderMagicClis(clis));
+    private void OnMagicInstalledChanged(ImmutableArray<MagicEntry> entries) => Dispatcher.BeginInvoke(() => RebuildMagicInstalledList(entries));
+
+    private void BindConfigToUi(TaoViewConfig cfg)
+    {
+        _isBinding = true;
+        try
+        {
+            // General
+            ChkAutoStart.IsChecked = cfg.General.AutoStart;
+            ChkPauseFullscreen.IsChecked = cfg.General.PauseOnFullscreen;
+            ChkHideNativeTaskbar.IsChecked = cfg.General.HideNativeTaskbar;
+            ChkCleanRecycleBin.IsChecked = cfg.General.CleanRecycleBinOnDiskClean;
+            SldGlassOpacity.Value = Math.Clamp(cfg.General.GlassOpacity, 0.45, 0.95);
+            LblGlassOpacity.Text = $"{cfg.General.GlassOpacity * 100:0}%";
+            SelectComboByTag(CmbOrbPalette, cfg.General.FluidOrbPalette);
+            AboutFluidOrb.Palette = cfg.General.FluidOrbPalette;
+
+            // TopBar
+            ChkTopBarEnabled.IsChecked = cfg.TopBar.Enabled;
+            if (!TxtBrandText.IsKeyboardFocused) TxtBrandText.Text = cfg.TopBar.BrandText;
+            SldTopBarHeight.Value = Math.Clamp(cfg.TopBar.Height, 28, 44);
+            LblTopBarHeight.Text = $"{cfg.TopBar.Height} px";
+            ChkTopBarReserve.IsChecked = cfg.TopBar.ReserveWorkArea;
+            ChkTbActiveWin.IsChecked = cfg.TopBar.ShowActiveWindow;
+            ChkTbClock.IsChecked = cfg.TopBar.ShowClock;
+            ChkTb24Hour.IsChecked = cfg.TopBar.Clock24Hour;
+            ChkTbSeconds.IsChecked = cfg.TopBar.ClockShowSeconds;
+            ChkTbStats.IsChecked = cfg.TopBar.ShowSystemStats;
+            ChkTbVolume.IsChecked = cfg.TopBar.ShowVolume;
+            ChkTbIme.IsChecked = cfg.TopBar.ShowImeIndicator;
+
+            // Dock
+            ChkDockEnabled.IsChecked = cfg.Dock.Enabled;
+            ChkDockStartBtn.IsChecked = cfg.Dock.ShowStartButton;
+            ChkDockTrayBtn.IsChecked = cfg.Dock.ShowTrayButton;
+            SldDockIconSize.Value = Math.Clamp(cfg.Dock.IconSize, 36, 64);
+            LblDockIconSize.Text = $"{cfg.Dock.IconSize} px";
+            ChkDockMag.IsChecked = cfg.Dock.EnableMagnification;
+            SldDockMagScale.Value = Math.Clamp(cfg.Dock.MagnificationScale, 1.10, 1.70);
+            LblDockMagScale.Text = $"{cfg.Dock.MagnificationScale:0.00}x";
+            SelectComboByTag(CmbDockAutoHide, cfg.Dock.AutoHideMode.ToString());
+            SldDockBottomMargin.Value = Math.Clamp(cfg.Dock.BottomMargin, 4, 24);
+            LblDockBottomMargin.Text = $"{cfg.Dock.BottomMargin} px";
+            ChkDockRunningDot.IsChecked = cfg.Dock.ShowRunningIndicator;
+            ChkDockSysShortcuts.IsChecked = cfg.Dock.ShowSystemShortcuts;
+            RebuildPinnedAppsList(cfg);
+
+            // Widgets
+            ChkWidgetsEnabled.IsChecked = cfg.Widgets.Enabled;
+            ChkWidgetsLocked.IsChecked = cfg.Widgets.Locked;
+            if (!TxtWeatherCity.IsKeyboardFocused) TxtWeatherCity.Text = cfg.Widgets.WeatherCity;
+            RebuildWidgetCardsList(cfg);
+            SelectComboByTag(CmbMagicProvider, string.IsNullOrWhiteSpace(cfg.MagicWidgets?.PreferredProvider) ? "auto" : cfg.MagicWidgets.PreferredProvider);
+
+            // QuickNotes GitHub Sync
+            ChkNotesSyncEnabled.IsChecked = cfg.NotesSync.Enabled;
+            ChkNotesAutoSync.IsChecked = cfg.NotesSync.AutoSyncOnEdit;
+            if (!TxtNotesRepo.IsKeyboardFocused) TxtNotesRepo.Text = cfg.NotesSync.Repository;
+            if (!TxtNotesBranch.IsKeyboardFocused) TxtNotesBranch.Text = string.IsNullOrWhiteSpace(cfg.NotesSync.Branch) ? "main" : cfg.NotesSync.Branch;
+            if (!TxtNotesFilePath.IsKeyboardFocused) TxtNotesFilePath.Text = string.IsNullOrWhiteSpace(cfg.NotesSync.FilePath) ? "taoview-notes.json" : cfg.NotesSync.FilePath;
+            if (!TxtNotesCustomProxy.IsKeyboardFocused) TxtNotesCustomProxy.Text = cfg.NotesSync.CustomProxyBaseUrl;
+            SelectComboByTag(CmbNotesSyncRoute, string.IsNullOrWhiteSpace(cfg.NotesSync.PreferredRoute) ? GitHubRouteIds.Auto : cfg.NotesSync.PreferredRoute);
+            UpdateNotesCustomProxyVisibility();
+            UpdateNotesTokenStatusLabel();
+
+            // Desktop Grid & FileCards
+            ChkZonesEnabled.IsChecked = cfg.DesktopZones.EnableDesktopZones;
+            ChkHideNativeIcons.IsChecked = cfg.DesktopZones.HideNativeDesktopIcons;
+            ChkZonesLocked.IsChecked = cfg.DesktopZones.Locked;
+            SldZoneIconSize.Value = Math.Clamp(cfg.DesktopZones.IconSize, 36, 56);
+            LblZoneIconSize.Text = $"{cfg.DesktopZones.IconSize} px";
+            RebuildFileCardsList(cfg);
+
+            // Genie
+            ChkGenieEnabled.IsChecked = cfg.Genie.EnableGenieAnimation;
+            SldGenieMinMs.Value = Math.Clamp(cfg.Genie.MinimizeDurationMs, 240, 720);
+            LblGenieMinMs.Text = $"{cfg.Genie.MinimizeDurationMs} ms";
+            SldGenieRestoreMs.Value = Math.Clamp(cfg.Genie.RestoreDurationMs, 240, 720);
+            LblGenieRestoreMs.Text = $"{cfg.Genie.RestoreDurationMs} ms";
+            SldGenieRows.Value = Math.Clamp(cfg.Genie.MeshRows, 12, 36);
+            LblGenieMesh.Text = $"{cfg.Genie.MeshColumns} × {cfg.Genie.MeshRows}";
+
+            // Wallpaper
+            ChkWallpaperEnabled.IsChecked = cfg.Wallpaper.Enabled;
+            SelectComboByTag(CmbWallpaperPalette, cfg.Wallpaper.Palette);
+            ChkWpMouse.IsChecked = cfg.Wallpaper.InteractiveMouse;
+            SldWpBrightness.Value = Math.Clamp(cfg.Wallpaper.Brightness, 0.30, 1.30);
+            LblWpBrightness.Text = $"{cfg.Wallpaper.Brightness * 100:0}%";
+            SldWpFps.Value = Math.Clamp(cfg.Wallpaper.FpsLimit, 24, 60);
+            LblWpFps.Text = $"{cfg.Wallpaper.FpsLimit} FPS";
+            LblCustomMediaPath.Text = cfg.Wallpaper.PresetId == "custom" && !string.IsNullOrEmpty(cfg.Wallpaper.CustomMediaPath)
+                ? $"本地壁纸: {cfg.Wallpaper.CustomMediaPath}"
+                : "内置流体壁纸";
+        }
+        finally
+        {
+            _isBinding = false;
+        }
+    }
+
+    private void RebuildPinnedAppsList(TaoViewConfig cfg)
+    {
+        PinnedAppsListPanel.Children.Clear();
+        var apps = cfg.Dock.PinnedApps.Where(p => p.Kind is PinnedItemKind.App or PinnedItemKind.Folder or PinnedItemKind.WindowsSettings).ToList();
+        if (apps.Count == 0)
+        {
+            PinnedAppsListPanel.Children.Add(new TextBlock { Text = "暂无固定应用", Foreground = TextMuted, Margin = new Thickness(4) });
+            return;
+        }
+
+        foreach (var app in apps)
+        {
+            var item = app;
+            var row = new Border
+            {
+                Background = RowBg,
+                BorderBrush = RowBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+
+            var dock = new DockPanel();
+            var removeBtn = new Button
+            {
+                Content = "移除",
+                Style = (Style)FindResource("TaoGlassButtonStyle"),
+                Padding = new Thickness(10, 3, 10, 3),
+                FontSize = 11.5
+            };
+            removeBtn.Click += (_, _) => _services.Config.Update(c => c.Dock.PinnedApps.RemoveAll(p => p.Id == item.Id));
+            DockPanel.SetDock(removeBtn, Dock.Right);
+            dock.Children.Add(removeBtn);
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            info.Children.Add(new TextBlock { Text = item.Name, FontSize = 13, Foreground = TextPrimary });
+            info.Children.Add(new TextBlock { Text = item.ExecutablePath, FontSize = 11, Foreground = TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
+            dock.Children.Add(info);
+
+            row.Child = dock;
+            PinnedAppsListPanel.Children.Add(row);
+        }
+    }
+
+    private void RebuildWidgetCardsList(TaoViewConfig cfg)
+    {
+        WidgetCardsListPanel.Children.Clear();
+        foreach (var card in cfg.Widgets.Cards)
+        {
+            if (card.Type == WidgetCardType.MagicWidget) continue;
+            var cItem = card;
+            string name = cItem.Type switch
+            {
+                WidgetCardType.WeatherClock or WidgetCardType.ClockCalendar or WidgetCardType.Weather => "天气时钟",
+                WidgetCardType.CpuGpu or WidgetCardType.SystemMonitor => "CPU / GPU",
+                WidgetCardType.RamSsd => "RAM / SSD",
+                WidgetCardType.MonthCalendar => "极简月历",
+                WidgetCardType.FluidOrb => "流光球",
+                WidgetCardType.PhotoAlbum => "桌面相册",
+                WidgetCardType.QuickNotes or WidgetCardType.QuickLaunch => "随手便签",
+                WidgetCardType.HerdrQuota => "AI 订阅额度",
+                WidgetCardType.HerdrAgents => "Herdr Agent 协作",
+                WidgetCardType.CodingTokens => "Token 消耗",
+                _ => cItem.Id
+            };
+            string tip = cItem.Type switch
+            {
+                WidgetCardType.HerdrQuota or WidgetCardType.HerdrAgents => $"{cItem.SpanCols}×{cItem.SpanRows} · 需本机安装 Herdr",
+                _ => $"{cItem.SpanCols}×{cItem.SpanRows}"
+            };
+
+            var dp = new DockPanel { Margin = new Thickness(0, 7, 0, 7), ToolTip = tip };
+            var chk = new CheckBox
+            {
+                IsChecked = cItem.Enabled,
+                Style = (Style)FindResource("TaoToggleSwitchStyle")
+            };
+            chk.Click += (_, _) =>
+            {
+                bool on = chk.IsChecked == true;
+                if (on && cItem.Type is WidgetCardType.HerdrQuota or WidgetCardType.HerdrAgents)
+                {
+                    if (!_services.Herdr.IsHerdrInstalled())
+                    {
+                        chk.IsChecked = false;
+                        ShowHerdrNotInstalledDialog();
+                        return;
+                    }
+                    _services.Herdr.RefreshNow();
+                }
+                else if (on && cItem.Type == WidgetCardType.CodingTokens)
+                {
+                    _services.CodingTokens.RefreshNow();
+                }
+
+                _services.Config.Update(c =>
+                {
+                    var t = c.Widgets.Cards.FirstOrDefault(x => x.Id == cItem.Id);
+                    if (t != null) t.Enabled = on;
+                });
+            };
+            DockPanel.SetDock(chk, Dock.Right);
+            dp.Children.Add(chk);
+            dp.Children.Add(new TextBlock { Text = name, FontSize = 13, Foreground = TextPrimary, VerticalAlignment = VerticalAlignment.Center });
+            WidgetCardsListPanel.Children.Add(dp);
+        }
+    }
+
+    private void ShowHerdrNotInstalledDialog()
+    {
+        var dlg = new Window
+        {
+            Title = "未检测到 Herdr",
+            Width = 386,
+            Height = 186,
+            WindowStyle = WindowStyle.None,
+            AllowsTransparency = true,
+            Background = System.Windows.Media.Brushes.Transparent,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = this,
+            ShowInTaskbar = false
+        };
+
+        var goBtn = new Button
+        {
+            Content = "前往 Herdr 官网 (herdr.dev)",
+            Style = (Style)FindResource("TaoPrimaryButtonStyle"),
+            Padding = new Thickness(14, 7, 14, 7),
+            Margin = new Thickness(8, 0, 0, 0)
+        };
+        var cancelBtn = new Button
+        {
+            Content = "稍后再说",
+            Style = (Style)FindResource("TaoGlassButtonStyle"),
+            Padding = new Thickness(14, 7, 14, 7)
+        };
+
+        goBtn.Click += (_, _) =>
+        {
+            _services.Herdr.OpenHerdrWebsite();
+            dlg.Close();
+        };
+        cancelBtn.Click += (_, _) => dlg.Close();
+
+        var btns = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 16, 0, 0)
+        };
+        btns.Children.Add(cancelBtn);
+        btns.Children.Add(goBtn);
+
+        var body = new StackPanel();
+        body.Children.Add(new TextBlock
+        {
+            Text = "未检测到 Herdr 客户端",
+            FontSize = 15,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = TextPrimary
+        });
+        body.Children.Add(new TextBlock
+        {
+            Text = "此小组件需本机安装 Herdr 客户端。",
+            FontSize = 12.5,
+            Foreground = FreezeBrush(Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF)),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 10, 0, 0),
+            LineHeight = 19
+        });
+        body.Children.Add(btns);
+
+        dlg.Content = new Border
+        {
+            Background = FreezeBrush(Color.FromArgb(0xF2, 0x16, 0x16, 0x18)),
+            BorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(20),
+            Child = body
+        };
+
+        dlg.ShowDialog();
+    }
+
+    private void RebuildFileCardsList(TaoViewConfig cfg)
+    {
+        ZonesListPanel.Children.Clear();
+        var cards = cfg.DesktopZones.FileCards.Where(c => !c.IsOverflowAutoCard).ToList();
+        if (cards.Count == 0)
+        {
+            ZonesListPanel.Children.Add(new TextBlock
+            {
+                Text = "暂无自定义收纳卡",
+                FontSize = 12,
+                Foreground = TextMuted,
+                Margin = new Thickness(2, 4, 2, 4)
+            });
+            return;
+        }
+
+        foreach (var fc in cards)
+        {
+            var item = fc;
+            var row = new Border
+            {
+                Background = RowBg,
+                BorderBrush = RowBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+
+            var dock = new DockPanel();
+            var delBtn = new Button
+            {
+                Content = "解散",
+                Style = (Style)FindResource("TaoDangerButtonStyle"),
+                Padding = new Thickness(10, 3, 10, 3),
+                FontSize = 11.5
+            };
+            delBtn.Click += (_, _) => _services.DesktopItems.RemoveFileCard(item.Id);
+            DockPanel.SetDock(delBtn, Dock.Right);
+            dock.Children.Add(delBtn);
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            info.Children.Add(new TextBlock { Text = item.Title, FontSize = 13, Foreground = TextPrimary });
+            info.Children.Add(new TextBlock { Text = $"包含 {item.FilePaths.Count} 个项目 · 微格 ({item.Col}, {item.Row})", FontSize = 11, Foreground = TextMuted });
+            dock.Children.Add(info);
+
+            row.Child = dock;
+            ZonesListPanel.Children.Add(row);
+        }
+    }
+
+    private void RefreshDiagnostics() => RenderDiagnostics(_services.Shell.GetStatus());
+
+    private void RenderDiagnostics(AppRuntimeStatus st)
+    {
+        AboutVersionText.Text = $"版本 {st.Version}";
+        var sb = new StringBuilder();
+        sb.AppendLine($"内存占用      : {st.WorkingSetMb:F1} MB");
+        sb.AppendLine($"顶部工作区    : {(st.IsAppBarRegistered ? "已预留" : "未预留")}");
+        sb.AppendLine($"原生任务栏    : {(st.IsNativeTaskbarHidden ? "已隐藏" : "显示中")}");
+        sb.AppendLine($"原生桌面图标  : {(st.IsNativeDesktopIconsHidden ? "已隐藏" : "显示中")}");
+        sb.AppendLine($"桌面附着状态  : {(st.IsWorkerWAttached ? "正常" : st.WorkerWMode)}");
+        sb.AppendLine($"动态壁纸      : {(st.IsWallpaperRunning ? "运行中" : "已关闭")}");
+        sb.AppendLine($"显示器 ({st.Displays.Count} 台):");
+        foreach (var d in st.Displays)
+        {
+            sb.AppendLine($"  • {d.DeviceName} {(d.IsPrimary ? "[主屏]" : "")} — {d.BoundsPx.Width:0}×{d.BoundsPx.Height:0} px @ {d.DpiScaleX * 100:0}% DPI");
+        }
+        DiagnosticsTextBlock.Text = sb.ToString().TrimEnd();
+    }
+
+    // ==================== EVENT HANDLERS ====================
+
+    private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.LeftButton == MouseButtonState.Pressed) DragMove();
+    }
+
+    private void MinimizeBtn_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void NavRadio_Checked(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioButton rb && rb.Tag is string tag && Enum.TryParse<SettingsTab>(tag, out var tab))
+        {
+            SelectTab(tab);
+        }
+    }
+
+    private void ChkAutoStart_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        bool enable = ChkAutoStart.IsChecked == true;
+        _services.Shell.SetAutoStart(enable);
+        _services.Config.Update(c => c.General.AutoStart = enable);
+    }
+
+    private void ChkHideNativeTaskbar_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        _services.Shell.ToggleModule("taskbar");
+    }
+
+    private void SaveGeneral_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        _services.Config.Update(c =>
+        {
+            c.General.PauseOnFullscreen = ChkPauseFullscreen.IsChecked == true;
+            c.General.CleanRecycleBinOnDiskClean = ChkCleanRecycleBin.IsChecked == true;
+        });
+    }
+
+    private void SldGeneral_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        double op = Math.Round(SldGlassOpacity.Value, 2);
+        LblGlassOpacity.Text = $"{op * 100:0}%";
+        _services.Config.Update(c => c.General.GlassOpacity = op);
+    }
+
+    private void CmbOrbPalette_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        if (CmbOrbPalette.SelectedItem is ComboBoxItem item && item.Tag is string palette)
+        {
+            AboutFluidOrb.Palette = palette;
+            _services.Config.Update(c =>
+            {
+                c.General.FluidOrbPalette = palette;
+                c.Wallpaper.Palette = palette;
+            });
+        }
+    }
+
+    private void AboutFluidOrb_Click(object sender, MouseButtonEventArgs e)
+    {
+        string next = AboutFluidOrb.CyclePalette();
+        _services.Config.Update(c =>
+        {
+            c.General.FluidOrbPalette = next;
+            c.Wallpaper.Palette = next;
+        });
+    }
+
+    private void ReattachLayers_Click(object sender, RoutedEventArgs e) => _services.Shell.ReattachDesktopLayers();
+    private void ResetLayout_Click(object sender, RoutedEventArgs e) => _services.Shell.ResetDesktopLayoutToDefault();
+    private void ResetDefaults_Click(object sender, RoutedEventArgs e)
+    {
+        _services.Config.ResetToDefaults();
+        _services.Hotkeys.ResetDefaults();
+    }
+    private void SafeExitButton_Click(object sender, RoutedEventArgs e) => _services.Shell.SafeExitAndRestore();
+
+    // TopBar
+    private void SaveTopBar_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        _services.Config.Update(c =>
+        {
+            c.TopBar.Enabled = ChkTopBarEnabled.IsChecked == true;
+            c.TopBar.ReserveWorkArea = ChkTopBarReserve.IsChecked == true;
+            c.TopBar.ShowActiveWindow = ChkTbActiveWin.IsChecked == true;
+            c.TopBar.ShowClock = ChkTbClock.IsChecked == true;
+            c.TopBar.Clock24Hour = ChkTb24Hour.IsChecked == true;
+            c.TopBar.ClockShowSeconds = ChkTbSeconds.IsChecked == true;
+            c.TopBar.ShowSystemStats = ChkTbStats.IsChecked == true;
+            c.TopBar.ShowVolume = ChkTbVolume.IsChecked == true;
+            c.TopBar.ShowImeIndicator = ChkTbIme.IsChecked == true;
+        });
+    }
+
+    private void ApplyBrandText_Click(object sender, RoutedEventArgs e)
+    {
+        string text = string.IsNullOrWhiteSpace(TxtBrandText.Text) ? "TAOVIEW" : TxtBrandText.Text.Trim().ToUpperInvariant();
+        TxtBrandText.Text = text;
+        _services.Config.Update(c => c.TopBar.BrandText = text);
+    }
+
+    private void SldTopBar_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        int h = (int)Math.Round(SldTopBarHeight.Value);
+        LblTopBarHeight.Text = $"{h} px";
+        _services.Config.Update(c => c.TopBar.Height = h);
+    }
+
+    // Dock
+    private void SaveDock_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        _services.Config.Update(c =>
+        {
+            c.Dock.Enabled = ChkDockEnabled.IsChecked == true;
+            c.Dock.ShowStartButton = ChkDockStartBtn.IsChecked == true;
+            c.Dock.ShowTrayButton = ChkDockTrayBtn.IsChecked == true;
+            c.Dock.EnableMagnification = ChkDockMag.IsChecked == true;
+            c.Dock.ShowRunningIndicator = ChkDockRunningDot.IsChecked == true;
+            c.Dock.ShowSystemShortcuts = ChkDockSysShortcuts.IsChecked == true;
+        });
+    }
+
+    private void SldDock_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        int sz = (int)Math.Round(SldDockIconSize.Value);
+        double mag = Math.Round(SldDockMagScale.Value, 2);
+        int bm = (int)Math.Round(SldDockBottomMargin.Value);
+        LblDockIconSize.Text = $"{sz} px";
+        LblDockMagScale.Text = $"{mag:0.00}x";
+        LblDockBottomMargin.Text = $"{bm} px";
+        _services.Config.Update(c =>
+        {
+            c.Dock.IconSize = sz;
+            c.Dock.MagnificationScale = mag;
+            c.Dock.BottomMargin = bm;
+        });
+    }
+
+    private void CmbDockAutoHide_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        if (CmbDockAutoHide.SelectedItem is ComboBoxItem item && item.Tag is string tag &&
+            Enum.TryParse<DockAutoHideMode>(tag, out var mode))
+        {
+            _services.Config.Update(c => c.Dock.AutoHideMode = mode);
+        }
+    }
+
+    private void AddPinnedApp_Click(object sender, RoutedEventArgs e)
+    {
+        var picked = _services.Windows.PickApplicationExecutable();
+        if (picked != null) _services.Config.Update(c => c.Dock.PinnedApps.Add(picked));
+    }
+
+    // Widgets
+    private void SaveWidgets_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        _services.Config.Update(c =>
+        {
+            c.Widgets.Enabled = ChkWidgetsEnabled.IsChecked == true;
+            c.Widgets.Locked = ChkWidgetsLocked.IsChecked == true;
+        });
+    }
+
+    private void ApplyWeatherCity_Click(object sender, RoutedEventArgs e)
+    {
+        string city = string.IsNullOrWhiteSpace(TxtWeatherCity.Text) ? "auto" : TxtWeatherCity.Text.Trim();
+        _services.Config.Update(c => c.Widgets.WeatherCity = city);
+    }
+
+    // ==================== QUICKNOTES GITHUB SYNC ====================
+
+    private void UpdateNotesTokenStatusLabel()
+    {
+        if (_services.Notes.HasTokenConfigured)
+        {
+            string preview = _services.Notes.GetMaskedTokenPreview();
+            LblNotesTokenStatus.Text = string.IsNullOrWhiteSpace(preview)
+                ? "已加密保存"
+                : $"已加密保存（{preview}）";
+            LblNotesTokenStatus.Foreground = MintTextBrush;
+        }
+        else
+        {
+            LblNotesTokenStatus.Text = "未配置密钥";
+            LblNotesTokenStatus.Foreground = TextMuted;
+        }
+    }
+
+    private void UpdateNotesCustomProxyVisibility()
+    {
+        string selectedTag = (CmbNotesSyncRoute.SelectedItem as ComboBoxItem)?.Tag as string ?? GitHubRouteIds.Auto;
+        bool show = string.Equals(selectedTag, GitHubRouteIds.CustomProxy, StringComparison.OrdinalIgnoreCase)
+                    || !string.IsNullOrWhiteSpace(_services.Config.Current.NotesSync.CustomProxyBaseUrl);
+        PanelNotesCustomProxy.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SaveNotesSyncToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        PersistNotesSyncFields();
+    }
+
+    private void SaveNotesSyncConfig_Click(object sender, RoutedEventArgs e)
+    {
+        PersistNotesSyncFields();
+        ShowNotesSyncMessage("已保存 GitHub 仓库与同步通道配置。", isSuccess: true, isWarning: false);
+    }
+
+    private void PersistNotesSyncFields()
+    {
+        string repo = TxtNotesRepo.Text.Trim();
+        string branch = string.IsNullOrWhiteSpace(TxtNotesBranch.Text) ? "main" : TxtNotesBranch.Text.Trim();
+        string filePath = string.IsNullOrWhiteSpace(TxtNotesFilePath.Text) ? "taoview-notes.json" : TxtNotesFilePath.Text.Trim();
+        string route = (CmbNotesSyncRoute.SelectedItem as ComboBoxItem)?.Tag as string ?? GitHubRouteIds.Auto;
+        string customProxy = TxtNotesCustomProxy.Text.Trim();
+
+        _services.Config.Update(c =>
+        {
+            c.NotesSync.Enabled = ChkNotesSyncEnabled.IsChecked == true;
+            c.NotesSync.AutoSyncOnEdit = ChkNotesAutoSync.IsChecked == true;
+            c.NotesSync.Repository = repo;
+            c.NotesSync.Branch = branch;
+            c.NotesSync.FilePath = filePath;
+            c.NotesSync.PreferredRoute = route;
+            c.NotesSync.CustomProxyBaseUrl = customProxy;
+        });
+    }
+
+    private void CmbNotesSyncRoute_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        UpdateNotesCustomProxyVisibility();
+        PersistNotesSyncFields();
+    }
+
+    private void SaveNotesToken_Click(object sender, RoutedEventArgs e)
+    {
+        string raw = PwdNotesToken.Password.Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            ShowNotesSyncMessage("请先输入访问密钥", isSuccess: false, isWarning: true);
+            return;
+        }
+
+        _services.Notes.SaveToken(raw);
+        PwdNotesToken.Clear();
+        UpdateNotesTokenStatusLabel();
+        ShowNotesSyncMessage("密钥已加密保存", isSuccess: true, isWarning: false);
+    }
+
+    private void ClearNotesToken_Click(object sender, RoutedEventArgs e)
+    {
+        PwdNotesToken.Clear();
+        _services.Notes.ClearToken();
+        UpdateNotesTokenStatusLabel();
+        ShowNotesSyncMessage("密钥已清除", isSuccess: false, isWarning: false);
+    }
+
+    private void NotesOpenCreateRepo_Click(object sender, RoutedEventArgs e) => _services.Notes.OpenCreateRepoPage();
+    private void NotesOpenCreateToken_Click(object sender, RoutedEventArgs e) => _services.Notes.OpenCreateTokenPage();
+
+    private async void NotesTestAndProbe_Click(object sender, RoutedEventArgs e)
+    {
+        PersistNotesSyncFields();
+        BtnNotesTestProbe.IsEnabled = false;
+        BtnNotesSyncNow.IsEnabled = false;
+        ShowNotesSyncMessage("正在测速连接…", isSuccess: false, isWarning: false);
+        try
+        {
+            var res = await _services.Notes.TestConnectionAndProbeAsync();
+            string routeInfo = !string.IsNullOrWhiteSpace(res.RouteDisplayName)
+                ? $" · {res.RouteDisplayName}{(res.LatencyMs > 0 ? $" {res.LatencyMs}ms" : "")}"
+                : string.Empty;
+            ShowNotesSyncMessage($"{res.Message}{routeInfo}", isSuccess: res.Succeeded, isWarning: !res.Succeeded);
+            RenderNotesSyncState(_services.Notes.SyncState);
+        }
+        finally
+        {
+            BtnNotesTestProbe.IsEnabled = true;
+            BtnNotesSyncNow.IsEnabled = true;
+        }
+    }
+
+    private async void NotesSyncNow_Click(object sender, RoutedEventArgs e)
+    {
+        PersistNotesSyncFields();
+        BtnNotesTestProbe.IsEnabled = false;
+        BtnNotesSyncNow.IsEnabled = false;
+        ShowNotesSyncMessage("正在同步…", isSuccess: false, isWarning: false);
+        try
+        {
+            var res = await _services.Notes.SyncNowAsync();
+            string routeInfo = !string.IsNullOrWhiteSpace(res.RouteDisplayName)
+                ? $" · 通道：{res.RouteDisplayName}{(res.LatencyMs > 0 ? $" ({res.LatencyMs}ms)" : "")}"
+                : string.Empty;
+            ShowNotesSyncMessage($"{res.Message}{routeInfo}", isSuccess: res.Succeeded, isWarning: !res.Succeeded);
+            RenderNotesSyncState(_services.Notes.SyncState);
+        }
+        finally
+        {
+            BtnNotesTestProbe.IsEnabled = true;
+            BtnNotesSyncNow.IsEnabled = true;
+        }
+    }
+
+    private void ShowNotesSyncMessage(string message, bool isSuccess, bool isWarning)
+    {
+        TxtNotesSyncStatus.Text = message;
+        if (isWarning)
+        {
+            NotesSyncStatusBanner.Background = AmberBadgeBg;
+            NotesSyncStatusBanner.BorderBrush = AmberBannerBorder;
+            TxtNotesSyncStatus.Foreground = AmberTextBrush;
+        }
+        else if (isSuccess)
+        {
+            NotesSyncStatusBanner.Background = MintBadgeBg;
+            NotesSyncStatusBanner.BorderBrush = FreezeBrush(Color.FromArgb(0x66, 0x3A, 0xD2, 0x9F));
+            TxtNotesSyncStatus.Foreground = MintTextBrush;
+        }
+        else
+        {
+            NotesSyncStatusBanner.Background = InfoBannerBg;
+            NotesSyncStatusBanner.BorderBrush = InfoBannerBorder;
+            TxtNotesSyncStatus.Foreground = TextPrimary;
+        }
+    }
+
+    private void RenderNotesSyncState(NotesSyncState state)
+    {
+        UpdateNotesTokenStatusLabel();
+
+        if (state.IsSyncing)
+        {
+            ShowNotesSyncMessage("正在同步 GitHub 私有仓库…", isSuccess: false, isWarning: false);
+        }
+        else if (!string.IsNullOrWhiteSpace(state.StatusMessage))
+        {
+            string timePart = state.LastSyncUtc.HasValue ? $" · {state.LastSyncUtc.Value.ToLocalTime():HH:mm:ss}" : "";
+            string routePart = !string.IsNullOrWhiteSpace(state.ActiveRouteName)
+                ? $" · {state.ActiveRouteName}{(state.LastLatencyMs > 0 ? $" ({state.LastLatencyMs}ms)" : "")}"
+                : "";
+            ShowNotesSyncMessage($"{state.StatusMessage}{routePart}{timePart}", isSuccess: state.LastSucceeded, isWarning: !state.LastSucceeded);
+        }
+
+        NotesRouteProbesPanel.Children.Clear();
+        if (state.LastProbes == null || state.LastProbes.Count == 0) return;
+
+        NotesRouteProbesPanel.Children.Add(new TextBlock
+        {
+            Text = "各通道实时测速结果（按延迟自动择优）",
+            FontSize = 11,
+            Foreground = TextMuted,
+            Margin = new Thickness(2, 4, 0, 6)
+        });
+
+        foreach (var probe in state.LastProbes)
+        {
+            var row = new Border
+            {
+                Background = probe.IsSelected ? FreezeBrush(Color.FromArgb(0x1C, 0x3D, 0x7F, 0xFF)) : RowBg,
+                BorderBrush = probe.IsSelected ? InfoBannerBorder : RowBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 0, 5)
+            };
+
+            var dock = new DockPanel();
+
+            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (probe.IsSelected)
+            {
+                right.Children.Add(new Border
+                {
+                    Background = InfoBannerBg,
+                    CornerRadius = new CornerRadius(999),
+                    Padding = new Thickness(7, 1, 7, 1),
+                    Margin = new Thickness(0, 0, 8, 0),
+                    Child = new TextBlock { Text = "已选用", FontSize = 10, FontWeight = FontWeights.Medium, Foreground = AccentBlueBrush }
+                });
+            }
+            right.Children.Add(new TextBlock
+            {
+                Text = probe.Available ? $"{probe.LatencyMs} ms" : "不可用",
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = probe.Available ? MintTextBrush : TextMuted,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            DockPanel.SetDock(right, Dock.Right);
+            dock.Children.Add(right);
+
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            left.Children.Add(new TextBlock { Text = probe.DisplayName, FontSize = 12, Foreground = TextPrimary });
+            if (!string.IsNullOrWhiteSpace(probe.Detail))
+            {
+                left.Children.Add(new TextBlock { Text = probe.Detail, FontSize = 10.5, Foreground = TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
+            }
+            dock.Children.Add(left);
+
+            row.Child = dock;
+            NotesRouteProbesPanel.Children.Add(row);
+        }
+    }
+
+    // Desktop Grid & FileCards
+    private void SaveZones_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        _services.Config.Update(c =>
+        {
+            c.DesktopZones.EnableDesktopZones = ChkZonesEnabled.IsChecked == true;
+            c.DesktopZones.Locked = ChkZonesLocked.IsChecked == true;
+        });
+    }
+
+    private void ChkHideNativeIcons_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        _services.Shell.ToggleModule("nativeicons");
+    }
+
+    private void SldZoneIconSize_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        int sz = (int)Math.Round(SldZoneIconSize.Value);
+        LblZoneIconSize.Text = $"{sz} px";
+        _services.Config.Update(c => c.DesktopZones.IconSize = sz);
+    }
+
+    private void AddFileCard_Click(object sender, RoutedEventArgs e)
+    {
+        int n = _services.Config.Current.DesktopZones.FileCards.Count + 1;
+        _services.DesktopItems.CreateFileCard($"收纳卡 {n}", 0, 20, Math.Min(30, (n - 1) * 9));
+    }
+
+    // Genie
+    private void SaveGenie_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        _services.Config.Update(c => c.Genie.EnableGenieAnimation = ChkGenieEnabled.IsChecked == true);
+    }
+
+    private void SldGenie_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        int minMs = (int)Math.Round(SldGenieMinMs.Value);
+        int resMs = (int)Math.Round(SldGenieRestoreMs.Value);
+        int rows = (int)Math.Round(SldGenieRows.Value);
+        int cols = Math.Max(8, (int)Math.Round(rows * 0.67));
+        LblGenieMinMs.Text = $"{minMs} ms";
+        LblGenieRestoreMs.Text = $"{resMs} ms";
+        LblGenieMesh.Text = $"{cols} × {rows}";
+        _services.Config.Update(c =>
+        {
+            c.Genie.MinimizeDurationMs = minMs;
+            c.Genie.RestoreDurationMs = resMs;
+            c.Genie.MeshRows = rows;
+            c.Genie.MeshColumns = cols;
+        });
+    }
+
+    // Wallpaper
+    private void ChkWallpaperEnabled_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        _services.Shell.ToggleModule("wallpaper");
+    }
+
+    private void SaveWallpaper_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        _services.Config.Update(c => c.Wallpaper.InteractiveMouse = ChkWpMouse.IsChecked == true);
+    }
+
+    private void CmbWallpaperPalette_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        if (CmbWallpaperPalette.SelectedItem is ComboBoxItem item && item.Tag is string palette)
+        {
+            AboutFluidOrb.Palette = palette;
+            _services.Config.Update(c =>
+            {
+                c.Wallpaper.PresetId = "webgl-fluid";
+                c.Wallpaper.Palette = palette;
+                c.General.FluidOrbPalette = palette;
+            });
+        }
+    }
+
+    private void SldWallpaper_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        double br = Math.Round(SldWpBrightness.Value, 2);
+        int fps = (int)Math.Round(SldWpFps.Value);
+        LblWpBrightness.Text = $"{br * 100:0}%";
+        LblWpFps.Text = $"{fps} FPS";
+        _services.Config.Update(c =>
+        {
+            c.Wallpaper.Brightness = br;
+            c.Wallpaper.FpsLimit = fps;
+        });
+    }
+
+    private void PickWallpaperMedia_Click(object sender, RoutedEventArgs e)
+    {
+        string? file = _services.Shell.PickWallpaperMediaFile();
+        if (!string.IsNullOrEmpty(file))
+        {
+            _services.Config.Update(c =>
+            {
+                c.Wallpaper.PresetId = "custom";
+                c.Wallpaper.CustomMediaPath = file;
+            });
+        }
+    }
+
+    private void UseWebGlFluid_Click(object sender, RoutedEventArgs e)
+    {
+        _services.Config.Update(c =>
+        {
+            c.Wallpaper.PresetId = "webgl-fluid";
+            c.Wallpaper.CustomMediaPath = null;
+        });
+    }
+
+    private void RefreshStatus_Click(object sender, RoutedEventArgs e) => RefreshDiagnostics();
+
+    // ==================== HOTKEYS MANAGEMENT ====================
+
+    private void RebuildHotkeysList(IReadOnlyList<HotkeyBindingInfo> bindings)
+    {
+        HotkeysListPanel.Children.Clear();
+        if (bindings.Count == 0)
+        {
+            HotkeysListPanel.Children.Add(new TextBlock
+            {
+                Text = "暂无可配置的全局快捷键",
+                FontSize = 12,
+                Foreground = TextMuted,
+                Margin = new Thickness(4)
+            });
+            return;
+        }
+
+        string? lastCategory = null;
+        foreach (var binding in bindings)
+        {
+            var b = binding;
+            if (!string.IsNullOrWhiteSpace(b.Category) && !string.Equals(b.Category, lastCategory, StringComparison.Ordinal))
+            {
+                lastCategory = b.Category;
+                HotkeysListPanel.Children.Add(new TextBlock
+                {
+                    Text = b.Category,
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = TextMuted,
+                    Margin = new Thickness(2, HotkeysListPanel.Children.Count == 0 ? 0 : 12, 0, 6)
+                });
+            }
+
+            bool isRecording = string.Equals(_recordingHotkeyActionId, b.ActionId, StringComparison.Ordinal);
+
+            var row = new Border
+            {
+                Background = RowBg,
+                BorderBrush = isRecording ? AccentBlueBrush : RowBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 11, 12, 11),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+
+            var dock = new DockPanel();
+
+            var rightActions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            string pillLabel = isRecording
+                ? "按下组合键…"
+                : (b.IsEnabled ? (string.IsNullOrWhiteSpace(b.DisplayShortcut) ? b.Shortcut : b.DisplayShortcut) : "点击设置");
+
+            var keyBtn = new Button
+            {
+                Content = pillLabel,
+                Style = (Style)FindResource("TaoGlassButtonStyle"),
+                MinWidth = 136,
+                Padding = new Thickness(12, 5, 12, 5),
+                FontSize = 12,
+                FontWeight = b.IsEnabled || isRecording ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = isRecording ? AccentBlueBrush : (b.IsEnabled ? TextPrimary : TextMuted),
+                Background = isRecording ? RecordingPillBg : KeycapPillBg,
+                BorderBrush = isRecording ? AccentBlueBrush : (b.Status == HotkeyRegistrationStatus.Conflict ? AmberBannerBorder : KeycapPillBorder),
+                ToolTip = isRecording ? "按下新组合键完成录制，按 Esc 取消" : "点击录制全局快捷键"
+            };
+            keyBtn.Click += (_, _) =>
+            {
+                if (isRecording)
+                {
+                    CancelHotkeyRecording();
+                    RebuildHotkeysList(_services.Hotkeys.GetAllBindings());
+                }
+                else
+                {
+                    BeginHotkeyRecording(b.ActionId, b.DisplayName);
+                }
+            };
+            rightActions.Children.Add(keyBtn);
+
+            if (b.IsEnabled)
+            {
+                var clearBtn = new Button
+                {
+                    Content = "清除",
+                    Style = (Style)FindResource("TaoGlassButtonStyle"),
+                    Padding = new Thickness(9, 5, 9, 5),
+                    Margin = new Thickness(6, 0, 0, 0),
+                    FontSize = 11.5,
+                    Foreground = TextMuted,
+                    ToolTip = "取消此全局快捷键绑定"
+                };
+                clearBtn.Click += (_, _) =>
+                {
+                    CancelHotkeyRecording();
+                    var res = _services.Hotkeys.UpdateBinding(b.ActionId, string.Empty);
+                    ShowHotkeyFeedback(string.IsNullOrWhiteSpace(res.Message) ? $"已清除「{b.DisplayName}」的快捷键" : res.Message, isWarning: false);
+                };
+                rightActions.Children.Add(clearBtn);
+            }
+
+            DockPanel.SetDock(rightActions, Dock.Right);
+            dock.Children.Add(rightActions);
+
+            var leftInfo = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = b.DisplayName,
+                FontSize = 13,
+                FontWeight = FontWeights.Medium,
+                Foreground = TextPrimary,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var (badgeText, badgeFg, badgeBg) = b.Status switch
+            {
+                HotkeyRegistrationStatus.Registered => ("已生效", MintTextBrush, MintBadgeBg),
+                HotkeyRegistrationStatus.Conflict => ("已被占用", AmberTextBrush, AmberBadgeBg),
+                HotkeyRegistrationStatus.Invalid => ("无效按键", AmberTextBrush, AmberBadgeBg),
+                _ => ("未设置", TextMuted, MutedBadgeBg)
+            };
+
+            var statusPill = new Border
+            {
+                Background = badgeBg,
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(7, 1.5, 7, 1.5),
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = string.IsNullOrWhiteSpace(b.StatusMessage) ? badgeText : b.StatusMessage,
+                Child = new TextBlock
+                {
+                    Text = badgeText,
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = badgeFg
+                }
+            };
+            titleRow.Children.Add(statusPill);
+            leftInfo.Children.Add(titleRow);
+
+            string subText = b.Status == HotkeyRegistrationStatus.Conflict && !string.IsNullOrWhiteSpace(b.StatusMessage)
+                ? b.StatusMessage
+                : b.Description;
+            if (!string.IsNullOrWhiteSpace(subText))
+            {
+                leftInfo.Children.Add(new TextBlock
+                {
+                    Text = subText,
+                    FontSize = 11.5,
+                    Foreground = b.Status == HotkeyRegistrationStatus.Conflict ? AmberTextBrush : TextMuted,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 3, 0, 0)
+                });
+            }
+
+            dock.Children.Add(leftInfo);
+            row.Child = dock;
+            HotkeysListPanel.Children.Add(row);
+        }
+    }
+
+    private void BeginHotkeyRecording(string actionId, string displayName)
+    {
+        _recordingHotkeyActionId = actionId;
+        _services.Hotkeys.SetRecordingPaused(true);
+        ShowHotkeyFeedback($"正在录制「{displayName}」，请按下组合键（Esc 取消）", isWarning: false);
+        RebuildHotkeysList(_services.Hotkeys.GetAllBindings());
+        Focus();
+    }
+
+    private void CancelHotkeyRecording()
+    {
+        if (_recordingHotkeyActionId == null) return;
+        _recordingHotkeyActionId = null;
+        _services.Hotkeys.SetRecordingPaused(false);
+        HotkeyFeedbackBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void ShowHotkeyFeedback(string message, bool isWarning)
+    {
+        HotkeyFeedbackText.Text = message;
+        HotkeyFeedbackBanner.Background = isWarning ? AmberBadgeBg : InfoBannerBg;
+        HotkeyFeedbackBanner.BorderBrush = isWarning ? AmberBannerBorder : InfoBannerBorder;
+        HotkeyFeedbackText.Foreground = isWarning ? AmberTextBrush : TextPrimary;
+        HotkeyFeedbackBanner.Visibility = Visibility.Visible;
+    }
+
+    private void SettingsWindow_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_recordingHotkeyActionId == null || _currentTab != SettingsTab.Hotkeys) return;
+
+        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+
+        if (key == Key.Escape)
+        {
+            e.Handled = true;
+            CancelHotkeyRecording();
+            RebuildHotkeysList(_services.Hotkeys.GetAllBindings());
+            return;
+        }
+
+        // Ignore bare modifier presses until an actual main key is pressed
+        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin
+            or Key.DeadCharProcessed or Key.ImeProcessed or Key.None)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        e.Handled = true;
+        var mods = Keyboard.Modifiers;
+        bool isFunctionKey = key >= Key.F1 && key <= Key.F12;
+        if (mods == ModifierKeys.None && !isFunctionKey)
+        {
+            ShowHotkeyFeedback("全局快捷键请包含 Ctrl / Alt / Shift 组合键，或使用 F1–F12 功能键。", isWarning: true);
+            return;
+        }
+
+        string? keyToken = FormatCanonicalKeyToken(key);
+        if (string.IsNullOrEmpty(keyToken))
+        {
+            ShowHotkeyFeedback("暂不支持该按键，请改用方向键、字母数字键或 F1–F12。", isWarning: true);
+            return;
+        }
+
+        var parts = new List<string>(4);
+        if ((mods & ModifierKeys.Control) != 0) parts.Add("Ctrl");
+        if ((mods & ModifierKeys.Alt) != 0) parts.Add("Alt");
+        if ((mods & ModifierKeys.Shift) != 0) parts.Add("Shift");
+        if ((mods & ModifierKeys.Windows) != 0) parts.Add("Win");
+        parts.Add(keyToken);
+
+        string canonical = string.Join("+", parts);
+        string targetActionId = _recordingHotkeyActionId;
+        _recordingHotkeyActionId = null;
+        _services.Hotkeys.SetRecordingPaused(false);
+
+        var result = _services.Hotkeys.UpdateBinding(targetActionId, canonical);
+        string display = _services.Hotkeys.FormatDisplayShortcut(canonical);
+        if (result.Succeeded)
+        {
+            ShowHotkeyFeedback($"已绑定全局快捷键：{display}", isWarning: false);
+        }
+        else
+        {
+            string msg = string.IsNullOrWhiteSpace(result.Message)
+                ? $"快捷键 {display} 注册失败（可能已被其他程序占用），请更换其他组合键。"
+                : result.Message;
+            ShowHotkeyFeedback(msg, isWarning: true);
+        }
+
+        RebuildHotkeysList(_services.Hotkeys.GetAllBindings());
+    }
+
+    private static string? FormatCanonicalKeyToken(Key key)
+    {
+        if (key >= Key.A && key <= Key.Z) return key.ToString();
+        if (key >= Key.D0 && key <= Key.D9) return ((char)('0' + (key - Key.D0))).ToString();
+        if (key >= Key.F1 && key <= Key.F12) return key.ToString();
+
+        return key switch
+        {
+            Key.Left => "Left",
+            Key.Right => "Right",
+            Key.Up => "Up",
+            Key.Down => "Down",
+            Key.Space => "Space",
+            Key.Tab => "Tab",
+            Key.Enter => "Enter",
+            Key.Back => "Back",
+            Key.Delete => "Delete",
+            Key.Insert => "Insert",
+            Key.Home => "Home",
+            Key.End => "End",
+            Key.PageUp => "PageUp",
+            Key.PageDown => "PageDown",
+            Key.Oem3 => "Oem3",
+            Key.OemMinus => "OemMinus",
+            Key.OemPlus => "OemPlus",
+            Key.OemOpenBrackets => "OemOpenBrackets",
+            Key.OemCloseBrackets => "OemCloseBrackets",
+            _ => null
+        };
+    }
+
+    private void ResetHotkeys_Click(object sender, RoutedEventArgs e)
+    {
+        CancelHotkeyRecording();
+        var bindings = _services.Hotkeys.ResetDefaults();
+        RebuildHotkeysList(bindings);
+        ShowHotkeyFeedback("已恢复默认快捷键", isWarning: false);
+    }
+
+    // ==================== MAGIC WIDGETS MANAGEMENT ====================
+
+    private static readonly (string Label, string Prompt)[] MagicSettingsIdeas =
+    {
+        ("番茄钟 25m", "做一个 25 分钟番茄钟倒计时，带圆环进度、开始/暂停与重置按钮，记录完成轮数"),
+        ("每日喝水", "做一个每日 8 杯水打卡方卡，显示已喝杯数进度环和 +1 / 重置按钮"),
+        ("BTC / ETH 行情", "做一个 BTC 与 ETH 实时价格看板（CoinGecko），显示美元价格与 24h 涨跌幅"),
+        ("极简待办", "做一个桌面待办清单，支持输入框新增事项、勾选完成、清理已完成"),
+        ("倒数日", "做一个元旦倒数日卡片，显示距离 2027-01-01 剩余天数与今日日期"),
+        ("世界时钟", "做一个多时区世界时钟，同屏显示北京、东京、伦敦、纽约当前时间")
+    };
+
+    private void BuildMagicSettingsIdeas()
+    {
+        MagicSettingsIdeasPanel.Children.Clear();
+        foreach (var (label, prompt) in MagicSettingsIdeas)
+        {
+            var p = prompt;
+            var btn = new Button
+            {
+                Content = label,
+                Style = TryFindResource("MagicSubtleButtonStyle") as Style,
+                FontSize = 11.5,
+                Padding = new Thickness(10, 4, 10, 4),
+                Margin = new Thickness(0, 0, 6, 6)
+            };
+            btn.Click += (_, _) => _services.Shell.OpenMagicStudio(initialPrompt: p);
+            MagicSettingsIdeasPanel.Children.Add(btn);
+        }
+    }
+
+    private async Task RefreshMagicClisAsync(bool forceRefresh)
+    {
+        BtnMagicRefreshClis.IsEnabled = false;
+        try
+        {
+            var clis = await _services.AgentClis.DetectAsync(forceRefresh);
+            RenderMagicClis(clis);
+        }
+        catch { }
+        finally
+        {
+            BtnMagicRefreshClis.IsEnabled = true;
+        }
+    }
+
+    private void RenderMagicClis(ImmutableArray<AgentCliInfo> clis)
+    {
+        MagicClisBadgesPanel.Children.Clear();
+        if (clis.IsDefaultOrEmpty)
+        {
+            MagicZeroCliBanner.Visibility = Visibility.Visible;
+            return;
+        }
+
+        int ready = clis.Count(c => c.Availability == MagicAvailability.Ready);
+        MagicZeroCliBanner.Visibility = ready > 0 ? Visibility.Collapsed : Visibility.Visible;
+
+        foreach (var cli in clis)
+        {
+            bool isReady = cli.Availability == MagicAvailability.Ready;
+            string ver = string.IsNullOrWhiteSpace(cli.Version) ? "" : $" {cli.Version}";
+            string label = $"{cli.Provider.ToString().ToLowerInvariant()}{ver} · {(isReady ? "就绪" : cli.StatusText)}";
+
+            var pill = new Border
+            {
+                Background = isReady ? MintBadgeBg : MutedBadgeBg,
+                BorderBrush = isReady ? FreezeBrush(Color.FromArgb(0x55, 0x3A, 0xD2, 0x9F)) : RowBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(9, 3, 9, 3),
+                Margin = new Thickness(0, 0, 6, 6),
+                ToolTip = string.IsNullOrWhiteSpace(cli.DisplayPath) ? cli.StatusText : cli.DisplayPath,
+                Child = new TextBlock
+                {
+                    Text = label,
+                    FontSize = 11,
+                    FontWeight = isReady ? FontWeights.Medium : FontWeights.Normal,
+                    Foreground = isReady ? MintTextBrush : TextMuted
+                }
+            };
+            MagicClisBadgesPanel.Children.Add(pill);
+        }
+    }
+
+    private void RebuildMagicInstalledList(ImmutableArray<MagicEntry> entries)
+    {
+        MagicInstalledListPanel.Children.Clear();
+        int count = entries.IsDefault ? 0 : entries.Length;
+        LblMagicInstalledCount.Text = $"{count} 个";
+
+        if (count == 0)
+        {
+            MagicInstalledListPanel.Children.Add(new TextBlock
+            {
+                Text = "暂无 Magic 小组件",
+                FontSize = 12,
+                Foreground = TextMuted,
+                Margin = new Thickness(2, 4, 2, 4)
+            });
+            return;
+        }
+
+        foreach (var item in entries)
+        {
+            var entry = item;
+            var row = new Border
+            {
+                Background = RowBg,
+                BorderBrush = RowBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 9, 10, 9),
+                Margin = new Thickness(0, 0, 0, 7)
+            };
+
+            var dock = new DockPanel();
+
+            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+            var editBtn = new Button
+            {
+                Content = "微调",
+                Style = (Style)FindResource("TaoGlassButtonStyle"),
+                Padding = new Thickness(9, 3, 9, 3),
+                Margin = new Thickness(0, 0, 5, 0),
+                FontSize = 11.5
+            };
+            editBtn.Click += (_, _) => _services.Shell.OpenMagicStudio(editWidgetId: entry.WidgetId);
+
+            var resetBtn = new Button
+            {
+                Content = "重置",
+                Style = (Style)FindResource("TaoGlassButtonStyle"),
+                Padding = new Thickness(9, 3, 9, 3),
+                Margin = new Thickness(0, 0, 5, 0),
+                FontSize = 11.5
+            };
+            resetBtn.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(entry.WidgetId, MagicEdit.ResetState));
+
+            var delBtn = new Button
+            {
+                Content = "删除",
+                Style = (Style)FindResource("TaoDangerButtonStyle"),
+                Padding = new Thickness(9, 3, 9, 3),
+                Margin = new Thickness(0, 0, 10, 0),
+                FontSize = 11.5
+            };
+            delBtn.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(entry.WidgetId, MagicEdit.Delete));
+
+            var toggle = new CheckBox
+            {
+                IsChecked = entry.Enabled,
+                Style = (Style)FindResource("TaoToggleSwitchStyle"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            toggle.Click += async (_, _) =>
+            {
+                var edit = toggle.IsChecked == true ? MagicEdit.Show : MagicEdit.Hide;
+                await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(entry.WidgetId, edit));
+            };
+
+            right.Children.Add(editBtn);
+            right.Children.Add(resetBtn);
+            right.Children.Add(delBtn);
+            right.Children.Add(toggle);
+            DockPanel.SetDock(right, Dock.Right);
+            dock.Children.Add(right);
+
+            var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            left.Children.Add(new MorphIcon
+            {
+                IconName = string.IsNullOrWhiteSpace(entry.Icon) ? "Sparkles" : entry.Icon,
+                IconSize = 16,
+                Foreground = AccentBlueBrush,
+                Margin = new Thickness(0, 0, 10, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var meta = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var titleLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            titleLine.Children.Add(new TextBlock
+            {
+                Text = entry.Title,
+                FontSize = 13,
+                FontWeight = FontWeights.Medium,
+                Foreground = TextPrimary,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            titleLine.Children.Add(new Border
+            {
+                Background = MutedBadgeBg,
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(6, 1, 6, 1),
+                Margin = new Thickness(7, 0, 0, 0),
+                Child = new TextBlock { Text = entry.Size.ToDisplayLabel(), FontSize = 10, Foreground = TextMuted }
+            });
+            if (entry.Health == MagicHealth.Tripped)
+            {
+                titleLine.Children.Add(new Border
+                {
+                    Background = AmberBadgeBg,
+                    CornerRadius = new CornerRadius(999),
+                    Padding = new Thickness(6, 1, 6, 1),
+                    Margin = new Thickness(5, 0, 0, 0),
+                    Child = new TextBlock { Text = "已隔离", FontSize = 10, Foreground = AmberTextBrush }
+                });
+            }
+            meta.Children.Add(titleLine);
+            meta.Children.Add(new TextBlock
+            {
+                Text = $"{entry.Provider.ToString().ToLowerInvariant()} · {entry.UpdatedUtc.ToLocalTime():MM-dd HH:mm}",
+                FontSize = 11,
+                Foreground = TextMuted,
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+
+            left.Children.Add(meta);
+            dock.Children.Add(left);
+            row.Child = dock;
+            MagicInstalledListPanel.Children.Add(row);
+        }
+    }
+
+    private void OpenMagicStudio_Click(object sender, RoutedEventArgs e) => _services.Shell.OpenMagicStudio();
+    private void MagicRefreshClis_Click(object sender, RoutedEventArgs e) => _ = RefreshMagicClisAsync(forceRefresh: true);
+
+    private void CmbMagicProvider_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        if (CmbMagicProvider.SelectedItem is ComboBoxItem ci && ci.Tag is string tag)
+        {
+            _services.Config.Update(c => c.MagicWidgets.PreferredProvider = tag);
+        }
+    }
+
+    private void MagicInstallAgy_Click(object sender, RoutedEventArgs e) => OpenExternalHttps("https://antigravity.google/docs/cli-getting-started");
+    private void MagicInstallCodex_Click(object sender, RoutedEventArgs e) => OpenExternalHttps("https://developers.openai.com/codex/cli/");
+    private void MagicInstallClaude_Click(object sender, RoutedEventArgs e) => OpenExternalHttps("https://code.claude.com/docs/en/setup");
+
+    private static void OpenExternalHttps(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+    }
+
+    private static void SelectComboByTag(System.Windows.Controls.ComboBox cmb, string tag)
+    {
+        string normalized = string.Equals(tag, "sunset", StringComparison.OrdinalIgnoreCase) ? "rareflare" : tag;
+        foreach (var obj in cmb.Items)
+        {
+            if (obj is ComboBoxItem item && string.Equals(item.Tag as string, normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                cmb.SelectedItem = item;
+                return;
+            }
+        }
+        if (cmb.Items.Count > 0) cmb.SelectedIndex = 0;
+    }
+
+    private static SolidColorBrush FreezeBrush(Color c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
+}

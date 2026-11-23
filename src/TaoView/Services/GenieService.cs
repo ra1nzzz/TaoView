@@ -1,0 +1,244 @@
+using System.Collections.Concurrent;
+using System.Windows;
+using System.Windows.Media.Imaging;
+using TaoView.Models;
+using TaoView.Native;
+
+namespace TaoView.Services;
+
+/// <summary>
+/// Zero-injection Genie minimize/restore animation coordinator.
+/// - Disables OS iMinAnimate while enabled (always restored on disable/exit/crash).
+/// - Maintains a lightweight 2-slot foreground snapshot cache (&lt;15MB).
+/// - Listens to WinEventHook minimize/restore events and plays WPF Viewport3D Genie overlays.
+/// </summary>
+public sealed class GenieService : IGenieService, IDisposable
+{
+    private readonly IConfigService _config;
+    private readonly ISystemAnimationHelper _systemAnim;
+    private readonly IWindowCaptureHelper _capture;
+    private readonly IWinEventMonitor _winEvents;
+    private readonly IWindowEnumerator _windowEnumerator;
+    private readonly Func<DisplayInfo> _primaryDisplayProvider;
+
+    private readonly ConcurrentDictionary<nint, Rect> _lastKnownWindowBounds = new();
+    private readonly ConcurrentDictionary<nint, DateTime> _explicitDedup = new();
+    private readonly System.Threading.Timer _fgSnapshotTimer;
+
+    private Func<nint, Rect?>? _iconBoundsProvider;
+    private nint _pendingFgCaptureHwnd;
+    private bool _active;
+
+    public bool IsActive => _active;
+    public event Action<GenieAnimationRequest>? PlayRequested;
+
+    public GenieService(
+        IConfigService config,
+        ISystemAnimationHelper systemAnim,
+        IWindowCaptureHelper capture,
+        IWinEventMonitor winEvents,
+        IWindowEnumerator windowEnumerator,
+        Func<DisplayInfo> primaryDisplayProvider)
+    {
+        _config = config;
+        _systemAnim = systemAnim;
+        _capture = capture;
+        _winEvents = winEvents;
+        _windowEnumerator = windowEnumerator;
+        _primaryDisplayProvider = primaryDisplayProvider;
+
+        _fgSnapshotTimer = new System.Threading.Timer(_ => CapturePendingForeground(), null, Timeout.Infinite, Timeout.Infinite);
+
+        _winEvents.ForegroundChanged += OnForegroundChanged;
+        _winEvents.WindowMinimizeStarting += OnWindowMinimizeStarting;
+        _winEvents.WindowMinimizeEnded += OnWindowMinimizeEnded;
+
+        _config.ConfigChanged += ApplyConfig;
+        ApplyConfig(_config.Current);
+    }
+
+    public void RegisterIconBoundsProvider(Func<nint, Rect?> provider)
+    {
+        _iconBoundsProvider = provider;
+    }
+
+    public void ApplyConfig(TaoViewConfig cfg)
+    {
+        bool wantActive = cfg.Genie.EnableGenieAnimation;
+        if (wantActive == _active) return;
+
+        if (wantActive)
+        {
+            _systemAnim.BackupAndDisableMinimizeAnimation(_config.BackupFilePath);
+            _winEvents.Start();
+            _active = true;
+
+            // Pre-warm cache with current foreground window
+            var (_, _, fg) = _windowEnumerator.GetForegroundWindowInfo();
+            if (fg != 0) ScheduleForegroundCapture(fg, 150);
+        }
+        else
+        {
+            DisableAndRestore();
+        }
+    }
+
+    public void TriggerMinimizeAnimation(nint hwnd, Rect? explicitTargetIconDip = null)
+    {
+        if (!_active || hwnd == 0) return;
+
+        _explicitDedup[hwnd] = DateTime.UtcNow;
+        var primary = _primaryDisplayProvider();
+        var winBounds = _windowEnumerator.GetWindowBoundsDip(hwnd, primary);
+        if (winBounds is null || winBounds.Value.Width < 32 || winBounds.Value.Height < 32) return;
+
+        _lastKnownWindowBounds[hwnd] = winBounds.Value;
+
+        // Capture a fresh frame synchronously before the window minimizes
+        var snap = _capture.CaptureWindow(hwnd) ?? _capture.GetOrCaptureSnapshot(hwnd);
+        if (snap is null) return;
+
+        DispatchAnimation(hwnd, isMinimize: true, winBounds.Value, explicitTargetIconDip, snap);
+    }
+
+    public void TriggerRestoreAnimation(nint hwnd, Rect? explicitTargetIconDip = null)
+    {
+        if (!_active || hwnd == 0) return;
+
+        _explicitDedup[hwnd] = DateTime.UtcNow;
+        var primary = _primaryDisplayProvider();
+        var winBounds = _lastKnownWindowBounds.TryGetValue(hwnd, out var cached)
+            ? cached
+            : _windowEnumerator.GetWindowBoundsDip(hwnd, primary);
+
+        if (winBounds is null || winBounds.Value.Width < 32 || winBounds.Value.Height < 32) return;
+
+        var snap = _capture.GetOrCaptureSnapshot(hwnd);
+        if (snap is null) return;
+
+        DispatchAnimation(hwnd, isMinimize: false, winBounds.Value, explicitTargetIconDip, snap);
+    }
+
+    private void OnForegroundChanged(nint hwnd)
+    {
+        if (!_active || hwnd == 0) return;
+        ScheduleForegroundCapture(hwnd, 450);
+    }
+
+    private void OnWindowMinimizeStarting(nint hwnd)
+    {
+        if (!_active || hwnd == 0) return;
+
+        // Skip if Dock already triggered an explicit minimize animation for this hwnd in the last 600ms
+        if (_explicitDedup.TryGetValue(hwnd, out var ts) && (DateTime.UtcNow - ts).TotalMilliseconds < 600)
+            return;
+
+        var primary = _primaryDisplayProvider();
+        var winBounds = _windowEnumerator.GetWindowBoundsDip(hwnd, primary);
+        if (winBounds is null && _lastKnownWindowBounds.TryGetValue(hwnd, out var saved))
+            winBounds = saved;
+
+        if (winBounds is null || winBounds.Value.Width < 32 || winBounds.Value.Height < 32) return;
+        _lastKnownWindowBounds[hwnd] = winBounds.Value;
+
+        var snap = _capture.GetOrCaptureSnapshot(hwnd);
+        if (snap is null) return;
+
+        DispatchAnimation(hwnd, isMinimize: true, winBounds.Value, null, snap);
+    }
+
+    private void OnWindowMinimizeEnded(nint hwnd)
+    {
+        if (!_active || hwnd == 0) return;
+
+        if (_explicitDedup.TryGetValue(hwnd, out var ts) && (DateTime.UtcNow - ts).TotalMilliseconds < 600)
+            return;
+
+        var primary = _primaryDisplayProvider();
+        var winBounds = _windowEnumerator.GetWindowBoundsDip(hwnd, primary);
+        if (winBounds is null && _lastKnownWindowBounds.TryGetValue(hwnd, out var saved))
+            winBounds = saved;
+
+        if (winBounds is null || winBounds.Value.Width < 32 || winBounds.Value.Height < 32) return;
+
+        var snap = _capture.GetOrCaptureSnapshot(hwnd);
+        if (snap is null) return;
+
+        DispatchAnimation(hwnd, isMinimize: false, winBounds.Value, null, snap);
+    }
+
+    private void DispatchAnimation(nint hwnd, bool isMinimize, Rect winBoundsDip, Rect? explicitIconDip, BitmapSource snapshot)
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null) return;
+
+        dispatcher.BeginInvoke(() =>
+        {
+            var primary = _primaryDisplayProvider();
+            Rect targetIcon = explicitIconDip
+                ?? _iconBoundsProvider?.Invoke(hwnd)
+                ?? new Rect(
+                    primary.BoundsDip.Left + primary.BoundsDip.Width / 2.0 - 24,
+                    primary.BoundsDip.Bottom - 62,
+                    48,
+                    48);
+
+            var cfg = _config.Current.Genie;
+            PlayRequested?.Invoke(new GenieAnimationRequest
+            {
+                Hwnd = hwnd,
+                IsMinimize = isMinimize,
+                WindowBoundsDip = winBoundsDip,
+                TargetIconBoundsDip = targetIcon,
+                Snapshot = snapshot,
+                DurationMs = isMinimize ? cfg.MinimizeDurationMs : cfg.RestoreDurationMs,
+                MeshColumns = cfg.MeshColumns,
+                MeshRows = cfg.MeshRows
+            });
+        });
+    }
+
+    private void ScheduleForegroundCapture(nint hwnd, int delayMs)
+    {
+        _pendingFgCaptureHwnd = hwnd;
+        _fgSnapshotTimer.Change(delayMs, Timeout.Infinite);
+    }
+
+    private void CapturePendingForeground()
+    {
+        if (!_active) return;
+        nint hwnd = _pendingFgCaptureHwnd;
+        if (hwnd == 0) return;
+
+        try
+        {
+            var primary = _primaryDisplayProvider();
+            var rect = _windowEnumerator.GetWindowBoundsDip(hwnd, primary);
+            if (rect is not null && rect.Value.Width > 64 && rect.Value.Height > 64)
+            {
+                _lastKnownWindowBounds[hwnd] = rect.Value;
+                _capture.CaptureAndCacheForeground(hwnd);
+            }
+        }
+        catch
+        {
+            // Ignore capture failures for protected/UWP transient windows
+        }
+    }
+
+    public void DisableAndRestore()
+    {
+        _active = false;
+        // Note: do NOT call _winEvents.Stop() here because ShellCoordinator shares WinEventMonitor
+        // for native taskbar suppression and floating Start Menu positioning.
+        _capture.ClearCache();
+        _systemAnim.RestoreMinimizeAnimation(_config.BackupFilePath);
+    }
+
+    public void Dispose()
+    {
+        _config.ConfigChanged -= ApplyConfig;
+        _fgSnapshotTimer.Dispose();
+        DisableAndRestore();
+    }
+}

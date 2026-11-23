@@ -1,0 +1,18 @@
+<Window x:Class="TaoView.Views.WallpaperWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="TaoView Dynamic Wallpaper"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        Topmost="False"
+        Background="#070B14"
+        WindowStartupLocation="Manual">
+    <Grid Background="#070B14">
+        <wv2:WebView2 x:Name="WallpaperWebView"
+                      DefaultBackgroundColor="#070B14"
+                      IsHitTestVisible="False" />
+    </Grid>
+</Window>

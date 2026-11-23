@@ -1,0 +1,107 @@
+<Window x:Class="TaoView.Views.DockWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:TaoView.Controls"
+        Title="TaoView Dock"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        WindowStartupLocation="Manual"
+        FontFamily="{StaticResource TaoFontFamily}"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="ClearType"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+
+    <!-- Root container with transparent hit-through headroom above Dock capsule -->
+    <Grid x:Name="RootGrid" Background="{x:Null}">
+        <!-- Bottom-edge flush peek strip (Zero dead zone on pixel Y=1079!) -->
+        <Border x:Name="PeekTriggerStrip"
+                Height="12"
+                Width="520"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Bottom"
+                Background="#01000000"
+                Visibility="Collapsed"
+                MouseEnter="PeekTriggerStrip_MouseEnter">
+            <Border Width="116" Height="3.5"
+                    CornerRadius="2"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Bottom"
+                    Margin="0,0,0,2"
+                    Background="#66FFFFFF" />
+        </Border>
+
+        <!-- Sliding Dock Container -->
+        <Grid x:Name="DockSlideContainer"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Bottom"
+              Margin="0,0,0,6">
+            <Grid.RenderTransform>
+                <TranslateTransform x:Name="DockSlideTranslate" Y="0" />
+            </Grid.RenderTransform>
+
+            <!-- Floating Hover Tooltip Capsule (CornerRadius=8, #EB161618) -->
+            <Border x:Name="HoverTooltipBorder"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Bottom"
+                    Margin="0,0,0,86"
+                    Background="#EB161618"
+                    BorderBrush="#38FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="10,4"
+                    Opacity="0"
+                    IsHitTestVisible="False">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="HoverTooltipTranslate" X="0" Y="0" />
+                </Border.RenderTransform>
+                <TextBlock x:Name="HoverTooltipText"
+                           Text=""
+                           FontSize="12"
+                           FontWeight="Medium"
+                           Foreground="#FFFFFFFF"
+                           MaxWidth="220"
+                           TextTrimming="CharacterEllipsis" />
+            </Border>
+
+            <!-- L2 Neutral Smoked Charcoal Dock Capsule (72 DIP height, CornerRadius=18, NO window Acrylic!) -->
+            <Border x:Name="DockPillBorder"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Bottom"
+                    MinHeight="72"
+                    CornerRadius="18"
+                    Padding="12,8,12,7"
+                    Background="{StaticResource TaoDockSurfaceGradient}"
+                    BorderBrush="#33FFFFFF"
+                    BorderThickness="1"
+                    Effect="{StaticResource TaoDockShadow}"
+                    MouseEnter="DockPill_MouseEnter"
+                    MouseMove="DockPill_MouseMove"
+                    MouseLeave="DockPill_MouseLeave">
+                <Grid>
+                    <!-- Subtle 64x64 monochrome noise layer clipped to capsule -->
+                    <Border x:Name="DockNoiseLayer"
+                            CornerRadius="17"
+                            Margin="-12,-8,-12,-7"
+                            IsHitTestVisible="False" />
+
+                    <!-- Parabolic Specular Top-Edge Highlight -->
+                    <Border Height="1"
+                            VerticalAlignment="Top"
+                            Margin="16,-8,16,0"
+                            Background="{StaticResource TaoSpecularTopHighlightBrush}"
+                            IsHitTestVisible="False" />
+
+                    <!-- Dock Icon Items -->
+                    <StackPanel x:Name="DockItemsPanel"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Bottom" />
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

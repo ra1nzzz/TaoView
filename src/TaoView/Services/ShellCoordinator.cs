@@ -1,0 +1,885 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Forms;
+using Microsoft.Win32;
+using TaoView.Models;
+using TaoView.Native;
+using TaoView.Views;
+
+namespace TaoView.Services;
+
+/// <summary>
+/// Orchestrates all TaoView windows, native desktop hooks (AppBar, Taskbar, DesktopIcons, DesktopLayer, WorkerW),
+/// fullscreen/overlap detection, multi-monitor / 1080p <-> GameViewer 4K switching, and guaranteed safe restore.
+/// </summary>
+public sealed class ShellCoordinator : IShellCoordinator, IDisposable
+{
+    private readonly IConfigService _config;
+    private readonly IAppBarHelper _appBar;
+    private readonly ITaskbarHelper _taskbar;
+    private readonly IDesktopIconsToggle _desktopIcons;
+    private readonly IDesktopLayerHelper _desktopLayer;
+    private readonly IWorkerWHelper _workerW;
+    private readonly IWindowEnumerator _windowEnumerator;
+    private readonly GenieService _genieService;
+    private readonly ITrayBridge _trayBridge;
+    private readonly IWinEventMonitor _winEvents;
+
+    private ITaoViewServices? _services;
+    private TopBarWindow? _topBarWindow;
+    private DockWindow? _dockWindow;
+    private WidgetsWindow? _widgetsWindow;
+    private GenieOverlayWindow? _genieWindow;
+    private WallpaperWindow? _wallpaperWindow;
+    private SettingsWindow? _settingsWindow;
+
+    private readonly System.Threading.Timer _envTimer;
+    private readonly System.Threading.Timer _cursorTimer;
+
+    private DisplayInfo _primaryDisplay;
+    private nint _dockHwnd;
+    private bool _isFullscreen;
+    private bool _isMaximized;
+    private bool _isDockPointerOver;
+    private bool _isDockAutoHidden;
+    private bool _wallpaperPaused;
+    private string? _wallpaperPauseReason;
+    private int _exitOnce;
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    private const int VK_LBUTTON = 0x01;
+
+    public DisplayInfo PrimaryDisplay => _primaryDisplay;
+    public bool IsDockAutoHidden => _isDockAutoHidden;
+
+    public event Action<AppRuntimeStatus>? StatusChanged;
+    public event Action<WallpaperRuntimeState>? WallpaperStateChanged;
+    public event Action<DisplayInfo>? PrimaryDisplayChanged;
+    public event Action<bool>? DockAutoHideChanged;
+    public event Action<double, double, bool>? WallpaperCursorMoved;
+    public event Action<int>? DesktopPageNavigationRequested;
+    public event Action? DesktopSearchRequested;
+    public event Action<MagicStudioLaunchRequest>? MagicStudioRequested;
+
+    public ShellCoordinator(
+        IConfigService config,
+        IAppBarHelper appBar,
+        ITaskbarHelper taskbar,
+        IDesktopIconsToggle desktopIcons,
+        IDesktopLayerHelper desktopLayer,
+        IWorkerWHelper workerW,
+        IWindowEnumerator windowEnumerator,
+        GenieService genieService,
+        ITrayBridge trayBridge,
+        IWinEventMonitor winEvents)
+    {
+        _config = config;
+        _appBar = appBar;
+        _taskbar = taskbar;
+        _desktopIcons = desktopIcons;
+        _desktopLayer = desktopLayer;
+        _workerW = workerW;
+        _windowEnumerator = windowEnumerator;
+        _genieService = genieService;
+        _trayBridge = trayBridge;
+        _winEvents = winEvents;
+
+        _primaryDisplay = DisplayHelper.GetPrimaryDisplay();
+        _envTimer = new System.Threading.Timer(_ => CheckDesktopEnvironment(), null, Timeout.Infinite, Timeout.Infinite);
+        _cursorTimer = new System.Threading.Timer(_ => PollWallpaperCursor(), null, Timeout.Infinite, Timeout.Infinite);
+    }
+
+    public void Initialize(ITaoViewServices services)
+    {
+        _services = services;
+        _config.ConfigChanged += OnConfigChanged;
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        _winEvents.WindowShown += OnSystemWindowShownOrActivated;
+        _winEvents.ForegroundChanged += OnSystemWindowShownOrActivated;
+
+        // Apply native toggles safely
+        ApplyNativeSystemState(_config.Current);
+
+        // Create core native WPF windows
+        EnsureCoreWindowsCreated();
+        ApplyWindowLayoutAndVisibility(_config.Current);
+
+        // Start lightweight monitoring timers
+        _envTimer.Change(1200, 1500);
+        UpdateCursorPollingState();
+        BroadcastStatus();
+    }
+
+    private void OnSystemWindowShownOrActivated(nint hwnd)
+    {
+        if (hwnd == 0) return;
+
+        // 1. Instantly suppress any native taskbar re-appearance (e.g. Win key, mouse bottom edge, tray invoke)
+        if (_taskbar.IsHiddenByTaoView && TaskbarHelper.IsTaskbarWindow(hwnd))
+        {
+            _taskbar.EnsureHiddenIfEnabled();
+            return;
+        }
+
+        // 2. Float StartMenuExperienceHost cleanly above TaoView Dock (works for both Dock button and physical Win key!)
+        if (_trayBridge.IsStartMenuWindow(hwnd))
+        {
+            _taskbar.EnsureHiddenIfEnabled();
+            var display = _primaryDisplay;
+            int margin = _config.Current.Dock.BottomMargin;
+            _trayBridge.PositionStartMenuAboveDock(hwnd, display, margin);
+
+            Task.Run(() =>
+            {
+                int[] pulses = { 35, 90, 180 };
+                foreach (int ms in pulses)
+                {
+                    Thread.Sleep(ms);
+                    _taskbar.EnsureHiddenIfEnabled();
+                    _trayBridge.PositionStartMenuAboveDock(hwnd, _primaryDisplay, _config.Current.Dock.BottomMargin);
+                }
+            });
+        }
+    }
+
+    public AppRuntimeStatus GetStatus()
+    {
+        double ramMb = 0;
+        try
+        {
+            using var proc = Process.GetCurrentProcess();
+            ramMb = Math.Round(proc.WorkingSet64 / (1024.0 * 1024.0), 1);
+        }
+        catch { }
+
+        return new AppRuntimeStatus
+        {
+            ProductName = "TaoView",
+            Version = "2.3.0",
+            IsAppBarRegistered = _appBar.IsRegistered,
+            IsNativeTaskbarHidden = _taskbar.IsHiddenByTaoView,
+            IsNativeDesktopIconsHidden = _desktopIcons.IsHiddenByTaoView,
+            IsWorkerWAttached = _workerW.IsAttached,
+            WorkerWMode = _workerW.AttachedMode,
+            IsGenieActive = _genieService.IsActive,
+            IsFullscreenDetected = _isFullscreen,
+            IsMaximizedDetected = _isMaximized,
+            IsWallpaperRunning = _wallpaperWindow is not null,
+            WorkingSetMb = ramMb,
+            Displays = DisplayHelper.GetAllDisplays()
+        };
+    }
+
+    public void OpenSettings(SettingsTab tab = SettingsTab.General)
+    {
+        if (_services is null) return;
+        DispatchUi(() =>
+        {
+            if (_settingsWindow is null || !_settingsWindow.IsLoaded)
+            {
+                _settingsWindow = new SettingsWindow(_services, tab);
+                try
+                {
+                    _settingsWindow.Icon = System.Windows.Media.Imaging.BitmapFrame.Create(
+                        new Uri("pack://application:,,,/Assets/branding/taoview.ico", UriKind.Absolute));
+                }
+                catch { }
+                _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+                _settingsWindow.Show();
+                BringSettingsToFront(_settingsWindow);
+            }
+            else
+            {
+                _settingsWindow.SelectTab(tab);
+                if (_settingsWindow.WindowState == WindowState.Minimized)
+                    _settingsWindow.WindowState = WindowState.Normal;
+                BringSettingsToFront(_settingsWindow);
+            }
+        });
+    }
+
+    private static void BringSettingsToFront(Window window)
+    {
+        // TopBar/Dock are WS_EX_NOACTIVATE, so Windows Foreground Lock can place a newly shown window
+        // behind maximized apps. Pulsing Topmost guarantees Settings surfaces cleanly to the foreground.
+        window.Topmost = true;
+        window.Activate();
+        window.Focus();
+        window.Topmost = false;
+    }
+
+    public void OpenMagicStudio(Guid? editWidgetId = null, string? initialPrompt = null)
+    {
+        var req = new MagicStudioLaunchRequest(editWidgetId, initialPrompt);
+        DispatchUi(() => MagicStudioRequested?.Invoke(req));
+    }
+
+    public void ToggleModule(string moduleName)
+    {
+        _config.Update(cfg =>
+        {
+            switch (moduleName.ToLowerInvariant())
+            {
+                case "topbar":
+                    cfg.TopBar.Enabled = !cfg.TopBar.Enabled;
+                    break;
+                case "dock":
+                    cfg.Dock.Enabled = !cfg.Dock.Enabled;
+                    break;
+                case "widgets":
+                    cfg.Widgets.Enabled = !cfg.Widgets.Enabled;
+                    break;
+                case "zones":
+                    cfg.DesktopZones.EnableDesktopZones = !cfg.DesktopZones.EnableDesktopZones;
+                    break;
+                case "nativeicons":
+                    cfg.DesktopZones.HideNativeDesktopIcons = !cfg.DesktopZones.HideNativeDesktopIcons;
+                    break;
+                case "genie":
+                    cfg.Genie.EnableGenieAnimation = !cfg.Genie.EnableGenieAnimation;
+                    break;
+                case "wallpaper":
+                    cfg.Wallpaper.Enabled = !cfg.Wallpaper.Enabled;
+                    break;
+                case "taskbar":
+                    cfg.General.HideNativeTaskbar = !cfg.General.HideNativeTaskbar;
+                    break;
+            }
+        });
+    }
+
+    public void ReattachDesktopLayers()
+    {
+        DispatchUi(() =>
+        {
+            _primaryDisplay = DisplayHelper.GetPrimaryDisplay();
+            PrimaryDisplayChanged?.Invoke(_primaryDisplay);
+
+            var cfg = _config.Current;
+            ApplyWindowLayoutAndVisibility(cfg);
+
+            if (_widgetsWindow is not null && _widgetsWindow.IsVisible)
+            {
+                _desktopLayer.AttachToDesktopLayer(_widgetsWindow);
+            }
+
+            if (_wallpaperWindow is not null && cfg.Wallpaper.Enabled)
+            {
+                nint hwnd = DwmGlassHelper.GetHwnd(_wallpaperWindow);
+                if (hwnd != 0)
+                {
+                    _workerW.AttachWallpaperWindow(hwnd, _primaryDisplay);
+                }
+            }
+
+            BroadcastStatus();
+        });
+    }
+
+    public bool SetAutoStart(bool enabled)
+    {
+        bool ok = AutoStartService.SetEnabled(enabled);
+        if (ok)
+        {
+            _config.Update(cfg => cfg.General.AutoStart = enabled);
+        }
+        return ok;
+    }
+
+    public string? PickWallpaperMediaFile()
+    {
+        using var dlg = new System.Windows.Forms.OpenFileDialog
+        {
+            Title = "选择动态壁纸文件（视频/图片/HTML）",
+            Filter = "壁纸媒体 (*.mp4;*.webm;*.png;*.jpg;*.jpeg;*.html)|*.mp4;*.webm;*.png;*.jpg;*.jpeg;*.html|所有文件 (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (dlg.ShowDialog() != DialogResult.OK) return null;
+
+        _config.Update(cfg =>
+        {
+            cfg.Wallpaper.CustomMediaPath = dlg.FileName;
+            cfg.Wallpaper.PresetId = "custom";
+        });
+        return dlg.FileName;
+    }
+
+    public string? PickAlbumImageOrFolder(bool pickFolder)
+    {
+        if (pickFolder)
+        {
+            using var dlg = new FolderBrowserDialog
+            {
+                Description = "选择相册小组件要轮播的照片文件夹",
+                UseDescriptionForTitle = true
+            };
+            return dlg.ShowDialog() == DialogResult.OK ? dlg.SelectedPath : null;
+        }
+        else
+        {
+            using var dlg = new System.Windows.Forms.OpenFileDialog
+            {
+                Title = "选择相册小组件照片",
+                Filter = "图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)|*.png;*.jpg;*.jpeg;*.webp;*.bmp|所有文件 (*.*)|*.*",
+                CheckFileExists = true
+            };
+            return dlg.ShowDialog() == DialogResult.OK ? dlg.FileName : null;
+        }
+    }
+
+    public void NotifyDockInteraction(bool isPointerOver)
+    {
+        _isDockPointerOver = isPointerOver;
+        if (isPointerOver && _isDockAutoHidden)
+        {
+            SetDockAutoHidden(false);
+        }
+    }
+
+    public void NavigateDesktopPage(int delta)
+    {
+        if (delta == 0) return;
+        DispatchUi(() => DesktopPageNavigationRequested?.Invoke(delta));
+    }
+
+    public void RequestDesktopSearch()
+    {
+        DispatchUi(() => DesktopSearchRequested?.Invoke());
+    }
+
+    public void SaveCardLayout(string cardId, double x, double y, double? width = null, double? height = null)
+    {
+        _config.Update(cfg =>
+        {
+            var card = cfg.Widgets.Cards.FirstOrDefault(c => c.Id == cardId);
+            if (card is null) return;
+            card.X = Math.Round(x);
+            card.Y = Math.Round(y);
+            if (width.HasValue) card.Width = Math.Max(139, Math.Round(width.Value));
+            if (height.HasValue) card.Height = Math.Max(90, Math.Round(height.Value));
+        });
+    }
+
+    public void SaveCardGridPosition(string cardId, int pageId, int col, int row, int? spanCols = null, int? spanRows = null)
+    {
+        _config.Update(cfg =>
+        {
+            var card = cfg.Widgets.Cards.FirstOrDefault(c => c.Id == cardId);
+            if (card is null) return;
+            card.PageId = Math.Max(0, pageId);
+            card.Col = col;
+            card.Row = Math.Max(0, row);
+            if (spanCols.HasValue) card.SpanCols = Math.Clamp(spanCols.Value, 4, 40);
+            if (spanRows.HasValue) card.SpanRows = Math.Clamp(spanRows.Value, 4, 30);
+        });
+    }
+
+    public void ResetDesktopLayoutToDefault()
+    {
+        _config.Update(cfg =>
+        {
+            var preservedMagic = cfg.Widgets.Cards
+                .Where(c => c.Type == WidgetCardType.MagicWidget)
+                .ToList();
+
+            var freshCards = DefaultConfigFactory.CreateDefaultV2Cards();
+            cfg.Widgets.Cards = freshCards;
+            cfg.DesktopZones.OpenGridMode = true;
+            cfg.DesktopZones.IconGridPositions.Clear();
+            cfg.DesktopZones.FileCards.Clear();
+            cfg.DesktopZones.OverflowStoredPaths.Clear();
+            cfg.DesktopZones.OverflowCardTitle = "桌面收纳";
+            cfg.DesktopZones.OverflowCardPageId = 0;
+            cfg.DesktopZones.OverflowCardCol = -1;
+            cfg.DesktopZones.OverflowCardRow = -1;
+
+            foreach (var mc in preservedMagic)
+            {
+                var size = (mc.SpanCols, mc.SpanRows) switch
+                {
+                    ( <= 8, <= 8) => MagicSize.Square8,
+                    ( <= 8, > 8) => MagicSize.Tall8x17,
+                    ( > 8, > 8) => MagicSize.Square17,
+                    _ => MagicSize.Wide17x8
+                };
+                var (pageId, col, row, sc, sr) = TaoView.Services.Magic.MagicPlacement.FindBestSlot(cfg, _primaryDisplay, size, mc.Id);
+                mc.PageId = pageId;
+                mc.Col = col;
+                mc.Row = row;
+                mc.SpanCols = sc;
+                mc.SpanRows = sr;
+                cfg.Widgets.Cards.Add(mc);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Unconditionally restores all Windows OS state modified by TaoView (AppBar, Taskbar, Desktop Icons, Minimize Animation, WorkerW).
+    /// Safe to invoke multiple times, including from crash/logoff handlers.
+    /// </summary>
+    public void RestoreAllNativeStateSafe()
+    {
+        try { _appBar.Unregister(); } catch { }
+        try { _taskbar.RestoreOriginalState(_config.BackupFilePath); } catch { }
+        try { _desktopIcons.RestoreOriginalState(_config.BackupFilePath); } catch { }
+        try { _genieService.DisableAndRestore(); } catch { }
+        try { _workerW.Detach(); } catch { }
+        try { _desktopLayer.Detach(); } catch { }
+    }
+
+    public void SafeExitAndRestore()
+    {
+        if (Interlocked.Exchange(ref _exitOnce, 1) == 1) return;
+
+        _envTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        _cursorTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        _config.ConfigChanged -= OnConfigChanged;
+        _winEvents.WindowShown -= OnSystemWindowShownOrActivated;
+        _winEvents.ForegroundChanged -= OnSystemWindowShownOrActivated;
+        _winEvents.Stop();
+
+        RestoreAllNativeStateSafe();
+
+        DispatchUi(() =>
+        {
+            DestroyWallpaperWindow();
+            try { _settingsWindow?.Close(); } catch { }
+            try { _genieWindow?.Close(); } catch { }
+            try { _widgetsWindow?.Close(); } catch { }
+            try { _dockWindow?.Close(); } catch { }
+            try { _topBarWindow?.Close(); } catch { }
+            System.Windows.Application.Current?.Shutdown(0);
+        });
+    }
+
+    private void EnsureCoreWindowsCreated()
+    {
+        if (_services is null) return;
+
+        if (_topBarWindow is null)
+        {
+            _topBarWindow = new TopBarWindow(_services);
+            _topBarWindow.SourceInitialized += (_, _) =>
+            {
+                nint hwnd = DwmGlassHelper.GetHwnd(_topBarWindow);
+                DwmGlassHelper.SetToolWindow(hwnd, noActivate: true);
+                SyncTopBarAppBar(_config.Current);
+            };
+            // Support graceful shutdown via Process.CloseMainWindow() / WM_CLOSE from deploy/rollback scripts
+            _topBarWindow.Closing += (_, e) =>
+            {
+                if (_exitOnce == 0)
+                {
+                    e.Cancel = true;
+                    SafeExitAndRestore();
+                }
+            };
+        }
+
+        if (_dockWindow is null)
+        {
+            _dockWindow = new DockWindow(_services);
+            _dockWindow.SourceInitialized += (_, _) =>
+            {
+                nint hwnd = DwmGlassHelper.GetHwnd(_dockWindow);
+                _dockHwnd = hwnd;
+                DwmGlassHelper.SetToolWindow(hwnd, noActivate: true);
+            };
+            _genieService.RegisterIconBoundsProvider(hwnd => _dockWindow?.GetIconBoundsScreenDip(hwnd));
+        }
+
+        if (_widgetsWindow is null)
+        {
+            _widgetsWindow = new WidgetsWindow(_services);
+            _widgetsWindow.SourceInitialized += (_, _) =>
+            {
+                _desktopLayer.AttachToDesktopLayer(_widgetsWindow);
+            };
+        }
+
+        if (_genieWindow is null)
+        {
+            _genieWindow = new GenieOverlayWindow(_services);
+            _genieWindow.Left = _primaryDisplay.BoundsDip.Left;
+            _genieWindow.Top = _primaryDisplay.BoundsDip.Top;
+            _genieWindow.Width = _primaryDisplay.BoundsDip.Width;
+            _genieWindow.Height = _primaryDisplay.BoundsDip.Height;
+            _genieWindow.SourceInitialized += (_, _) =>
+            {
+                nint hwnd = DwmGlassHelper.GetHwnd(_genieWindow);
+                DwmGlassHelper.SetToolWindow(hwnd, noActivate: true, clickThrough: true);
+            };
+            // Keep Hidden at idle for 0% GPU
+            _genieWindow.Hide();
+        }
+    }
+
+    private void OnConfigChanged(TaoViewConfig cfg)
+    {
+        DispatchUi(() =>
+        {
+            ApplyNativeSystemState(cfg);
+            ApplyWindowLayoutAndVisibility(cfg);
+            UpdateCursorPollingState();
+            BroadcastWallpaperState();
+            BroadcastStatus();
+        });
+    }
+
+    private void ApplyNativeSystemState(TaoViewConfig cfg)
+    {
+        bool taskbarStateChanged = false;
+        if (cfg.General.HideNativeTaskbar)
+        {
+            if (!_taskbar.IsHiddenByTaoView)
+            {
+                _taskbar.SetAutoHide(true, _config.BackupFilePath);
+                taskbarStateChanged = true;
+            }
+        }
+        else if (_taskbar.IsHiddenByTaoView)
+        {
+            _taskbar.RestoreOriginalState(_config.BackupFilePath);
+            taskbarStateChanged = true;
+        }
+
+        if (taskbarStateChanged)
+        {
+            // Refresh display WorkingArea after Windows applies taskbar auto-hide/restore
+            Task.Delay(200).ContinueWith(_ => DispatchUi(() =>
+            {
+                _primaryDisplay = DisplayHelper.GetPrimaryDisplay();
+                PositionDockWindow(_config.Current);
+            }));
+        }
+
+        if (cfg.DesktopZones.HideNativeDesktopIcons)
+            _desktopIcons.SetNativeDesktopIconsVisible(false, _config.BackupFilePath);
+        else if (_desktopIcons.IsHiddenByTaoView)
+            _desktopIcons.RestoreOriginalState(_config.BackupFilePath);
+    }
+
+    private void ApplyWindowLayoutAndVisibility(TaoViewConfig cfg)
+    {
+        var dip = _primaryDisplay.BoundsDip;
+
+        // 1. TopBar
+        if (_topBarWindow is not null)
+        {
+            if (cfg.TopBar.Enabled)
+            {
+                _topBarWindow.Left = dip.Left;
+                _topBarWindow.Top = dip.Top;
+                _topBarWindow.Width = dip.Width;
+                _topBarWindow.Height = cfg.TopBar.Height;
+                if (!_topBarWindow.IsVisible) _topBarWindow.Show();
+                SyncTopBarAppBar(cfg);
+            }
+            else
+            {
+                _appBar.Unregister();
+                if (_topBarWindow.IsVisible) _topBarWindow.Hide();
+            }
+        }
+
+        // 2. Dock
+        if (_dockWindow is not null)
+        {
+            if (cfg.Dock.Enabled)
+            {
+                PositionDockWindow(cfg);
+                if (!_dockWindow.IsVisible) _dockWindow.Show();
+            }
+            else
+            {
+                if (_dockWindow.IsVisible) _dockWindow.Hide();
+            }
+        }
+
+        // 3. Widgets + Desktop Zones (shared desktop-layer host)
+        if (_widgetsWindow is not null)
+        {
+            bool needDesktopCanvas = cfg.Widgets.Enabled || cfg.DesktopZones.EnableDesktopZones;
+            if (needDesktopCanvas)
+            {
+                double topOffset = cfg.TopBar.Enabled ? cfg.TopBar.Height : 0;
+                _widgetsWindow.Left = dip.Left;
+                _widgetsWindow.Top = dip.Top + topOffset;
+                _widgetsWindow.Width = dip.Width;
+                _widgetsWindow.Height = Math.Max(200, dip.Height - topOffset);
+                if (!_widgetsWindow.IsVisible)
+                {
+                    _widgetsWindow.Show();
+                    _desktopLayer.AttachToDesktopLayer(_widgetsWindow);
+                }
+            }
+            else
+            {
+                if (_widgetsWindow.IsVisible) _widgetsWindow.Hide();
+            }
+        }
+
+        // 4. Genie overlay bounds synced to primary display
+        if (_genieWindow is not null)
+        {
+            _genieWindow.Left = dip.Left;
+            _genieWindow.Top = dip.Top;
+            _genieWindow.Width = dip.Width;
+            _genieWindow.Height = dip.Height;
+        }
+
+        // 5. Optional WebGL Wallpaper (strictly lazy create / full destroy when off!)
+        if (cfg.Wallpaper.Enabled)
+        {
+            EnsureWallpaperWindowRunning();
+        }
+        else
+        {
+            DestroyWallpaperWindow();
+        }
+    }
+
+    private void SyncTopBarAppBar(TaoViewConfig cfg)
+    {
+        if (_topBarWindow is null) return;
+        nint hwnd = DwmGlassHelper.GetHwnd(_topBarWindow);
+        if (hwnd == 0) return;
+
+        if (cfg.TopBar.Enabled && cfg.TopBar.ReserveWorkArea)
+        {
+            int heightPx = (int)Math.Round(cfg.TopBar.Height * _primaryDisplay.DpiScaleY);
+            _appBar.Register(hwnd, heightPx, _primaryDisplay);
+        }
+        else
+        {
+            _appBar.Unregister();
+        }
+    }
+
+    private void PositionDockWindow(TaoViewConfig cfg)
+    {
+        if (_dockWindow is null) return;
+        var boundsDip = _primaryDisplay.BoundsDip;
+        var workDip = _primaryDisplay.WorkAreaDip;
+
+        // Flush bottom edge of DockWindow directly to bottomAnchor (zero dead gap at screen edge so slamming
+        // the cursor to Y=1079 always hits PeekTriggerStrip); DockWindow applies BottomMargin internally.
+        double dockHeight = Math.Max(144, cfg.Dock.IconSize * cfg.Dock.MagnificationScale + 68 + cfg.Dock.BottomMargin);
+        double dockWidth = Math.Min(boundsDip.Width - 24, Math.Max(680, boundsDip.Width * 0.85));
+
+        // When native taskbar is visible (HideNativeTaskbar == false), anchor strictly above WorkAreaDip.Bottom
+        // so TaoView Dock NEVER collides with Windows Shell_TrayWnd.
+        double bottomAnchor = cfg.General.HideNativeTaskbar ? boundsDip.Bottom : workDip.Bottom;
+
+        _dockWindow.Width = dockWidth;
+        _dockWindow.Height = dockHeight;
+        _dockWindow.Left = boundsDip.Left + (boundsDip.Width - dockWidth) / 2.0;
+        _dockWindow.Top = bottomAnchor - dockHeight;
+    }
+
+    private void EnsureWallpaperWindowRunning()
+    {
+        if (_services is null) return;
+        if (_wallpaperWindow is not null)
+        {
+            _workerW.UpdateBounds(_primaryDisplay);
+            BroadcastWallpaperState();
+            return;
+        }
+
+        _wallpaperWindow = new WallpaperWindow(_services);
+        _wallpaperWindow.Left = _primaryDisplay.BoundsDip.Left;
+        _wallpaperWindow.Top = _primaryDisplay.BoundsDip.Top;
+        _wallpaperWindow.Width = _primaryDisplay.BoundsDip.Width;
+        _wallpaperWindow.Height = _primaryDisplay.BoundsDip.Height;
+        _wallpaperWindow.SourceInitialized += (_, _) =>
+        {
+            nint hwnd = DwmGlassHelper.GetHwnd(_wallpaperWindow);
+            if (hwnd != 0)
+            {
+                _workerW.AttachWallpaperWindow(hwnd, _primaryDisplay);
+                BroadcastStatus();
+            }
+        };
+        _wallpaperWindow.Show();
+        BroadcastWallpaperState();
+    }
+
+    private void DestroyWallpaperWindow()
+    {
+        if (_wallpaperWindow is null) return;
+        try
+        {
+            _workerW.Detach();
+            _wallpaperWindow.Close();
+        }
+        catch { }
+        finally
+        {
+            _wallpaperWindow = null;
+        }
+        UpdateCursorPollingState();
+    }
+
+    private void CheckDesktopEnvironment()
+    {
+        try
+        {
+            _taskbar.EnsureHiddenIfEnabled();
+            var cfg = _config.Current;
+            var primary = _primaryDisplay;
+
+            bool fullscreen = _windowEnumerator.IsForegroundFullscreen(primary);
+            bool maximized = cfg.Wallpaper.Enabled && _windowEnumerator.IsAnyWindowMaximized(primary);
+
+            bool pauseWall = false;
+            string? reason = null;
+            if (cfg.General.PauseOnFullscreen && fullscreen)
+            {
+                pauseWall = true;
+                reason = "fullscreen";
+            }
+            else if (cfg.General.PauseOnFullscreen && maximized)
+            {
+                pauseWall = true;
+                reason = "maximized";
+            }
+
+            bool envChanged = fullscreen != _isFullscreen || maximized != _isMaximized;
+            _isFullscreen = fullscreen;
+            _isMaximized = maximized;
+
+            if (pauseWall != _wallpaperPaused || reason != _wallpaperPauseReason)
+            {
+                _wallpaperPaused = pauseWall;
+                _wallpaperPauseReason = reason;
+                UpdateCursorPollingState();
+                BroadcastWallpaperState();
+            }
+
+            // Compute Dock auto-hide
+            bool shouldHideDock = false;
+            if (cfg.General.PauseOnFullscreen && fullscreen)
+            {
+                shouldHideDock = true;
+            }
+            else if (!_isDockPointerOver)
+            {
+                shouldHideDock = cfg.Dock.AutoHideMode switch
+                {
+                    DockAutoHideMode.Always => true,
+                    DockAutoHideMode.OnOverlap => CheckDockOverlap(cfg, primary),
+                    _ => false
+                };
+            }
+
+            if (shouldHideDock != _isDockAutoHidden)
+            {
+                SetDockAutoHidden(shouldHideDock);
+            }
+
+            if (envChanged)
+            {
+                BroadcastStatus();
+            }
+        }
+        catch
+        {
+            // Keep monitor resilient
+        }
+    }
+
+    private bool CheckDockOverlap(TaoViewConfig cfg, DisplayInfo primary)
+    {
+        double stripHeight = cfg.Dock.IconSize + cfg.Dock.BottomMargin + 22;
+        double bottomAnchor = cfg.General.HideNativeTaskbar ? primary.BoundsDip.Bottom : primary.WorkAreaDip.Bottom;
+        var dockZoneDip = new Rect(
+            primary.BoundsDip.Left + primary.BoundsDip.Width * 0.15,
+            bottomAnchor - stripHeight,
+            primary.BoundsDip.Width * 0.70,
+            stripHeight);
+
+        return _windowEnumerator.IsAnyWindowOverlappingRect(dockZoneDip, primary, _dockHwnd);
+    }
+
+    private void SetDockAutoHidden(bool hidden)
+    {
+        _isDockAutoHidden = hidden;
+        DispatchUi(() => DockAutoHideChanged?.Invoke(hidden));
+    }
+
+    private void UpdateCursorPollingState()
+    {
+        bool shouldPoll = _wallpaperWindow is not null &&
+                          _config.Current.Wallpaper.Enabled &&
+                          _config.Current.Wallpaper.InteractiveMouse &&
+                          !_wallpaperPaused;
+
+        _cursorTimer.Change(shouldPoll ? 33 : Timeout.Infinite, shouldPoll ? 33 : Timeout.Infinite);
+    }
+
+    private void PollWallpaperCursor()
+    {
+        if (_wallpaperWindow is null || _wallpaperPaused) return;
+        if (!GetCursorPos(out POINT pt)) return;
+
+        var b = _primaryDisplay.BoundsPx;
+        if (b.Width <= 0 || b.Height <= 0) return;
+
+        double nx = Math.Clamp((pt.X - b.Left) / b.Width, 0.0, 1.0);
+        double ny = Math.Clamp((pt.Y - b.Top) / b.Height, 0.0, 1.0);
+        bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+
+        DispatchUi(() => WallpaperCursorMoved?.Invoke(nx, ny, down));
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        // Delay slightly so Windows finishes applying 1080p <-> GameViewer 4K mode switch
+        Task.Delay(450).ContinueWith(_ => ReattachDesktopLayers());
+    }
+
+    private void BroadcastWallpaperState()
+    {
+        var w = _config.Current.Wallpaper;
+        var state = new WallpaperRuntimeState
+        {
+            IsPaused = _wallpaperPaused,
+            PauseReason = _wallpaperPauseReason,
+            PresetId = w.PresetId,
+            CustomMediaPath = w.CustomMediaPath,
+            Brightness = w.Brightness,
+            FpsLimit = w.FpsLimit,
+            Palette = w.Palette
+        };
+        DispatchUi(() => WallpaperStateChanged?.Invoke(state));
+    }
+
+    private void BroadcastStatus()
+    {
+        var status = GetStatus();
+        DispatchUi(() => StatusChanged?.Invoke(status));
+    }
+
+    private static void DispatchUi(Action action)
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null) return;
+        if (dispatcher.CheckAccess()) action();
+        else dispatcher.BeginInvoke(action);
+    }
+
+    public void Dispose()
+    {
+        _envTimer.Dispose();
+        _cursorTimer.Dispose();
+        RestoreAllNativeStateSafe();
+    }
+}

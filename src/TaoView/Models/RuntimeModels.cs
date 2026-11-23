@@ -1,0 +1,376 @@
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace TaoView.Models;
+
+public sealed class WindowItem
+{
+    public nint Hwnd { get; init; }
+    public int ProcessId { get; init; }
+    public string Title { get; init; } = string.Empty;
+    public string ProcessName { get; init; } = string.Empty;
+    public string ExecutablePath { get; init; } = string.Empty;
+    public ImageSource? Icon { get; init; }
+    public double IconFillRatio { get; init; } = 1.0;
+    public bool NeedsOpticalBackplate => IconFillRatio < 0.72;
+    public bool IsMinimized { get; init; }
+    public bool IsMaximized { get; init; }
+    public bool IsActive { get; init; }
+    public bool IsPinned { get; init; }
+    public string? PinnedId { get; init; }
+}
+
+public sealed class DesktopFileItem
+{
+    public string FullPath { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public string DisplayName { get; init; } = string.Empty;
+    public string Extension { get; init; } = string.Empty;
+    public string? ShortcutTargetPath { get; init; }
+    public bool IsDirectory { get; init; }
+    public bool IsCommonDesktop { get; init; }
+    public DesktopItemCategory Category { get; init; }
+    public string ZoneId { get; init; } = string.Empty;
+    public ImageSource? Icon { get; init; }
+    public double IconFillRatio { get; init; } = 1.0;
+    public bool NeedsOpticalBackplate => IconFillRatio < 0.72;
+    public DateTime LastModified { get; init; }
+
+    // v2 micro-grid placement metadata
+    public int PageId { get; init; }
+    public int GridCol { get; init; } = -1;
+    public int GridRow { get; init; } = -1;
+    public bool IsInOverflowCard { get; init; }
+}
+
+public sealed class SystemTrayItem
+{
+    public string Id { get; init; } = string.Empty;
+    public string Tooltip { get; init; } = string.Empty;
+    public string DisplayName { get; init; } = string.Empty;
+    public string ProcessName { get; init; } = string.Empty;
+    public string ExecutablePath { get; init; } = string.Empty;
+    public int ProcessId { get; init; }
+    public bool IsPromoted { get; init; }
+    public ImageSource? Icon { get; init; }
+    public Rect SourceRectPx { get; init; }
+}
+
+public sealed class DiskMetric
+{
+    public string Drive { get; init; } = string.Empty;
+    public double UsedGb { get; init; }
+    public double TotalGb { get; init; }
+    public double Percent { get; init; }
+}
+
+public sealed class ImeStatus
+{
+    public string LangCode { get; init; } = "en-US";
+    public string ShortLabel { get; init; } = "EN";
+    public string FullName { get; init; } = "English";
+    public bool IsChinese { get; init; }
+}
+
+public sealed class NetworkStatus
+{
+    public bool IsConnected { get; init; }
+    public string ConnectionType { get; init; } = "None";
+    public string Name { get; init; } = string.Empty;
+}
+
+public sealed class SystemMetrics
+{
+    public double CpuPercent { get; init; }
+    public double CpuClockGhz { get; init; }
+    public double GpuPercent { get; init; }
+    public string GpuName { get; init; } = "GPU";
+    public int ProcessCount { get; init; }
+    public int ThreadCount { get; init; }
+    public double MemoryUsedGb { get; init; }
+    public double MemoryTotalGb { get; init; }
+    public double MemoryPercent { get; init; }
+    public IReadOnlyList<DiskMetric> Disks { get; init; } = Array.Empty<DiskMetric>();
+    public int VolumePercent { get; init; }
+    public bool IsMuted { get; init; }
+    public ImeStatus Ime { get; init; } = new();
+    public NetworkStatus Network { get; init; } = new();
+    public string ActiveWindowTitle { get; init; } = string.Empty;
+    public string ActiveProcessName { get; init; } = string.Empty;
+    public DateTime Timestamp { get; init; } = DateTime.Now;
+}
+
+public sealed class WeatherInfo
+{
+    public string City { get; init; } = "本地";
+    public double TemperatureC { get; init; } = 22;
+    public double HighTempC { get; init; } = 25;
+    public double LowTempC { get; init; } = 16;
+    public string WeatherCode { get; init; } = "113";
+    /// <summary>
+    /// Normalized semantic weather state for MorphIcon &amp; layered illustrations:
+    /// "Sun", "CloudSun", "Cloud", "Rain", "Thunder", "Snow", "Fog"
+    /// </summary>
+    public string WeatherKind { get; init; } = "Sun";
+    public string ConditionText { get; init; } = "晴";
+    public string ConditionIcon { get; init; } = "☀";
+    public int HumidityPercent { get; init; } = 45;
+    public double WindKph { get; init; } = 8;
+    public DateTime UpdatedAt { get; init; } = DateTime.Now;
+    public bool IsFallback { get; init; }
+}
+
+public sealed class DisplayInfo
+{
+    public string DeviceName { get; init; } = string.Empty;
+    public bool IsPrimary { get; init; }
+    public Rect BoundsPx { get; init; }
+    public Rect WorkAreaPx { get; init; }
+    public double DpiScaleX { get; init; } = 1.0;
+    public double DpiScaleY { get; init; } = 1.0;
+
+    public Rect BoundsDip => new(
+        BoundsPx.X / DpiScaleX,
+        BoundsPx.Y / DpiScaleY,
+        BoundsPx.Width / DpiScaleX,
+        BoundsPx.Height / DpiScaleY);
+
+    public Rect WorkAreaDip => new(
+        WorkAreaPx.X / DpiScaleX,
+        WorkAreaPx.Y / DpiScaleY,
+        WorkAreaPx.Width / DpiScaleX,
+        WorkAreaPx.Height / DpiScaleY);
+}
+
+public sealed class AppRuntimeStatus
+{
+    public string ProductName { get; init; } = "TaoView";
+    public string Version { get; init; } = "2.0.0";
+    public bool IsAppBarRegistered { get; init; }
+    public bool IsNativeTaskbarHidden { get; init; }
+    public bool IsNativeDesktopIconsHidden { get; init; }
+    public bool IsWorkerWAttached { get; init; }
+    public string WorkerWMode { get; init; } = "Idle";
+    public bool IsGenieActive { get; init; }
+    public bool IsFullscreenDetected { get; init; }
+    public bool IsMaximizedDetected { get; init; }
+    public bool IsWallpaperRunning { get; init; }
+    public double WorkingSetMb { get; init; }
+    public IReadOnlyList<DisplayInfo> Displays { get; init; } = Array.Empty<DisplayInfo>();
+}
+
+public sealed class GenieAnimationRequest
+{
+    public nint Hwnd { get; init; }
+    public bool IsMinimize { get; init; }
+    public Rect WindowBoundsDip { get; init; }
+    public Rect TargetIconBoundsDip { get; init; }
+    public BitmapSource Snapshot { get; init; } = null!;
+    public int DurationMs { get; init; } = 450;
+    public int MeshColumns { get; init; } = 16;
+    public int MeshRows { get; init; } = 24;
+}
+
+public sealed class WallpaperRuntimeState
+{
+    public bool IsPaused { get; init; }
+    public string? PauseReason { get; init; }
+    public string PresetId { get; init; } = "webgl-fluid";
+    public string? CustomMediaPath { get; init; }
+    public double Brightness { get; init; } = 1.0;
+    public int FpsLimit { get; set; } = 60;
+    public string Palette { get; init; } = "aurora";
+}
+
+public sealed class CleanupResult
+{
+    public bool Success { get; init; }
+    public string Kind { get; init; } = string.Empty; // "Memory" | "Disk"
+    public long FreedBytes { get; init; }
+    public double FreedMb => Math.Round(FreedBytes / (1024.0 * 1024.0), 1);
+    public int DeletedFilesCount { get; init; }
+    public int TrimmedProcessesCount { get; init; }
+    public double BeforeUsedGb { get; init; }
+    public double AfterUsedGb { get; init; }
+    public bool UsedElevatedApi { get; init; }
+    public IReadOnlyList<string> CleanedCategories { get; init; } = Array.Empty<string>();
+    public string SummaryText { get; init; } = string.Empty;
+}
+
+public sealed class HerdrQuotaWindow
+{
+    public string Label { get; init; } = string.Empty;
+    public double UsedPercent { get; init; }
+    public double RemainingPercent => Math.Clamp(100.0 - UsedPercent, 0.0, 100.0);
+    public DateTimeOffset? ResetsAt { get; init; }
+    public DateTimeOffset? ExpiresAt { get; init; }
+    public string ResetCountdownText { get; init; } = string.Empty;
+}
+
+public sealed class HerdrProviderQuota
+{
+    public string ProviderId { get; init; } = string.Empty;
+    public string DisplayName { get; init; } = string.Empty;
+    public IReadOnlyList<HerdrQuotaWindow> Windows { get; init; } = Array.Empty<HerdrQuotaWindow>();
+    public string? Error { get; init; }
+    public DateTimeOffset? UpdatedAt { get; init; }
+    public bool HasValidWindows => Windows.Count > 0;
+}
+
+public sealed class HerdrQuotaSnapshot
+{
+    public bool IsInstalled { get; init; }
+    public bool HasData { get; init; }
+    public IReadOnlyList<HerdrProviderQuota> Providers { get; init; } = Array.Empty<HerdrProviderQuota>();
+    public DateTime Timestamp { get; init; } = DateTime.Now;
+}
+
+public sealed class HerdrAgentEntry
+{
+    public string Id { get; init; } = string.Empty;
+    public string Address { get; init; } = string.Empty;
+    public string App { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string SpaceName { get; init; } = string.Empty;
+    public string Machine { get; init; } = "local";
+    public string State { get; init; } = "idle"; // "working" | "blocked" | "done" | "idle"
+    public string StatusMessage { get; init; } = string.Empty;
+    public long StatusMs { get; init; }
+    public int Turn { get; init; }
+}
+
+public sealed class HerdrAgentsSnapshot
+{
+    public bool IsInstalled { get; init; }
+    public bool IsRunning { get; init; }
+    public int WorkingCount { get; init; }
+    public int BlockedCount { get; init; }
+    public int IdleCount { get; init; }
+    public int TotalLiveCount { get; init; }
+    public double LiveTokensPerSec { get; init; }
+    public bool IsRateLive { get; init; }
+    public string ActiveRateAgent { get; init; } = string.Empty;
+    public int CollabLinkCount { get; init; }
+    public IReadOnlyList<HerdrAgentEntry> Agents { get; init; } = Array.Empty<HerdrAgentEntry>();
+    public DateTime Timestamp { get; init; } = DateTime.Now;
+}
+
+public sealed class AgentTokenBreakdown
+{
+    public string AgentName { get; init; } = string.Empty;
+    public long TodayTokens { get; init; }
+    public long MonthTokens { get; init; }
+    public long TotalTokens { get; init; }
+    public double TotalSharePercent { get; init; }
+}
+
+public sealed class CodingTokenUsageSnapshot
+{
+    public long TodayTokens { get; init; }
+    public long MonthTokens { get; init; }
+    public long TotalTokens { get; init; }
+    public int ScannedFilesCount { get; init; }
+    public bool IsScanning { get; init; }
+    public bool IncludesRemoteMachines { get; init; }
+    public int RemoteMachineCount { get; init; }
+    public IReadOnlyList<AgentTokenBreakdown> ByAgent { get; init; } = Array.Empty<AgentTokenBreakdown>();
+    public DateTime UpdatedAt { get; init; } = DateTime.Now;
+}
+
+public static class HotkeyActionIds
+{
+    public const string DesktopPrevPage = "DesktopPrevPage";
+    public const string DesktopNextPage = "DesktopNextPage";
+    public const string OpenSettings = "OpenSettings";
+    public const string ToggleDesktopSearch = "ToggleDesktopSearch";
+    public const string ToggleNativeDesktopIcons = "ToggleNativeDesktopIcons";
+    public const string OptimizeMemory = "OptimizeMemory";
+}
+
+public enum HotkeyRegistrationStatus
+{
+    Disabled,
+    Registered,
+    Conflict,
+    Invalid
+}
+
+public sealed class HotkeyBindingInfo
+{
+    public string ActionId { get; init; } = string.Empty;
+    public string DisplayName { get; init; } = string.Empty;
+    public string Description { get; init; } = string.Empty;
+    public string Category { get; init; } = string.Empty;
+    public string Shortcut { get; init; } = string.Empty;
+    public string DisplayShortcut { get; init; } = string.Empty;
+    public string DefaultShortcut { get; init; } = string.Empty;
+    public HotkeyRegistrationStatus Status { get; init; } = HotkeyRegistrationStatus.Disabled;
+    public string StatusMessage { get; init; } = string.Empty;
+    public bool IsEnabled => !string.IsNullOrWhiteSpace(Shortcut);
+}
+
+public sealed class HotkeyUpdateResult
+{
+    public bool Succeeded { get; init; }
+    public HotkeyRegistrationStatus Status { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public HotkeyBindingInfo? Binding { get; init; }
+}
+
+public static class GitHubRouteIds
+{
+    public const string Auto = "auto";
+    public const string Default = "default";
+    public const string LocalProxy = "local-proxy";
+    public const string DohResolve = "doh-resolve";
+    public const string OfficialEdgeRace = "official-edge-race";
+    public const string CustomProxy = "custom-proxy";
+}
+
+public sealed class QuickNoteEntry
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];
+    public string Title { get; set; } = "新建便签";
+    public string Content { get; set; } = string.Empty;
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+    public bool IsDeleted { get; set; } = false;
+    public string? RemoteSha { get; set; }
+}
+
+public sealed class GitHubRouteProbeResult
+{
+    public string RouteId { get; init; } = string.Empty;
+    public string DisplayName { get; init; } = string.Empty;
+    public string Description { get; init; } = string.Empty;
+    public bool Available { get; init; }
+    public int LatencyMs { get; init; } = -1;
+    public string Detail { get; init; } = string.Empty;
+    public bool IsSelected { get; init; }
+}
+
+public sealed class NotesSyncResult
+{
+    public bool Succeeded { get; init; }
+    public string RouteId { get; init; } = string.Empty;
+    public string RouteDisplayName { get; init; } = string.Empty;
+    public int LatencyMs { get; init; }
+    public int MergedNotesCount { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public DateTime TimestampUtc { get; init; } = DateTime.UtcNow;
+}
+
+public sealed class NotesSyncState
+{
+    public bool IsSyncing { get; init; }
+    public bool IsEnabled { get; init; }
+    public bool HasTokenConfigured { get; init; }
+    public string ActiveRouteId { get; init; } = string.Empty;
+    public string ActiveRouteName { get; init; } = string.Empty;
+    public int LastLatencyMs { get; init; }
+    public DateTime? LastSyncUtc { get; init; }
+    public string StatusMessage { get; init; } = string.Empty;
+    public bool LastSucceeded { get; init; } = true;
+    public IReadOnlyList<GitHubRouteProbeResult> LastProbes { get; init; } = Array.Empty<GitHubRouteProbeResult>();
+}
