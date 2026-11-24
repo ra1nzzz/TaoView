@@ -142,9 +142,9 @@ public partial class MagicStudioWindow : Window
             {
                 Content = label,
                 Style = TryFindResource("MagicSubtleButtonStyle") as Style,
-                FontSize = 11,
-                Padding = new Thickness(8, 3, 8, 3),
-                Margin = new Thickness(0, 0, 5, 5)
+                FontSize = 11.5,
+                Padding = new Thickness(10, 4, 10, 4),
+                Margin = new Thickness(0, 0, 7, 7)
             };
             chip.Click += (_, _) =>
             {
@@ -385,6 +385,7 @@ public partial class MagicStudioWindow : Window
         PreviewStageScroll.Visibility = Visibility.Visible;
 
         PreviewMetaText.Text = $"{draft.Title} · {draft.Size.ToDisplayLabel()}";
+        PreviewMetaText.ToolTip = PreviewMetaText.Text;
 
         // Compact permission badges
         PermissionsBadgesPanel.Children.Clear();
@@ -394,6 +395,7 @@ public partial class MagicStudioWindow : Window
             PermissionsBadgesPanel.Children.Add(MakeBadge("纯本地 · 零网络", MintFg, MintBg));
             BtnTestSources.Visibility = Visibility.Collapsed;
             PermissionsDetailText.Visibility = Visibility.Collapsed;
+            PermissionsDetailText.ToolTip = null;
         }
         else
         {
@@ -401,6 +403,7 @@ public partial class MagicStudioWindow : Window
             BtnTestSources.Visibility = Visibility.Visible;
             var hosts = string.Join(" · ", draft.Permissions.ApprovedUrls.Select(x => x.Host).Distinct(StringComparer.OrdinalIgnoreCase));
             PermissionsDetailText.Text = $"域名: {hosts}";
+            PermissionsDetailText.ToolTip = PermissionsDetailText.Text;
             PermissionsDetailText.Visibility = Visibility.Visible;
         }
 

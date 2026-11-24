@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using TaoView.Models;
 
 namespace TaoView.Services.Magic;
@@ -24,6 +25,42 @@ internal static class MagicProviderAdapters
         "PreToolUse",
         "orchestrator_helper"
     };
+
+    private static readonly Regex CodexMcpHeaderRegex = new(
+        @"^\[mcp_servers\.(?<name>[A-Za-z0-9_\-]+)\]\s*$",
+        RegexOptions.Compiled);
+
+    internal static IReadOnlyList<string> DiscoverCodexUserMcpServers(string? configPathOverride = null)
+    {
+        var names = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            string cfgPath = configPathOverride ?? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                @".codex\config.toml");
+            if (!File.Exists(cfgPath)) return names;
+            var fi = new FileInfo(cfgPath);
+            if (fi.Length > 262_144) return names;
+
+            foreach (string rawLine in File.ReadLines(cfgPath))
+            {
+                string line = rawLine.Trim();
+                var m = CodexMcpHeaderRegex.Match(line);
+                if (m.Success)
+                {
+                    string name = m.Groups["name"].Value;
+                    if (seen.Add(name))
+                    {
+                        names.Add(name);
+                        if (names.Count >= 32) break;
+                    }
+                }
+            }
+        }
+        catch { }
+        return names;
+    }
 
     public static bool UsesTransportSchema(MagicProvider provider) => false;
 
@@ -75,6 +112,11 @@ internal static class MagicProviderAdapters
                 cliArgs.Add("web_search=\"disabled\"");
                 cliArgs.Add("-c");
                 cliArgs.Add("mcp_servers={}");
+                foreach (string mcpName in DiscoverCodexUserMcpServers())
+                {
+                    cliArgs.Add("-c");
+                    cliArgs.Add($"mcp_servers.{mcpName}.enabled=false");
+                }
                 cliArgs.Add("-c");
                 cliArgs.Add("project_doc_max_bytes=0");
                 cliArgs.Add("--disable");

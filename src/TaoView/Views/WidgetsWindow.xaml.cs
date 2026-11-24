@@ -158,9 +158,9 @@ public partial class WidgetsWindow : Window
     private TextBlock? _magicCreatorAgentLabel;
     private TextBox? _magicCreatorInputBox;
     private TextBlock? _magicCreatorPlaceholder;
-    private StackPanel? _magicCreatorIdleFooter;
+    private Grid? _magicCreatorIdleFooter;
     private DockPanel? _magicCreatorCastingFooter;
-    private DockPanel? _magicCreatorNetAuthFooter;
+    private Grid? _magicCreatorNetAuthFooter;
     private TextBlock? _magicCreatorStatusText;
     private TextBlock? _magicCreatorElapsedText;
     private TextBlock? _magicCreatorNetAuthText;
@@ -3568,29 +3568,17 @@ public partial class WidgetsWindow : Window
         // Row 2: Three-state Footer (Idle / Casting / Network Auth)
         var footerHost = new Grid();
 
-        // State A: Idle (Quick chips + Cast button)
-        _magicCreatorIdleFooter = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Stretch };
-        var idleDock = new DockPanel { Width = 269 };
+        // State A: Idle (Quick chips + Cast button, responsive 2-col Grid without hardcoded width)
+        _magicCreatorIdleFooter = new Grid();
+        _magicCreatorIdleFooter.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _magicCreatorIdleFooter.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var castContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        castContent.Children.Add(new MorphIcon { IconName = "Sparkles", IconSize = 11.5, Foreground = PrimaryText, Margin = new Thickness(0, 0, 4, 0) });
-        castContent.Children.Add(new TextBlock { Text = "生成", FontSize = 11.5, FontWeight = FontWeights.SemiBold });
-
-        _magicCreatorCastBtn = new Button
+        var quickChips = new StackPanel
         {
-            Style = (Style)FindResource("TaoPrimaryButtonStyle"),
-            Padding = new Thickness(11, 3.5, 11, 3.5),
-            Content = castContent
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
         };
-        _magicCreatorCastBtn.Click += (_, e) =>
-        {
-            e.Handled = true;
-            _ = CastMagicFromDesktopCardAsync();
-        };
-        DockPanel.SetDock(_magicCreatorCastBtn, Dock.Right);
-        idleDock.Children.Add(_magicCreatorCastBtn);
-
-        var quickChips = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         foreach (var (chipLabel, chipPrompt) in new[]
         {
             ("番茄钟", "做一个 25 分钟番茄钟倒计时，带圆环进度、开始/暂停与重置按钮，记录完成轮数"),
@@ -3604,8 +3592,8 @@ public partial class WidgetsWindow : Window
                 Content = chipLabel,
                 Style = (Style)FindResource("MagicSubtleButtonStyle"),
                 FontSize = 10.5,
-                Padding = new Thickness(7, 2.5, 7, 2.5),
-                Margin = new Thickness(0, 0, 4, 0)
+                Padding = new Thickness(8, 3, 8, 3),
+                Margin = new Thickness(0, 0, 6, 0)
             };
             chip.Click += (_, e) =>
             {
@@ -3620,15 +3608,35 @@ public partial class WidgetsWindow : Window
             };
             quickChips.Children.Add(chip);
         }
-        idleDock.Children.Add(quickChips);
-        _magicCreatorIdleFooter.Children.Add(idleDock);
+        Grid.SetColumn(quickChips, 0);
+        _magicCreatorIdleFooter.Children.Add(quickChips);
+
+        var castContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        castContent.Children.Add(new MorphIcon { IconName = "Sparkles", IconSize = 11.5, Foreground = PrimaryText, Margin = new Thickness(0, 0, 5, 0) });
+        castContent.Children.Add(new TextBlock { Text = "生成", FontSize = 11.5, FontWeight = FontWeights.SemiBold });
+
+        _magicCreatorCastBtn = new Button
+        {
+            Style = (Style)FindResource("TaoPrimaryButtonStyle"),
+            Padding = new Thickness(12, 4, 12, 4),
+            MinHeight = 26,
+            Content = castContent
+        };
+        _magicCreatorCastBtn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            _ = CastMagicFromDesktopCardAsync();
+        };
+        Grid.SetColumn(_magicCreatorCastBtn, 1);
+        _magicCreatorIdleFooter.Children.Add(_magicCreatorCastBtn);
 
         // State B: Casting ("正在施法…" + Elapsed + Cancel)
         _magicCreatorCastingFooter = new DockPanel { Visibility = Visibility.Collapsed };
         var cancelCastBtn = new Button
         {
             Style = (Style)FindResource("TaoDangerButtonStyle"),
-            Padding = new Thickness(8, 2.5, 8, 2.5),
+            Padding = new Thickness(10, 3, 10, 3),
+            Margin = new Thickness(8, 0, 0, 0),
             FontSize = 11,
             Content = "取消"
         };
@@ -3646,7 +3654,7 @@ public partial class WidgetsWindow : Window
             FontSize = 11,
             Foreground = MutedText,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(6, 0, 8, 0)
+            Margin = new Thickness(8, 0, 0, 0)
         };
         Typography.SetNumeralAlignment(_magicCreatorElapsedText, FontNumeralAlignment.Tabular);
         DockPanel.SetDock(_magicCreatorElapsedText, Dock.Right);
@@ -3663,15 +3671,30 @@ public partial class WidgetsWindow : Window
         _magicCreatorCastingFooter.Children.Add(_magicCreatorStatusText);
 
         // State C: Network Authorization Prompt (when generated draft requests HTTPS hosts)
-        _magicCreatorNetAuthFooter = new DockPanel { Visibility = Visibility.Collapsed };
+        _magicCreatorNetAuthFooter = new Grid { Visibility = Visibility.Collapsed };
+        _magicCreatorNetAuthFooter.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _magicCreatorNetAuthFooter.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _magicCreatorNetAuthText = new TextBlock
+        {
+            Text = "需要联网权限",
+            FontSize = 11,
+            Foreground = WarnAmber,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0)
+        };
+        Grid.SetColumn(_magicCreatorNetAuthText, 0);
+        _magicCreatorNetAuthFooter.Children.Add(_magicCreatorNetAuthText);
+
         var netBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var rejectNetBtn = new Button
         {
             Content = "放弃",
             Style = (Style)FindResource("MagicSubtleButtonStyle"),
             FontSize = 11,
-            Padding = new Thickness(7, 2.5, 7, 2.5),
-            Margin = new Thickness(0, 0, 5, 0)
+            Padding = new Thickness(9, 3, 9, 3),
+            Margin = new Thickness(0, 0, 8, 0)
         };
         rejectNetBtn.Click += (_, e) =>
         {
@@ -3688,7 +3711,7 @@ public partial class WidgetsWindow : Window
             Content = "允许并上屏",
             Style = (Style)FindResource("TaoPrimaryButtonStyle"),
             FontSize = 11,
-            Padding = new Thickness(9, 2.5, 9, 2.5)
+            Padding = new Thickness(10, 3, 10, 3)
         };
         approveNetBtn.Click += async (_, e) =>
         {
@@ -3699,19 +3722,8 @@ public partial class WidgetsWindow : Window
         };
         netBtns.Children.Add(rejectNetBtn);
         netBtns.Children.Add(approveNetBtn);
-        DockPanel.SetDock(netBtns, Dock.Right);
+        Grid.SetColumn(netBtns, 1);
         _magicCreatorNetAuthFooter.Children.Add(netBtns);
-
-        _magicCreatorNetAuthText = new TextBlock
-        {
-            Text = "需要联网权限",
-            FontSize = 11,
-            Foreground = WarnAmber,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0)
-        };
-        _magicCreatorNetAuthFooter.Children.Add(_magicCreatorNetAuthText);
 
         footerHost.Children.Add(_magicCreatorIdleFooter);
         footerHost.Children.Add(_magicCreatorCastingFooter);

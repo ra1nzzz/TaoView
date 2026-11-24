@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -9,16 +10,30 @@ namespace TaoView.Native.Magic;
 
 /// <summary>
 /// Direct Hardened Local Process Runner behind IMagicProcessRunner:
-/// - Executes CLI in an isolated empty temp directory (%TEMP%\TaoView\magic-gen\<guid>\work)
-/// - Attaches process to a Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (no ActiveProcessLimit=1 or low commit cap!)
-/// - Uses ProcessStartInfo.ArgumentList (zero cmd.exe shell injection surface)
+/// - Runs CLI inside an isolated empty temp directory (%TEMP%\TaoView\magic-gen\&lt;guid&gt;\work)
+/// - Isolates process + ALL descendants on an invisible Win32 desktop (CreateDesktopW) with
+///   CREATE_NO_WINDOW + STARTF_USESHOWWINDOW(SW_HIDE) so even grandchildren (agy sub-workers,
+///   conhost.exe, cmd.exe, python/node helpers) can NEVER flash a visible console window!
+/// - Starts process CREATE_SUSPENDED, attaches to a JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE Job Object
+///   BEFORE ResumeThread (zero race window), and terminates the entire job tree on cancel/timeout/abort.
 /// - Preserves user login &amp; proxy env vars while stripping injection hooks (NODE_OPTIONS, DOTNET_STARTUP_HOOKS, etc.)
-/// - Bounded concurrent stdout/stderr draining + Kill(entireProcessTree: true) on cancel/timeout/overflow
+/// - Bounded concurrent stdout/stderr draining + real-time AbortOnStderrTokens kill.
 /// </summary>
 internal sealed class MagicJobProcessRunner : IMagicProcessRunner
 {
     private const int JobObjectExtendedLimitInformation = 9;
     private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+
+    private const uint HANDLE_FLAG_INHERIT = 0x00000001;
+    private const uint CREATE_SUSPENDED = 0x00000004;
+    private const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+    private const uint CREATE_NO_WINDOW = 0x08000000;
+    private const int STARTF_USESHOWWINDOW = 0x00000001;
+    private const int STARTF_USESTDHANDLES = 0x00000100;
+    private const short SW_HIDE = 0;
+
+    // DESKTOP_READOBJECTS | DESKTOP_CREATEWINDOW | DESKTOP_CREATEMENU | DESKTOP_HOOKCONTROL | DESKTOP_WRITEOBJECTS | STANDARD_RIGHTS_REQUIRED
+    private const uint HiddenDesktopAccess = 0x000F01FF;
 
     private static readonly string[] StrippedEnvVars =
     {
@@ -66,6 +81,46 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
         public nuint PeakJobMemoryUsed;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SECURITY_ATTRIBUTES
+    {
+        public int nLength;
+        public nint lpSecurityDescriptor;
+        public bool bInheritHandle;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct STARTUPINFOW
+    {
+        public int cb;
+        public string? lpReserved;
+        public string? lpDesktop;
+        public string? lpTitle;
+        public int dwX;
+        public int dwY;
+        public int dwXSize;
+        public int dwYSize;
+        public int dwXCountChars;
+        public int dwYCountChars;
+        public int dwFillAttribute;
+        public int dwFlags;
+        public short wShowWindow;
+        public short cbReserved2;
+        public nint lpReserved2;
+        public nint hStdInput;
+        public nint hStdOutput;
+        public nint hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION
+    {
+        public nint hProcess;
+        public nint hThread;
+        public int dwProcessId;
+        public int dwThreadId;
+    }
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateJobObjectW(nint lpJobAttributes, string? lpName);
 
@@ -78,6 +133,53 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool AssignProcessToJobObject(SafeFileHandle hJob, nint hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateJobObject(SafeFileHandle hJob, uint uExitCode);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint CreateDesktopW(
+        string lpszDesktop,
+        nint lpszDevice,
+        nint pDevmode,
+        uint dwFlags,
+        uint dwDesiredAccess,
+        nint lpsa);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseDesktop(nint hDesktop);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CreatePipe(
+        out SafeFileHandle hReadPipe,
+        out SafeFileHandle hWritePipe,
+        ref SECURITY_ATTRIBUTES lpPipeAttributes,
+        uint nSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetHandleInformation(SafeFileHandle hObject, uint dwMask, uint dwFlags);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateProcessW(
+        string? lpApplicationName,
+        StringBuilder lpCommandLine,
+        nint lpProcessAttributes,
+        nint lpThreadAttributes,
+        bool bInheritHandles,
+        uint dwCreationFlags,
+        nint lpEnvironment,
+        string lpCurrentDirectory,
+        ref STARTUPINFOW lpStartupInfo,
+        out PROCESS_INFORMATION lpProcessInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint ResumeThread(nint hThread);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(SafeFileHandle hProcess, out uint lpExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(nint hObject);
 
     public static string GetTempBaseRoot() => Path.Combine(Path.GetTempPath(), "TaoView", "magic-gen");
 
@@ -114,12 +216,268 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
         string tmpSubDir = Path.Combine(spec.TempRootDirectory, "tmp");
         Directory.CreateDirectory(tmpSubDir);
 
+        // Create an invisible Win32 desktop inside WinSta0 so NEITHER the CLI NOR any
+        // grandchild (agy sub-workers, conhost.exe, cmd.exe, python/node helpers) can ever
+        // render or flash a visible console window on the user's active desktop.
+        string desktopName = "TaoView_MagicBg_" + Guid.NewGuid().ToString("N")[..12];
+        nint hDesktop = CreateDesktopW(desktopName, nint.Zero, nint.Zero, 0, HiddenDesktopAccess, nint.Zero);
+
+        if (hDesktop != nint.Zero)
+        {
+            try
+            {
+                return await RunOnHiddenDesktopAsync(spec, tmpSubDir, desktopName, sw, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                try { CloseDesktop(hDesktop); } catch { }
+            }
+        }
+
+        // Safe fallback if CreateDesktopW is unavailable in a restricted host environment
+        return await RunWithStandardProcessAsync(spec, tmpSubDir, sw, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<MagicProcessResult> RunOnHiddenDesktopAsync(
+        MagicProcessSpec spec,
+        string tmpSubDir,
+        string desktopName,
+        Stopwatch sw,
+        CancellationToken ct)
+    {
+        var sa = new SECURITY_ATTRIBUTES
+        {
+            nLength = Marshal.SizeOf<SECURITY_ATTRIBUTES>(),
+            lpSecurityDescriptor = nint.Zero,
+            bInheritHandle = true
+        };
+
+        SafeFileHandle? stdinRead = null, stdinWrite = null;
+        SafeFileHandle? stdoutRead = null, stdoutWrite = null;
+        SafeFileHandle? stderrRead = null, stderrWrite = null;
+
+        try
+        {
+            if (!CreatePipe(out stdinRead, out stdinWrite, ref sa, 0) ||
+                !CreatePipe(out stdoutRead, out stdoutWrite, ref sa, 0) ||
+                !CreatePipe(out stderrRead, out stderrWrite, ref sa, 0))
+            {
+                sw.Stop();
+                return new MagicProcessResult(false, false, false, false, null, string.Empty, string.Empty, sw.ElapsedMilliseconds, "创建进程管道失败");
+            }
+
+            // Parent ends must NOT be inherited by child processes (otherwise EOF never arrives!)
+            SetHandleInformation(stdinWrite, HANDLE_FLAG_INHERIT, 0);
+            SetHandleInformation(stdoutRead, HANDLE_FLAG_INHERIT, 0);
+            SetHandleInformation(stderrRead, HANDLE_FLAG_INHERIT, 0);
+
+            var si = new STARTUPINFOW
+            {
+                cb = Marshal.SizeOf<STARTUPINFOW>(),
+                lpDesktop = desktopName,
+                dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW,
+                wShowWindow = SW_HIDE,
+                hStdInput = stdinRead.DangerousGetHandle(),
+                hStdOutput = stdoutWrite.DangerousGetHandle(),
+                hStdError = stderrWrite.DangerousGetHandle()
+            };
+
+            string cmdLineText = BuildCommandLine(spec.FileName, spec.Arguments);
+            var cmdLineBuf = new StringBuilder(cmdLineText);
+            byte[] envBytes = BuildUnicodeEnvironmentBlock(tmpSubDir);
+
+            using SafeFileHandle jobHandle = CreateKillOnCloseJob();
+            PROCESS_INFORMATION pi;
+            bool created;
+            int createErr = 0;
+
+            GCHandle envPin = GCHandle.Alloc(envBytes, GCHandleType.Pinned);
+            try
+            {
+                uint flags = CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED;
+                created = CreateProcessW(
+                    lpApplicationName: null,
+                    lpCommandLine: cmdLineBuf,
+                    lpProcessAttributes: nint.Zero,
+                    lpThreadAttributes: nint.Zero,
+                    bInheritHandles: true,
+                    dwCreationFlags: flags,
+                    lpEnvironment: envPin.AddrOfPinnedObject(),
+                    lpCurrentDirectory: spec.WorkingDirectory,
+                    lpStartupInfo: ref si,
+                    lpProcessInformation: out pi);
+                if (!created) createErr = Marshal.GetLastWin32Error();
+            }
+            finally
+            {
+                envPin.Free();
+            }
+
+            // Close child ends in parent immediately
+            stdinRead.Dispose(); stdinRead = null;
+            stdoutWrite.Dispose(); stdoutWrite = null;
+            stderrWrite.Dispose(); stderrWrite = null;
+
+            if (!created)
+            {
+                sw.Stop();
+                return new MagicProcessResult(false, false, false, false, null, string.Empty, string.Empty, sw.ElapsedMilliseconds,
+                    $"无法启动 CLI 进程 (Win32={createErr})");
+            }
+
+            using var procHandle = new SafeFileHandle(pi.hProcess, ownsHandle: true);
+            try
+            {
+                if (!jobHandle.IsInvalid)
+                {
+                    try { AssignProcessToJobObject(jobHandle, pi.hProcess); } catch { }
+                }
+                ResumeThread(pi.hThread);
+            }
+            finally
+            {
+                CloseHandle(pi.hThread);
+            }
+
+            using var stdinStream = new FileStream(stdinWrite, FileAccess.Write, 4096, isAsync: false);
+            stdinWrite = null;
+            using var stdoutStream = new FileStream(stdoutRead, FileAccess.Read, 4096, isAsync: false);
+            stdoutRead = null;
+            using var stderrStream = new FileStream(stderrRead, FileAccess.Read, 4096, isAsync: false);
+            stderrRead = null;
+
+            using var timeoutCts = new CancellationTokenSource(Math.Max(1000, spec.TimeoutMs));
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+            using var overflowCts = new CancellationTokenSource();
+            using var abortTokenCts = new CancellationTokenSource();
+            using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCts.Token, overflowCts.Token, abortTokenCts.Token);
+
+            // Drain stdout & stderr concurrently on ThreadPool BEFORE writing stdin to eliminate pipe deadlocks!
+            var stdoutTask = Task.Run(() => ReadBoundedUtf8Sync(stdoutStream, spec.MaxStdoutBytes, overflowCts, null, null, ioCts.Token));
+            var stderrTask = Task.Run(() => ReadBoundedUtf8Sync(stderrStream, spec.MaxStderrBytes, overflowCts, spec.AbortOnStderrTokens, abortTokenCts, ioCts.Token));
+
+            // Write optional UTF-8 stdin and close immediately so CLIs never hang waiting for EOF
+            try
+            {
+                if (spec.StdinUtf8 is not null)
+                {
+                    byte[] utf8 = Encoding.UTF8.GetBytes(spec.StdinUtf8);
+                    await stdinStream.WriteAsync(utf8, ioCts.Token).ConfigureAwait(false);
+                    await stdinStream.FlushAsync(ioCts.Token).ConfigureAwait(false);
+                }
+                stdinStream.Dispose();
+            }
+            catch
+            {
+                try { stdinStream.Dispose(); } catch { }
+            }
+
+            bool timedOut = false;
+            bool cancelled = false;
+            bool overflowed = false;
+            bool abortedByToken = false;
+
+            try
+            {
+                await WaitHandleAsync(procHandle, ioCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                if (abortTokenCts.IsCancellationRequested)
+                    abortedByToken = true;
+                else if (overflowCts.IsCancellationRequested)
+                    overflowed = true;
+                else if (ct.IsCancellationRequested)
+                    cancelled = true;
+                else
+                    timedOut = true;
+
+                await TerminateJobAndWaitAsync(jobHandle, procHandle).ConfigureAwait(false);
+            }
+
+            int? exitCode = null;
+            if (!timedOut && !cancelled && !abortedByToken && GetExitCodeProcess(procHandle, out uint rawExit) && rawExit != 259 /* STILL_ACTIVE */)
+            {
+                exitCode = unchecked((int)rawExit);
+            }
+
+            // Ensure any lingering background children in the job (e.g. conhost/mcp) are terminated so pipes close cleanly
+            if (!jobHandle.IsInvalid)
+            {
+                try { TerminateJobObject(jobHandle, 0); } catch { }
+            }
+
+            string stdout = string.Empty;
+            string stderr = string.Empty;
+            string? matchedAbortToken = null;
+
+            try
+            {
+                var completedOut = await Task.WhenAny(stdoutTask, Task.Delay(500)).ConfigureAwait(false);
+                if (completedOut == stdoutTask)
+                {
+                    var (outText, outOver, _) = await stdoutTask.ConfigureAwait(false);
+                    stdout = outText;
+                    if (outOver) overflowed = true;
+                }
+            }
+            catch { }
+
+            try
+            {
+                var completedErr = await Task.WhenAny(stderrTask, Task.Delay(500)).ConfigureAwait(false);
+                if (completedErr == stderrTask)
+                {
+                    var (errText, errOver, errAbortTok) = await stderrTask.ConfigureAwait(false);
+                    stderr = errText;
+                    if (errAbortTok is not null)
+                    {
+                        abortedByToken = true;
+                        matchedAbortToken = errAbortTok;
+                    }
+                    if (errOver && !timedOut && !cancelled && !abortedByToken) overflowed = true;
+                }
+            }
+            catch { }
+
+            sw.Stop();
+            return new MagicProcessResult(
+                Started: true,
+                TimedOut: timedOut,
+                Cancelled: cancelled,
+                OutputLimitExceeded: overflowed,
+                ExitCode: exitCode,
+                Stdout: stdout,
+                Stderr: stderr,
+                ElapsedMs: sw.ElapsedMilliseconds,
+                StartError: null,
+                AbortedByStderrToken: abortedByToken,
+                MatchedAbortToken: matchedAbortToken);
+        }
+        finally
+        {
+            stdinRead?.Dispose();
+            stdinWrite?.Dispose();
+            stdoutRead?.Dispose();
+            stdoutWrite?.Dispose();
+            stderrRead?.Dispose();
+            stderrWrite?.Dispose();
+        }
+    }
+
+    private static async Task<MagicProcessResult> RunWithStandardProcessAsync(
+        MagicProcessSpec spec,
+        string tmpSubDir,
+        Stopwatch sw,
+        CancellationToken ct)
+    {
         var psi = new ProcessStartInfo
         {
             FileName = spec.FileName,
             WorkingDirectory = spec.WorkingDirectory,
             UseShellExecute = false,
             CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -127,16 +485,8 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
             StandardErrorEncoding = Encoding.UTF8
         };
 
-        foreach (string arg in spec.Arguments)
-        {
-            psi.ArgumentList.Add(arg);
-        }
-
-        // Preserve user auth & proxy env vars; strip injection hooks & isolate TEMP/TMP
-        foreach (string key in StrippedEnvVars)
-        {
-            psi.Environment.Remove(key);
-        }
+        foreach (string arg in spec.Arguments) psi.ArgumentList.Add(arg);
+        foreach (string key in StrippedEnvVars) psi.Environment.Remove(key);
         psi.Environment["TEMP"] = tmpSubDir;
         psi.Environment["TMP"] = tmpSubDir;
         psi.Environment["CI"] = "1";
@@ -170,11 +520,9 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
         using var abortTokenCts = new CancellationTokenSource();
         using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCts.Token, overflowCts.Token, abortTokenCts.Token);
 
-        // Start stdout/stderr drain tasks BEFORE writing stdin to eliminate any pipe-buffer deadlock!
         var stdoutTask = ReadBoundedUtf8Async(proc.StandardOutput.BaseStream, spec.MaxStdoutBytes, overflowCts, null, null, ioCts.Token);
         var stderrTask = ReadBoundedUtf8Async(proc.StandardError.BaseStream, spec.MaxStderrBytes, overflowCts, spec.AbortOnStderrTokens, abortTokenCts, ioCts.Token);
 
-        // Write optional UTF-8 stdin and close immediately so CLIs never hang waiting for EOF
         try
         {
             if (spec.StdinUtf8 is not null)
@@ -201,14 +549,10 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
         }
         catch (OperationCanceledException)
         {
-            if (abortTokenCts.IsCancellationRequested)
-                abortedByToken = true;
-            else if (overflowCts.IsCancellationRequested)
-                overflowed = true;
-            else if (ct.IsCancellationRequested)
-                cancelled = true;
-            else
-                timedOut = true;
+            if (abortTokenCts.IsCancellationRequested) abortedByToken = true;
+            else if (overflowCts.IsCancellationRequested) overflowed = true;
+            else if (ct.IsCancellationRequested) cancelled = true;
+            else timedOut = true;
 
             await KillTreeAndWaitAsync(proc).ConfigureAwait(false);
         }
@@ -238,11 +582,7 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
         catch { }
 
         int? exitCode = null;
-        try
-        {
-            if (proc.HasExited) exitCode = proc.ExitCode;
-        }
-        catch { }
+        try { if (proc.HasExited) exitCode = proc.ExitCode; } catch { }
 
         sw.Stop();
         return new MagicProcessResult(
@@ -257,6 +597,172 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
             StartError: null,
             AbortedByStderrToken: abortedByToken,
             MatchedAbortToken: matchedAbortToken);
+    }
+
+    internal static string BuildCommandLine(string fileName, IReadOnlyList<string> arguments)
+    {
+        var sb = new StringBuilder(256);
+        AppendWindowsArgument(sb, fileName, forceQuote: true);
+        foreach (string arg in arguments)
+        {
+            sb.Append(' ');
+            AppendWindowsArgument(sb, arg, forceQuote: false);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Exact Microsoft CRT CommandLineToArgvW quoting rules (matching .NET PasteArguments.AppendArgument).
+    /// </summary>
+    internal static void AppendWindowsArgument(StringBuilder sb, string argument, bool forceQuote = false)
+    {
+        if (!forceQuote && argument.Length > 0 && !ContainsWhitespaceOrQuote(argument))
+        {
+            sb.Append(argument);
+            return;
+        }
+
+        sb.Append('"');
+        int idx = 0;
+        while (idx < argument.Length)
+        {
+            char c = argument[idx++];
+            if (c == '\\')
+            {
+                int numBackslash = 1;
+                while (idx < argument.Length && argument[idx] == '\\')
+                {
+                    idx++;
+                    numBackslash++;
+                }
+
+                if (idx == argument.Length)
+                {
+                    // Trailing backslashes before closing quote must be doubled
+                    sb.Append('\\', numBackslash * 2);
+                }
+                else if (argument[idx] == '"')
+                {
+                    // Backslashes preceding an embedded quote must be doubled, then escape the quote
+                    sb.Append('\\', numBackslash * 2 + 1);
+                    sb.Append('"');
+                    idx++;
+                }
+                else
+                {
+                    sb.Append('\\', numBackslash);
+                }
+            }
+            else if (c == '"')
+            {
+                sb.Append('\\');
+                sb.Append('"');
+            }
+            else
+            {
+                sb.Append(c);
+            }
+        }
+        sb.Append('"');
+    }
+
+    private static bool ContainsWhitespaceOrQuote(string s)
+    {
+        foreach (char c in s)
+        {
+            if (char.IsWhiteSpace(c) || c == '"') return true;
+        }
+        return false;
+    }
+
+    private static byte[] BuildUnicodeEnvironmentBlock(string tmpSubDir)
+    {
+        var env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (DictionaryEntry de in Environment.GetEnvironmentVariables())
+        {
+            if (de.Key is string k && !string.IsNullOrEmpty(k) && de.Value is string v)
+            {
+                env[k] = v;
+            }
+        }
+
+        foreach (string stripped in StrippedEnvVars)
+        {
+            env.Remove(stripped);
+        }
+
+        env["TEMP"] = tmpSubDir;
+        env["TMP"] = tmpSubDir;
+        env["CI"] = "1";
+        env["NO_COLOR"] = "1";
+
+        var sb = new StringBuilder(4096);
+        foreach (var (k, v) in env)
+        {
+            sb.Append(k).Append('=').Append(v).Append('\0');
+        }
+        sb.Append('\0');
+        return Encoding.Unicode.GetBytes(sb.ToString());
+    }
+
+    private static Task WaitHandleAsync(SafeFileHandle handle, CancellationToken ct)
+    {
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waitHandle = new ProcessWaitHandle(handle);
+
+        RegisteredWaitHandle? regWait = null;
+        CancellationTokenRegistration ctReg = default;
+
+        void Cleanup()
+        {
+            try { regWait?.Unregister(null); } catch { }
+            try { ctReg.Dispose(); } catch { }
+            try { waitHandle.Dispose(); } catch { }
+        }
+
+        regWait = ThreadPool.RegisterWaitForSingleObject(
+            waitHandle,
+            (_, _) =>
+            {
+                Cleanup();
+                tcs.TrySetResult(true);
+            },
+            null,
+            Timeout.Infinite,
+            executeOnlyOnce: true);
+
+        if (ct.CanBeCanceled)
+        {
+            ctReg = ct.Register(() =>
+            {
+                Cleanup();
+                tcs.TrySetCanceled(ct);
+            });
+        }
+
+        return tcs.Task;
+    }
+
+    private sealed class ProcessWaitHandle : WaitHandle
+    {
+        public ProcessWaitHandle(SafeFileHandle procHandle)
+        {
+            SafeWaitHandle = new SafeWaitHandle(procHandle.DangerousGetHandle(), ownsHandle: false);
+        }
+    }
+
+    private static async Task TerminateJobAndWaitAsync(SafeFileHandle jobHandle, SafeFileHandle procHandle)
+    {
+        if (!jobHandle.IsInvalid)
+        {
+            try { TerminateJobObject(jobHandle, 1); } catch { }
+        }
+        try
+        {
+            using var waitCts = new CancellationTokenSource(150);
+            await WaitHandleAsync(procHandle, waitCts.Token).ConfigureAwait(false);
+        }
+        catch { }
     }
 
     private static SafeFileHandle CreateKillOnCloseJob()
@@ -308,6 +814,59 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
                 proc.Kill(entireProcessTree: true);
         }
         catch { }
+    }
+
+    private static (string Text, bool Overflowed, string? MatchedAbortToken) ReadBoundedUtf8Sync(
+        Stream stream,
+        int maxBytes,
+        CancellationTokenSource overflowCts,
+        IReadOnlyList<string>? abortTokens,
+        CancellationTokenSource? abortTokenCts,
+        CancellationToken ct)
+    {
+        using var ms = new MemoryStream(Math.Min(maxBytes, 16384));
+        byte[] buffer = new byte[4096];
+        bool overflowed = false;
+        string? matchedAbortToken = null;
+        bool checkTokens = abortTokens is { Count: > 0 } && abortTokenCts is not null;
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                int read = stream.Read(buffer, 0, buffer.Length);
+                if (read <= 0) break;
+
+                int remaining = maxBytes - (int)ms.Length;
+                if (read > remaining)
+                {
+                    if (remaining > 0) ms.Write(buffer, 0, remaining);
+                    overflowed = true;
+                    overflowCts.Cancel();
+                    break;
+                }
+                ms.Write(buffer, 0, read);
+
+                if (checkTokens)
+                {
+                    string current = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                    foreach (string tok in abortTokens!)
+                    {
+                        if (!string.IsNullOrEmpty(tok) && current.Contains(tok, StringComparison.OrdinalIgnoreCase))
+                        {
+                            matchedAbortToken = tok;
+                            abortTokenCts!.Cancel();
+                            break;
+                        }
+                    }
+                    if (matchedAbortToken is not null) break;
+                }
+            }
+        }
+        catch { }
+
+        string text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+        return (text, overflowed, matchedAbortToken);
     }
 
     private static async Task<(string Text, bool Overflowed, string? MatchedAbortToken)> ReadBoundedUtf8Async(

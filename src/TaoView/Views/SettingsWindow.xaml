@@ -340,8 +340,8 @@
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,12">
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                                <Button Content="Magic 工坊" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="10,4" FontSize="12" Margin="0,0,8,0" Click="OpenMagicStudio_Click" />
-                                                <Button Content="重置布局" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="12" Click="ResetLayout_Click" />
+                                                <Button Content="Magic 工坊" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" MinHeight="28" FontSize="12" Margin="0,0,10,0" Click="OpenMagicStudio_Click" />
+                                                <Button Content="重置布局" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" MinHeight="28" FontSize="12" Click="ResetLayout_Click" />
                                             </StackPanel>
                                             <TextBlock Text="内置小组件" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
                                         </DockPanel>
@@ -475,8 +475,8 @@
                                 <!-- Agent CLI Engine Card -->
                                 <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,16">
                                     <StackPanel>
-                                        <DockPanel Margin="0,0,0,10">
-                                            <Button x:Name="BtnMagicRefreshClis" DockPanel.Dock="Right" Content="重新检测" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="12" Click="MagicRefreshClis_Click" />
+                                        <DockPanel Margin="0,0,0,12">
+                                            <Button x:Name="BtnMagicRefreshClis" DockPanel.Dock="Right" Content="重新检测" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" MinHeight="28" FontSize="12" Margin="12,0,0,0" Click="MagicRefreshClis_Click" />
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                 <TextBlock Text="本机 Agent CLI" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
                                                 <TextBlock Text="默认 agy · 自动降级" FontSize="11.5" Foreground="#73FFFFFF" Margin="8,0,0,0" VerticalAlignment="Center" />
@@ -494,9 +494,9 @@
                                             <StackPanel>
                                                 <TextBlock Text="未检测到 Agent CLI，请至少安装一个（如 agy / codex / claude）" FontSize="12" FontWeight="SemiBold" Foreground="#F2BE00" TextWrapping="Wrap" />
                                                 <WrapPanel Margin="0,8,0,0">
-                                                    <Button Content="安装 agy ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="11" Padding="8,3" Margin="0,0,6,0" Click="MagicInstallAgy_Click" />
-                                                    <Button Content="Codex ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="11" Padding="8,3" Margin="0,0,6,0" Click="MagicInstallCodex_Click" />
-                                                    <Button Content="Claude ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="11" Padding="8,3" Click="MagicInstallClaude_Click" />
+                                                    <Button Content="安装 agy ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="11.5" Padding="10,4" Margin="0,0,8,4" Click="MagicInstallAgy_Click" />
+                                                    <Button Content="Codex ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="11.5" Padding="10,4" Margin="0,0,8,4" Click="MagicInstallCodex_Click" />
+                                                    <Button Content="Claude ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="11.5" Padding="10,4" Margin="0,0,0,4" Click="MagicInstallClaude_Click" />
                                                 </WrapPanel>
                                             </StackPanel>
                                         </Border>
@@ -550,8 +550,8 @@
                                 <!-- Quick Create & Ideas -->
                                 <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,16">
                                     <StackPanel>
-                                        <DockPanel Margin="0,0,0,10">
-                                            <Button DockPanel.Dock="Right" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="14,6" Click="OpenMagicStudio_Click">
+                                        <DockPanel Margin="0,0,0,12">
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="14,6" MinHeight="30" Margin="12,0,0,0" Click="OpenMagicStudio_Click">
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                     <controls:MorphIcon IconName="Plus" IconSize="13" Foreground="#FFFFFFFF" Margin="0,0,6,0" />
                                                     <TextBlock Text="新建 Magic 小组件" FontSize="12.5" FontWeight="SemiBold" />

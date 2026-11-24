@@ -1404,8 +1404,8 @@ public partial class SettingsWindow : Window
                 Content = label,
                 Style = TryFindResource("MagicSubtleButtonStyle") as Style,
                 FontSize = 11.5,
-                Padding = new Thickness(10, 4, 10, 4),
-                Margin = new Thickness(0, 0, 6, 6)
+                Padding = new Thickness(11, 5, 11, 5),
+                Margin = new Thickness(0, 0, 8, 8)
             };
             btn.Click += (_, _) => _services.Shell.OpenMagicStudio(initialPrompt: p);
             MagicSettingsIdeasPanel.Children.Add(btn);
@@ -1470,7 +1470,7 @@ public partial class SettingsWindow : Window
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(7),
                 Padding = new Thickness(9, 4.5, 10, 4.5),
-                Margin = new Thickness(0, 0, 6, 6),
+                Margin = new Thickness(0, 0, 8, 8),
                 ToolTip = string.IsNullOrWhiteSpace(cli.DisplayPath) ? cli.StatusText : cli.DisplayPath,
                 Child = badgeContent
             };
@@ -1505,21 +1505,108 @@ public partial class SettingsWindow : Window
                 BorderBrush = RowBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(12, 9, 10, 9),
-                Margin = new Thickness(0, 0, 0, 7)
+                Padding = new Thickness(14, 11, 14, 11),
+                Margin = new Thickness(0, 0, 0, 8)
             };
 
-            var dock = new DockPanel();
+            var rowGrid = new Grid();
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            // Left: Icon + Title/Badges (ellipsis-safe for long titles) + Subtitle
+            var leftGrid = new Grid { Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center };
+            leftGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            leftGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var icon = new MorphIcon
+            {
+                IconName = string.IsNullOrWhiteSpace(entry.Icon) ? "Sparkles" : entry.Icon,
+                IconSize = 16,
+                Foreground = AccentBlueBrush,
+                Margin = new Thickness(0, 0, 11, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(icon, 0);
+            leftGrid.Children.Add(icon);
+
+            var meta = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+
+            // HorizontalAlignment=Left + Col0=* + Col1=Auto lets badges sit right next to short titles
+            // while cleanly ellipsizing long titles without ever squeezing right-side action buttons.
+            var titleLine = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
+            titleLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            titleLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var titleTb = new TextBlock
+            {
+                Text = entry.Title,
+                ToolTip = entry.Title,
+                FontSize = 13,
+                FontWeight = FontWeights.Medium,
+                Foreground = TextPrimary,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(titleTb, 0);
+            titleLine.Children.Add(titleTb);
+
+            var badges = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 0, 0)
+            };
+            badges.Children.Add(new Border
+            {
+                Background = MutedBadgeBg,
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(7, 2, 7, 2),
+                Child = new TextBlock { Text = entry.Size.ToDisplayLabel(), FontSize = 10, Foreground = TextMuted }
+            });
+            if (entry.Health == MagicHealth.Tripped)
+            {
+                badges.Children.Add(new Border
+                {
+                    Background = AmberBadgeBg,
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    Margin = new Thickness(6, 0, 0, 0),
+                    Child = new TextBlock { Text = "已隔离", FontSize = 10, Foreground = AmberTextBrush }
+                });
+            }
+            Grid.SetColumn(badges, 1);
+            titleLine.Children.Add(badges);
+
+            meta.Children.Add(titleLine);
+            meta.Children.Add(new TextBlock
+            {
+                Text = $"{entry.Provider.ToString().ToLowerInvariant()} · {entry.UpdatedUtc.ToLocalTime():MM-dd HH:mm}",
+                FontSize = 11,
+                Foreground = TextMuted,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+
+            Grid.SetColumn(meta, 1);
+            leftGrid.Children.Add(meta);
+            Grid.SetColumn(leftGrid, 0);
+            rowGrid.Children.Add(leftGrid);
+
+            // Right: Action buttons with generous breathing spacing + Toggle switch
+            var right = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
 
             var editBtn = new Button
             {
                 Content = "微调",
                 Style = (Style)FindResource("TaoGlassButtonStyle"),
-                Padding = new Thickness(9, 3, 9, 3),
-                Margin = new Thickness(0, 0, 5, 0),
-                FontSize = 11.5
+                Padding = new Thickness(12, 5, 12, 5),
+                MinHeight = 28,
+                Margin = new Thickness(0, 0, 8, 0),
+                FontSize = 12
             };
             editBtn.Click += (_, _) => _services.Shell.OpenMagicStudio(editWidgetId: entry.WidgetId);
 
@@ -1527,9 +1614,10 @@ public partial class SettingsWindow : Window
             {
                 Content = "重置",
                 Style = (Style)FindResource("TaoGlassButtonStyle"),
-                Padding = new Thickness(9, 3, 9, 3),
-                Margin = new Thickness(0, 0, 5, 0),
-                FontSize = 11.5
+                Padding = new Thickness(12, 5, 12, 5),
+                MinHeight = 28,
+                Margin = new Thickness(0, 0, 8, 0),
+                FontSize = 12
             };
             resetBtn.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(entry.WidgetId, MagicEdit.ResetState));
 
@@ -1537,9 +1625,10 @@ public partial class SettingsWindow : Window
             {
                 Content = "删除",
                 Style = (Style)FindResource("TaoDangerButtonStyle"),
-                Padding = new Thickness(9, 3, 9, 3),
-                Margin = new Thickness(0, 0, 10, 0),
-                FontSize = 11.5
+                Padding = new Thickness(12, 5, 12, 5),
+                MinHeight = 28,
+                Margin = new Thickness(0, 0, 14, 0),
+                FontSize = 12
             };
             delBtn.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(entry.WidgetId, MagicEdit.Delete));
 
@@ -1559,60 +1648,10 @@ public partial class SettingsWindow : Window
             right.Children.Add(resetBtn);
             right.Children.Add(delBtn);
             right.Children.Add(toggle);
-            DockPanel.SetDock(right, Dock.Right);
-            dock.Children.Add(right);
+            Grid.SetColumn(right, 1);
+            rowGrid.Children.Add(right);
 
-            var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
-            left.Children.Add(new MorphIcon
-            {
-                IconName = string.IsNullOrWhiteSpace(entry.Icon) ? "Sparkles" : entry.Icon,
-                IconSize = 16,
-                Foreground = AccentBlueBrush,
-                Margin = new Thickness(0, 0, 10, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-
-            var meta = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var titleLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            titleLine.Children.Add(new TextBlock
-            {
-                Text = entry.Title,
-                FontSize = 13,
-                FontWeight = FontWeights.Medium,
-                Foreground = TextPrimary,
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            titleLine.Children.Add(new Border
-            {
-                Background = MutedBadgeBg,
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(6, 1.5, 6, 1.5),
-                Margin = new Thickness(7, 0, 0, 0),
-                Child = new TextBlock { Text = entry.Size.ToDisplayLabel(), FontSize = 10, Foreground = TextMuted }
-            });
-            if (entry.Health == MagicHealth.Tripped)
-            {
-                titleLine.Children.Add(new Border
-                {
-                    Background = AmberBadgeBg,
-                    CornerRadius = new CornerRadius(6),
-                    Padding = new Thickness(6, 1.5, 6, 1.5),
-                    Margin = new Thickness(5, 0, 0, 0),
-                    Child = new TextBlock { Text = "已隔离", FontSize = 10, Foreground = AmberTextBrush }
-                });
-            }
-            meta.Children.Add(titleLine);
-            meta.Children.Add(new TextBlock
-            {
-                Text = $"{entry.Provider.ToString().ToLowerInvariant()} · {entry.UpdatedUtc.ToLocalTime():MM-dd HH:mm}",
-                FontSize = 11,
-                Foreground = TextMuted,
-                Margin = new Thickness(0, 2, 0, 0)
-            });
-
-            left.Children.Add(meta);
-            dock.Children.Add(left);
-            row.Child = dock;
+            row.Child = rowGrid;
             MagicInstalledListPanel.Children.Add(row);
         }
     }

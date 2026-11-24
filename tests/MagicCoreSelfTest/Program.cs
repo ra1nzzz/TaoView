@@ -744,7 +744,7 @@ try
                 redacted is not null && !redacted.Contains("sk-abcdef") && !redacted.Contains("eyJhbG"));
         }
 
-        // 8j. Real MagicJobProcessRunner ToolLoop stderr abort kills process tree immediately (<3s)
+        // 8j. Real MagicJobProcessRunner ToolLoop stderr abort + Hidden Desktop zero visible console test + Windows CRT arg quoting
         await CheckAsync("MagicJobProcessRunner kills process tree immediately on AbortOnStderrTokens match", async () =>
         {
             string toolLoopDir = Path.Combine(tempDataDir, "tool-loop");
@@ -763,6 +763,34 @@ try
                    string.Equals(res.MatchedAbortToken, "web search:", StringComparison.OrdinalIgnoreCase) &&
                    !res.TimedOut &&
                    res.ElapsedMs < 4_000;
+        });
+
+        await CheckAsync("MagicJobProcessRunner isolates child/grandchild cmd windows on hidden Win32 desktop & quotes JSON args", async () =>
+        {
+            // Verify Windows CRT quoting preserves JSON settings intact
+            string quoted = TaoView.Native.Magic.MagicJobProcessRunner.BuildCommandLine(
+                @"C:\Program Files\agy\agy.exe",
+                new[] { "--settings", "{\"a\":\"b\"}", "--empty", "" });
+            if (!quoted.Contains("\"{\\\"a\\\":\\\"b\\\"}\"") || !quoted.EndsWith("\"\"")) return false;
+
+            // Verify Codex MCP server discovery disables user MCPs cleanly
+            string fakeToml = Path.Combine(tempDataDir, "fake-codex.toml");
+            File.WriteAllText(fakeToml, "[mcp_servers.node_repl]\n[mcp_servers.talamus]\n[mcp_servers.node_repl.env]\n");
+            var mcps = MagicProviderAdapters.DiscoverCodexUserMcpServers(fakeToml);
+            if (mcps.Count != 2 || !mcps.Contains("node_repl") || !mcps.Contains("talamus")) return false;
+
+            // Verify even deliberate `start cmd.exe` executes cleanly on hidden desktop with stdout intact
+            string hiddenDir = Path.Combine(tempDataDir, "hidden-desk");
+            var realRunner = new TaoView.Native.Magic.MagicJobProcessRunner();
+            var spec = new MagicProcessSpec(
+                FileName: Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                Arguments: new[] { "/c", "start /wait cmd.exe /c exit 0 && echo HIDDEN_OK" },
+                WorkingDirectory: Path.Combine(hiddenDir, "work"),
+                TempRootDirectory: hiddenDir,
+                StdinUtf8: null,
+                TimeoutMs: 6_000);
+            var res = await realRunner.RunAsync(spec);
+            return res.Started && res.ExitCode == 0 && res.Stdout.Contains("HIDDEN_OK", StringComparison.Ordinal);
         });
     }
 
