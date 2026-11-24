@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using TaoView.Controls.Motion;
 using TaoView.Models;
 using TaoView.Services;
 using Brush = System.Windows.Media.Brush;
@@ -44,6 +45,7 @@ public sealed class MagicCardHost : Grid
     private bool _isVisible = true;
     private bool _isPausedByFullscreen;
     private bool _isPointerOver;
+    private bool _hasRenderedContent;
     private string? _focusedInputId;
     private int _focusedCaretIndex;
     private readonly CancellationTokenSource _cts = new();
@@ -90,7 +92,8 @@ public sealed class MagicCardHost : Grid
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (!_disposed) RenderRecoveryView("魔法面板", ex.Message);
+            System.Diagnostics.Debug.WriteLine($"[MagicCardHost] AttachInstalledAsync error: {ex}");
+            if (!_disposed) RenderRecoveryView("魔法面板", "加载组件时发生异常，请点击重试");
         }
     }
 
@@ -119,7 +122,8 @@ public sealed class MagicCardHost : Grid
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (!_disposed) RenderRecoveryView("预览失败", ex.Message);
+            System.Diagnostics.Debug.WriteLine($"[MagicCardHost] AttachPreviewAsync error: {ex}");
+            if (!_disposed) RenderRecoveryView("预览失败", "创建预览时发生异常");
         }
     }
 
@@ -270,6 +274,12 @@ public sealed class MagicCardHost : Grid
                 Grid.SetRow(pill, 1);
                 wrapper.Children.Add(pill);
                 Children.Add(wrapper);
+            }
+
+            if (!_hasRenderedContent)
+            {
+                _hasRenderedContent = true;
+                TaoMotion.PlayEnter(visual, fromOffsetX: 0, fromOffsetY: 4, fromScale: 0.99, duration: TaoDuration.Micro);
             }
 
             if (renderer.RestoredFocusTextBox != null)
@@ -468,7 +478,13 @@ public sealed class MagicCardHost : Grid
             };
 
             btnRow.Children.Add(CreateRecoveryBtn("重试", () => _ = _service.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.Retry))));
-            btnRow.Children.Add(CreateRecoveryBtn("重置", () => _ = _service.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.ResetState))));
+            var resetBtn = CreateRecoveryBtn("重置", null);
+            resetBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                TaoMotion.ArmOrExecute(resetBtn, "再点重置", () => _ = ResetRecoveryWidgetAsync(wid, resetBtn));
+            };
+            btnRow.Children.Add(resetBtn);
             btnRow.Children.Add(CreateRecoveryBtn("隐藏", () => _ = _service.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.Hide))));
             sp.Children.Add(btnRow);
         }
@@ -476,7 +492,25 @@ public sealed class MagicCardHost : Grid
         Children.Add(sp);
     }
 
-    private Button CreateRecoveryBtn(string label, Action onClick)
+    private async Task ResetRecoveryWidgetAsync(Guid wid, Button resetBtn)
+    {
+        try
+        {
+            var res = await _service.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.ResetState));
+            if (_disposed) return;
+            if (res.Outcome == MagicOutcome.Ok)
+                TaoMotion.FlashButtonFeedback(resetBtn, "已重置 ✓");
+            else
+                TaoMotion.ShakeHorizontal(resetBtn);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[MagicCardHost] ResetRecoveryWidgetAsync error: {ex}");
+            if (!_disposed) TaoMotion.ShakeHorizontal(resetBtn);
+        }
+    }
+
+    private Button CreateRecoveryBtn(string label, Action? onClick)
     {
         var btn = new Button
         {
@@ -486,11 +520,14 @@ public sealed class MagicCardHost : Grid
             Margin = new Thickness(2.5, 0, 2.5, 0),
             FontSize = 11
         };
-        btn.Click += (_, e) =>
+        if (onClick != null)
         {
-            e.Handled = true;
-            onClick();
-        };
+            btn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                onClick();
+            };
+        }
         return btn;
     }
 

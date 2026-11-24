@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using TaoView.Controls.Motion;
 using TaoView.Models;
 using TaoView.Services;
 using Brush = System.Windows.Media.Brush;
@@ -49,9 +50,17 @@ public sealed class MagicTopBarHost : Border
     private bool _disposed;
     private bool _isVisible = true;
     private bool _isPausedByFullscreen;
+    private bool _playedMountEntrance;
 
     public Guid? WidgetId => _widgetId;
     public IMagicSession? Session => _session;
+
+    public void PlayMountEntrance()
+    {
+        if (_playedMountEntrance) return;
+        _playedMountEntrance = true;
+        TaoMotion.PlayEnter(this, fromOffsetX: 0, fromOffsetY: -4, fromScale: 0.92, duration: TaoDuration.Snappy);
+    }
 
     public MagicTopBarHost(
         IMagicWidgetService service,
@@ -330,6 +339,15 @@ public sealed class MagicTopBarHost : Border
 
             case MagicNodeKind.IconButton:
                 {
+                    string iconName = string.IsNullOrWhiteSpace(node.Icon) ? "Play" : node.Icon;
+                    var iconCtrl = new MorphIcon
+                    {
+                        IconName = iconName,
+                        IconSize = 12,
+                        Foreground = ResolveTone(node.Tone, accentBrush),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
                     var btn = new Button
                     {
                         Style = TryFindResource("TaoTopBarButtonStyle") as Style,
@@ -338,20 +356,15 @@ public sealed class MagicTopBarHost : Border
                         Padding = new Thickness(0),
                         VerticalAlignment = VerticalAlignment.Center,
                         ToolTip = string.IsNullOrWhiteSpace(node.Text) ? null : node.Text,
-                        Content = new MorphIcon
-                        {
-                            IconName = string.IsNullOrWhiteSpace(node.Icon) ? "Play" : node.Icon,
-                            IconSize = 12,
-                            Foreground = ResolveTone(node.Tone, accentBrush),
-                            HorizontalAlignment = HorizontalAlignment.Center,
-                            VerticalAlignment = VerticalAlignment.Center
-                        }
+                        Content = iconCtrl
                     };
                     if (node.CanClick)
                     {
                         btn.Click += (_, e) =>
                         {
                             e.Handled = true;
+                            if (iconName.Equals("refreshcw", StringComparison.OrdinalIgnoreCase))
+                                TaoMotion.SpinOnce(iconCtrl);
                             DispatchClick(node.Id);
                         };
                     }
@@ -546,8 +559,9 @@ public sealed class MagicTopBarHost : Border
         hideMi.Click += async (_, _) => await _service.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.Hide));
         menu.Items.Add(hideMi);
 
-        var delMi = new MenuItem { Header = "移除组件", Style = dangerStyle };
-        delMi.Click += async (_, _) => await _service.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.Delete));
+        var delMi = new MenuItem { Style = dangerStyle };
+        TaoMotion.BindMenuItemConfirm(delMi, "移除组件", "再点确认移除",
+            () => _service.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.Delete)));
         menu.Items.Add(delMi);
 
         ContextMenu = menu;

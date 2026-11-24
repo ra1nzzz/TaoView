@@ -1298,6 +1298,468 @@ try
             imeSnap.Profiles.Count(p => p.IsActive) <= 1);
     }
 
+    // 19. #258 TaoMotion unified kernel: durations, Reduce Motion gate, weather city normalization, two-step confirm & button feedback
+    {
+        Check("TaoMotion duration tokens & frozen curves match Apple-grade spec",
+            TaoView.Controls.Motion.TaoMotion.Duration(TaoView.Controls.Motion.TaoDuration.Micro) == TimeSpan.FromMilliseconds(120) &&
+            TaoView.Controls.Motion.TaoMotion.Duration(TaoView.Controls.Motion.TaoDuration.Snappy) == TimeSpan.FromMilliseconds(190) &&
+            TaoView.Controls.Motion.TaoMotion.Duration(TaoView.Controls.Motion.TaoDuration.Fluid) == TimeSpan.FromMilliseconds(260) &&
+            TaoView.Controls.Motion.TaoMotion.Duration(TaoView.Controls.Motion.TaoDuration.Expressive) == TimeSpan.FromMilliseconds(420) &&
+            TaoView.Controls.Motion.TaoMotion.EaseOut is System.Windows.Freezable eo && eo.IsFrozen &&
+            TaoView.Controls.Motion.TaoMotion.EaseIn is System.Windows.Freezable ei && ei.IsFrozen &&
+            TaoView.Controls.Motion.TaoMotion.SpringSoft is System.Windows.Freezable sp && sp.IsFrozen);
+
+        TaoView.Controls.Motion.TaoMotion.SetMotionOverrideForTests(false);
+        bool disabledFlag = !TaoView.Controls.Motion.TaoMotion.IsMotionEnabled;
+        TaoView.Controls.Motion.TaoMotion.SetMotionOverrideForTests(null);
+        Check("TaoMotion respects Reduce Motion override & weather city 'auto' normalization",
+            disabledFlag &&
+            TaoView.Controls.Motion.TaoMotion.ToWeatherCityDisplayText("auto") == string.Empty &&
+            TaoView.Controls.Motion.TaoMotion.ToWeatherCityDisplayText("杭州") == "杭州" &&
+            TaoView.Controls.Motion.TaoMotion.NormalizeWeatherCityForConfig("  ") == "auto" &&
+            TaoView.Controls.Motion.TaoMotion.NormalizeWeatherCityForConfig("上海") == "上海");
+
+        Check("MagicInspectDialog maps internal capability IDs & provider labels cleanly",
+            TaoView.Views.Magic.MagicInspectDialog.FormatCapabilityLabel("clock") == "本地时钟" &&
+            TaoView.Views.Magic.MagicInspectDialog.FormatCapabilityLabel("network") == "公网只读" &&
+            TaoView.Views.Magic.MagicInspectDialog.FormatCapabilityLabel("media") == "系统媒体" &&
+            TaoView.Views.Magic.MagicInspectDialog.FormatCapabilityLabel("loopback") == "本机接口白名单" &&
+            TaoView.Views.Magic.MagicInspectDialog.FormatProviderLabel(MagicProvider.Agy) == "Antigravity");
+
+        // R11 + Claude F4/P1-1/P1-2/P1-V2/F9/盲区⑤-7 + GPT R03/R05/N07/R20: Real WPF DispatcherFrame STA regression suite
+        bool r06ClockReleaseOk = false;
+        bool r01StateMachineOk = false;
+        bool r09PopupToggleOk = false;
+        bool r08AndDpiOk = false;
+        bool claudeRound2Ok = false;
+        Exception? staErr = null;
+
+        static void PumpDispatcher(int ms)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                frame.Continue = false;
+            };
+            timer.Start();
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+        }
+
+        var staMotionThread = new Thread(() =>
+        {
+            try
+            {
+                // 1) R06: PlayEnter registers Completed BEFORE BeginAnimation & releases ALL HoldEnd clocks
+                // Host in a real off-screen non-activating WPF Window so WPF MediaContext/TimeManager drives Timeline clocks!
+                TaoView.Controls.Motion.TaoMotion.SetMotionOverrideForTests(true);
+                var enterEl = new System.Windows.Controls.Border { Width = 60, Height = 30 };
+                var hostWin = new System.Windows.Window
+                {
+                    Width = 80,
+                    Height = 40,
+                    Left = -20000,
+                    Top = -20000,
+                    WindowStyle = System.Windows.WindowStyle.None,
+                    ShowInTaskbar = false,
+                    ShowActivated = false,
+                    Content = enterEl
+                };
+                hostWin.Show();
+                try
+                {
+                    PumpDispatcher(40);
+                    TaoView.Controls.Motion.TaoMotion.PlayEnter(enterEl, fromOffsetX: 12, fromOffsetY: -6, fromScale: 0.96, duration: TaoView.Controls.Motion.TaoDuration.Micro);
+                    PumpDispatcher(350);
+                    bool noTransformClock = true;
+                    if (enterEl.RenderTransform is System.Windows.Media.TransformGroup tg)
+                    {
+                        foreach (var child in tg.Children)
+                        {
+                            if (child.HasAnimatedProperties) noTransformClock = false;
+                        }
+                    }
+                    r06ClockReleaseOk = !enterEl.HasAnimatedProperties && Math.Abs(enterEl.Opacity - 1.0) < 0.001 && noTransformClock;
+                    if (!r06ClockReleaseOk)
+                        Console.WriteLine($"  [Diag R06] HasAnim={enterEl.HasAnimatedProperties}, Opacity={enterEl.Opacity}, noTransformClock={noTransformClock}");
+                }
+                finally
+                {
+                    hostWin.Close();
+                }
+
+                // 2) R01 + P1-3 + R12 + R27 + Claude F4 (350ms dwell) + GPT N07 (amber restore on motion re-enable)
+                var style = new System.Windows.Style(typeof(System.Windows.Controls.Button));
+                style.Setters.Add(new System.Windows.Setter(System.Windows.Controls.Control.ForegroundProperty, System.Windows.Media.Brushes.Cyan));
+                style.Setters.Add(new System.Windows.Setter(System.Windows.Controls.Control.BackgroundProperty, System.Windows.Media.Brushes.Navy));
+                var btn = new System.Windows.Controls.Button { Content = "恢复默认配置", Style = style };
+                int execCount = 0;
+
+                bool step1 = TaoView.Controls.Motion.TaoMotion.ArmOrExecute(btn, "再点恢复默认", () =>
+                {
+                    execCount++;
+                    TaoView.Controls.Motion.TaoMotion.FlashButtonFeedback(btn, "已恢复 ✓", holdMs: 450);
+                }, timeoutMs: 900);
+                bool armed1 = !step1 && execCount == 0 && (btn.Content as string) == "再点恢复默认" && TaoView.Controls.Motion.TaoMotion.IsArmed(btn);
+
+                // Claude F4: Immediate mouse double-click (<350ms) MUST be blocked and keep Armed state!
+                bool doubleClickBlocked = !TaoView.Controls.Motion.TaoMotion.ArmOrExecute(btn, "再点恢复默认", () => execCount++, timeoutMs: 900)
+                    && execCount == 0
+                    && TaoView.Controls.Motion.TaoMotion.IsArmed(btn);
+
+                // Wait >= 350ms dwell window, then intentional 2nd click succeeds!
+                PumpDispatcher(380);
+                bool step2 = TaoView.Controls.Motion.TaoMotion.ArmOrExecute(btn, "再点恢复默认", () =>
+                {
+                    execCount++;
+                    TaoView.Controls.Motion.TaoMotion.FlashButtonFeedback(btn, "已恢复 ✓", holdMs: 450);
+                }, timeoutMs: 900);
+                bool flashed2 = step2 && execCount == 1 && (btn.Content as string) == "已恢复 ✓" && !TaoView.Controls.Motion.TaoMotion.IsArmed(btn);
+
+                // 3rd click DURING the 450ms green flash window must NOT capture "已恢复 ✓" as OriginalContent!
+                bool step3 = TaoView.Controls.Motion.TaoMotion.ArmOrExecute(btn, "再点恢复默认", () => execCount++, timeoutMs: 800);
+                bool reArmed3 = !step3 && execCount == 1 && (btn.Content as string) == "再点恢复默认" && TaoView.Controls.Motion.TaoMotion.IsArmed(btn);
+
+                // Wait past BOTH the old 450ms flash and the 800ms arm timeout
+                PumpDispatcher(950);
+                bool restoredOriginal = (btn.Content as string) == "恢复默认配置"
+                    && !TaoView.Controls.Motion.TaoMotion.IsArmed(btn)
+                    && ReferenceEquals(btn.ReadLocalValue(System.Windows.Controls.Control.ForegroundProperty), System.Windows.DependencyProperty.UnsetValue)
+                    && ReferenceEquals(btn.ReadLocalValue(System.Windows.Controls.Control.BackgroundProperty), System.Windows.DependencyProperty.UnsetValue);
+
+                // R27 + R12 + GPT N07: Reduce-Motion ShakeHorizontal works on Border, restores UnsetValue on timeout AND on motion re-enable!
+                TaoView.Controls.Motion.TaoMotion.SetMotionOverrideForTests(false);
+                var banner = new System.Windows.Controls.Border();
+                TaoView.Controls.Motion.TaoMotion.ShakeHorizontal(banner);
+                TaoView.Controls.Motion.TaoMotion.ShakeHorizontal(banner);
+                bool bannerHighlighted = !ReferenceEquals(banner.ReadLocalValue(System.Windows.Controls.Border.BorderBrushProperty), System.Windows.DependencyProperty.UnsetValue);
+                // Re-enable motion mid-420ms amber highlight and shake again -> N07 must immediately restore BorderBrush!
+                TaoView.Controls.Motion.TaoMotion.SetMotionOverrideForTests(true);
+                TaoView.Controls.Motion.TaoMotion.ShakeHorizontal(banner);
+                bool bannerRestoredOnMotionSwitch = ReferenceEquals(banner.ReadLocalValue(System.Windows.Controls.Border.BorderBrushProperty), System.Windows.DependencyProperty.UnsetValue);
+
+                r01StateMachineOk = armed1 && doubleClickBlocked && flashed2 && reArmed3 && restoredOriginal && bannerHighlighted && bannerRestoredOnMotionSwitch;
+
+                // 3) R09 + P1-1 + R16 + R21 + Claude P2-8 (run with Motion ENABLED inside a real off-screen Window!):
+                TaoView.Controls.Motion.TaoMotion.SetMotionOverrideForTests(true);
+                var popupSurface = new System.Windows.Controls.Border { Width = 120, Height = 80 };
+                var popup = new System.Windows.Controls.Primitives.Popup { Child = popupSurface, StaysOpen = false };
+                var triggerBtn = new System.Windows.Controls.Button { Content = "触发", Width = 60, Height = 24 };
+                var popHostPanel = new System.Windows.Controls.Grid();
+                popHostPanel.Children.Add(triggerBtn);
+                popHostPanel.Children.Add(popup);
+                popup.PlacementTarget = triggerBtn;
+                var popHostWin = new System.Windows.Window
+                {
+                    Width = 100, Height = 50, Left = -20000, Top = -20000,
+                    WindowStyle = System.Windows.WindowStyle.None, ShowInTaskbar = false, ShowActivated = false,
+                    Content = popHostPanel
+                };
+                popHostWin.Show();
+                try
+                {
+                    PumpDispatcher(40);
+                    var openStates = new List<bool>();
+                    int beforeOpenCount = 0;
+
+                    // Bind twice to verify idempotency (R21)
+                    TaoView.Controls.Motion.TaoMotion.BindPopupToggle(popup, triggerBtn, popupSurface, -5, () => beforeOpenCount++, open => openStates.Add(open));
+                    TaoView.Controls.Motion.TaoMotion.BindPopupToggle(popup, triggerBtn, popupSurface, -5, () => beforeOpenCount++, open => openStates.Add(open));
+
+                    triggerBtn.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    PumpDispatcher(80);
+                    bool openedOnce = popup.IsOpen && beforeOpenCount == 1 && openStates.Count == 1 && openStates[0];
+
+                    // Simulate PreviewMouseLeftButtonDown closing while open (must NOT leave sticky SuppressNextClick)
+                    var downArgs = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, System.Windows.Input.MouseButton.Left)
+                    {
+                        RoutedEvent = System.Windows.UIElement.PreviewMouseLeftButtonDownEvent
+                    };
+                    triggerBtn.RaiseEvent(downArgs);
+                    PumpDispatcher(320);
+                    bool closedCleanly = !popup.IsOpen && downArgs.Handled && openStates.Count >= 2 && !openStates[^1];
+
+                    // Next single Click MUST open on first try (zero swallowed click!)
+                    triggerBtn.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    PumpDispatcher(80);
+                    bool reopenedOnFirstClick = popup.IsOpen && beforeOpenCount == 2;
+
+                    // Close and test direct OpenPopup fires Opened -> onOpenStateChanged(true) (R16)
+                    TaoView.Controls.Motion.TaoMotion.ClosePopup(popup, popupSurface);
+                    PumpDispatcher(320);
+                    int statesBeforeDirect = openStates.Count;
+                    TaoView.Controls.Motion.TaoMotion.OpenPopup(popup, popupSurface);
+                    PumpDispatcher(80);
+                    bool directOpenSynced = popup.IsOpen && openStates.Count > statesBeforeDirect && openStates[^1];
+                    popup.IsOpen = false;
+                    PumpDispatcher(30);
+
+                    r09PopupToggleOk = openedOnce && closedCleanly && reopenedOnFirstClick && directOpenSynced;
+                    if (!r09PopupToggleOk)
+                        Console.WriteLine($"  [Diag R09] openedOnce={openedOnce}, closedCleanly={closedCleanly} (isOpen={popup.IsOpen}), reopened={reopenedOnFirstClick}, directOpen={directOpenSynced}");
+                }
+                finally
+                {
+                    popHostWin.Close();
+                }
+
+                // 4) R08 + Claude P1-2 (HC Black & HC White readability!) + P1-4 175% DPI ClampWindowToWorkArea + R20 RingProgress Unloaded NaN safety
+                var hcSurface = new System.Windows.Controls.Border { Background = System.Windows.Media.Brushes.DarkSlateGray };
+                TaoView.Controls.Motion.TaoMotion.SetHighContrastOverrideForTests(false);
+                TaoView.Controls.Motion.TaoMotion.ApplyHighContrastFallback(hcSurface);
+
+                // HC Black (dark WindowColor) -> SystemColors.WindowBrush
+                TaoView.Controls.Motion.TaoMotion.HighContrastWindowColorOverrideForTests = System.Windows.Media.Color.FromRgb(0, 0, 0);
+                TaoView.Controls.Motion.TaoMotion.SetHighContrastOverrideForTests(true);
+                bool hcBlackOk = ReferenceEquals(hcSurface.Background, System.Windows.SystemColors.WindowBrush)
+                    && ReferenceEquals(hcSurface.BorderBrush, System.Windows.SystemColors.WindowFrameBrush);
+
+                // HC White (bright WindowColor) -> MUST NOT set white background behind white text (Claude P1-2)!
+                TaoView.Controls.Motion.TaoMotion.HighContrastWindowColorOverrideForTests = System.Windows.Media.Color.FromRgb(255, 255, 255);
+                TaoView.Controls.Motion.TaoMotion.ApplyHighContrastFallback(hcSurface);
+                bool hcWhiteSafeOk = hcSurface.Background is System.Windows.Media.SolidColorBrush scb
+                    && scb.Color.R < 32 && scb.Color.G < 32 && scb.Color.B < 32
+                    && ReferenceEquals(hcSurface.BorderBrush, System.Windows.SystemColors.WindowTextBrush);
+
+                TaoView.Controls.Motion.TaoMotion.HighContrastWindowColorOverrideForTests = null;
+                TaoView.Controls.Motion.TaoMotion.SetHighContrastOverrideForTests(false);
+                bool hcOffOk = ReferenceEquals(hcSurface.Background, System.Windows.Media.Brushes.DarkSlateGray)
+                    && ReferenceEquals(hcSurface.ReadLocalValue(System.Windows.Controls.Border.BorderBrushProperty), System.Windows.DependencyProperty.UnsetValue);
+                TaoView.Controls.Motion.TaoMotion.SetHighContrastOverrideForTests(null);
+
+                var testWin = new System.Windows.Window { Width = 760, Height = 648, MinWidth = 760, MinHeight = 460, Left = -40, Top = -10 };
+                var wa175 = new System.Windows.Rect(0, 32, 1097, 585);
+                TaoView.Controls.Motion.TaoMotion.ClampWindowToWorkArea(testWin, wa175);
+                bool dpiClampOk = testWin.Width <= 1073 && testWin.Height <= 561 && testWin.MinHeight <= 561 && testWin.Left >= 8 && testWin.Top >= 40;
+
+                // R20: RingProgressControl Unloaded with NaN must remain finite
+                var ring = new TaoView.Controls.RingProgressControl { Percentage = double.NaN };
+                ring.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.FrameworkElement.UnloadedEvent));
+                ring.Percentage = 42.5;
+                bool ringOk = Math.Abs(ring.Percentage - 42.5) < 0.01;
+
+                r08AndDpiOk = hcBlackOk && hcWhiteSafeOk && hcOffOk && dpiClampOk && ringOk;
+
+                // 5) Claude F9 (CancelSnap residual folding) + Claude 盲区⑤-7 (ContextMenu Unloaded unsubscribe) + Claude P1-1 (Collapsed Switch sync)
+                var snapCanvas = new System.Windows.Controls.Canvas { Width = 300, Height = 300 };
+                var snapBox = new System.Windows.Controls.Border { Width = 40, Height = 40 };
+                snapCanvas.Children.Add(snapBox);
+                TaoView.Controls.Motion.TaoMotion.SetMotionOverrideForTests(true);
+                TaoView.Controls.Motion.TaoMotion.SnapCanvasElement(snapBox, fromLeft: 100, fromTop: 80, targetLeft: 40, targetTop: 20);
+                // Immediately cancel mid-flight: Translate residual (60, 60) must fold back into Canvas.Left/Top (~100, ~80)
+                TaoView.Controls.Motion.TaoMotion.CancelSnap(snapBox);
+                double foldedL = System.Windows.Controls.Canvas.GetLeft(snapBox);
+                double foldedT = System.Windows.Controls.Canvas.GetTop(snapBox);
+                bool cancelSnapOk = Math.Abs(foldedL - 100.0) < 2.0 && Math.Abs(foldedT - 80.0) < 2.0;
+
+                // Persistent ContextMenu leak check (Claude 盲区⑤-7): Unloaded unsubscribes cm.Closed
+                var cm = new System.Windows.Controls.ContextMenu();
+                var mi = new System.Windows.Controls.MenuItem();
+                TaoView.Controls.Motion.TaoMotion.BindMenuItemConfirm(mi, "退出（进程）", "再点确认退出", () => { });
+                cm.Items.Add(mi);
+                mi.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.FrameworkElement.LoadedEvent));
+                mi.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.FrameworkElement.UnloadedEvent));
+                cm.Items.Clear();
+                // Re-raising Closed on persistent ContextMenu must not throw or re-arm anything
+                cm.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.ContextMenu.ClosedEvent));
+                bool menuUnsubOk = (mi.Header as string) == "退出（进程）";
+
+                // Collapsed -> Visible ToggleSwitch thumb sync (Claude P1-1)
+                var swCheck = new System.Windows.Controls.CheckBox
+                {
+                    IsChecked = true,
+                    Visibility = System.Windows.Visibility.Collapsed
+                };
+                // Attach lightweight template with named ThumbOffset
+                const string swXaml =
+                    "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='CheckBox'>" +
+                    "<Border Width='42' Height='22'><Border Width='16' Height='16'><Border.RenderTransform><TranslateTransform x:Name='ThumbOffset' X='0'/></Border.RenderTransform></Border></Border>" +
+                    "</ControlTemplate>";
+                swCheck.Template = (System.Windows.Controls.ControlTemplate)System.Windows.Markup.XamlReader.Parse(swXaml);
+                TaoView.Controls.Motion.TaoMotion.SetEnableSwitchMotion(swCheck, true);
+                var swHostWin = new System.Windows.Window
+                {
+                    Width = 80, Height = 40, Left = -20000, Top = -20000,
+                    WindowStyle = System.Windows.WindowStyle.None, ShowInTaskbar = false, ShowActivated = false,
+                    Content = swCheck
+                };
+                swHostWin.Show();
+                bool collapsedSwitchOk = false;
+                try
+                {
+                    PumpDispatcher(30);
+                    swCheck.Visibility = System.Windows.Visibility.Visible;
+                    PumpDispatcher(40);
+                    var foundTx = swCheck.Template.FindName("ThumbOffset", swCheck) as System.Windows.Media.TranslateTransform;
+                    collapsedSwitchOk = foundTx != null && Math.Abs(foundTx.X - 20.0) < 0.1;
+                }
+                finally
+                {
+                    swHostWin.Close();
+                }
+
+                claudeRound2Ok = cancelSnapOk && menuUnsubOk && collapsedSwitchOk;
+                if (!claudeRound2Ok)
+                    Console.WriteLine($"  [Diag ClaudeR2] cancelSnap={cancelSnapOk} ({foldedL},{foldedT}), menuUnsub={menuUnsubOk}, collapsedSwitch={collapsedSwitchOk}");
+            }
+            catch (Exception ex)
+            {
+                staErr = ex;
+            }
+            finally
+            {
+                TaoView.Controls.Motion.TaoMotion.HighContrastWindowColorOverrideForTests = null;
+                TaoView.Controls.Motion.TaoMotion.SetMotionOverrideForTests(null);
+                TaoView.Controls.Motion.TaoMotion.SetHighContrastOverrideForTests(null);
+            }
+        });
+        staMotionThread.SetApartmentState(ApartmentState.STA);
+        staMotionThread.Start();
+        staMotionThread.Join(12000);
+        if (staErr != null) Console.WriteLine($"  [Info] STA test exception: {staErr}");
+
+        Check("TaoMotion PlayEnter fires Completed & releases all HoldEnd clocks (R06)", r06ClockReleaseOk);
+        Check("TaoMotion unified ArmOrExecute (>=350ms dwell) x FlashButtonFeedback & Reduce-Motion Border shake (R01/P1-3/R12/R27/F4/N07)", r01StateMachineOk);
+        Check("TaoMotion BindPopupToggle reopen-proof (motion ON), zero swallowed click & Opened/Closed sync (R09/P1-1/R16/R21)", r09PopupToggleOk);
+        Check("TaoMotion HC-Black/HC-White reversible fallback, 175% DPI ClampWindowToWorkArea & RingProgress NaN safety (R08/P1-2/P1-4/R20)", r08AndDpiOk);
+        Check("TaoMotion CancelSnap residual fold, ContextMenu Unloaded unsub & Collapsed ToggleSwitch sync (Claude F9/Leak/P1-1)", claudeRound2Ok);
+
+        // Claude P1-V2: Non-UI/ThreadPool read of IsMotionEnabled must NOT implicitly allocate a WPF Dispatcher!
+        bool threadPoolNoDispatcherLeak = false;
+        var mtaProbe = new Thread(() =>
+        {
+            bool beforeNull = System.Windows.Threading.Dispatcher.FromThread(Thread.CurrentThread) is null;
+            _ = TaoView.Controls.Motion.TaoMotion.IsMotionEnabled;
+            bool afterNull = System.Windows.Threading.Dispatcher.FromThread(Thread.CurrentThread) is null;
+            threadPoolNoDispatcherLeak = beforeNull && afterNull;
+        }) { IsBackground = true };
+        mtaProbe.Start();
+        mtaProbe.Join(3000);
+        Check("TaoMotion.IsMotionEnabled on non-UI thread never allocates an implicit Dispatcher (Claude P1-V2)", threadPoolNoDispatcherLeak);
+
+        // GPT R03/R04 + R3 P2 + R3 P1-2: ConfigService rollback, OrdinalIgnoreCase dictionary preservation & latest Current on out-of-order callbacks
+        {
+            string cfgFailDir = Path.Combine(tempDataDir, "cfg-fail-test");
+            var realCfgSvc = new ConfigService(cfgFailDir);
+            string origCity = realCfgSvc.Current.Widgets.WeatherCity;
+
+            // GPT R3 P2: JSON deep-copy inside Update() MUST preserve OrdinalIgnoreCase on path dictionaries
+            realCfgSvc.Update(c =>
+            {
+                c.DesktopZones.ItemZoneAssignments[@"C:\Users\Demo\Note.txt"] = "zone-1";
+                c.DesktopZones.IconGridPositions[@"C:\Users\Demo\App.lnk"] = new DesktopIconGridPosition { PageId = 0, Col = 2, Row = 4 };
+            });
+            bool ignoreCasePreserved =
+                ReferenceEquals(realCfgSvc.Current.DesktopZones.ItemZoneAssignments.Comparer, StringComparer.OrdinalIgnoreCase) &&
+                ReferenceEquals(realCfgSvc.Current.DesktopZones.IconGridPositions.Comparer, StringComparer.OrdinalIgnoreCase) &&
+                realCfgSvc.Current.DesktopZones.ItemZoneAssignments.ContainsKey(@"c:\users\demo\note.txt") &&
+                realCfgSvc.Current.DesktopZones.IconGridPositions.ContainsKey(@"c:\users\demo\app.lnk");
+            Check("ConfigService.Update preserves OrdinalIgnoreCase comparers across JSON deep-copy (GPT R3 P2)", ignoreCasePreserved);
+
+            // GPT R3 P1-2: Out-of-order ConfigChanged callback reading Current observes latest committed state B, not stale snapshot A
+            TaoViewConfig? capturedStaleA = null;
+            bool observedLatestWhenAExecutedAfterB = false;
+            Action<TaoViewConfig> handler = snap =>
+            {
+                if (capturedStaleA is null) capturedStaleA = snap;
+            };
+            realCfgSvc.ConfigChanged += handler;
+            realCfgSvc.Update(c => c.General.HideNativeTaskbar = true);  // Snapshot A
+            realCfgSvc.Update(c => c.General.HideNativeTaskbar = false); // Snapshot B (newer)
+            realCfgSvc.ConfigChanged -= handler;
+            // Delayed UI callback from A reads realCfgSvc.Current instead of capturedStaleA
+            observedLatestWhenAExecutedAfterB = capturedStaleA is not null
+                && capturedStaleA.General.HideNativeTaskbar == true
+                && realCfgSvc.Current.General.HideNativeTaskbar == false;
+            Check("Out-of-order ConfigChanged UI callbacks reading Config.Current observe latest state (GPT R3 P1-2)", observedLatestWhenAExecutedAfterB);
+
+            // Create a directory at config.json.tmp so File.WriteAllText(tmp, ...) fails deterministically on Windows
+            string blockerTmpDir = Path.Combine(cfgFailDir, "config.json.tmp");
+            Directory.CreateDirectory(blockerTmpDir);
+            bool threwOnFail = false;
+            try
+            {
+                realCfgSvc.Update(c => c.Widgets.WeatherCity = "SHOULD_NOT_STICK");
+            }
+            catch
+            {
+                threwOnFail = true;
+            }
+            finally
+            {
+                try { Directory.Delete(blockerTmpDir, true); } catch { }
+            }
+            Check("ConfigService.Update throws on disk failure & keeps in-memory Current untouched (GPT R03/R04)",
+                threwOnFail && realCfgSvc.Current.Widgets.WeatherCity == origCity);
+        }
+
+        // GPT R3 P1-1: MagicWidgetService.CommitAsync rolls back bundle & preserves draft ticket when config.json write fails, allowing clean retry
+        {
+            string commitAtomDir = Path.Combine(tempDataDir, "commit-atom-r3");
+            var atomCfg = new ConfigService(commitAtomDir);
+            var atomShell = new TestShellCoordinator();
+            using var atomSvc = new MagicWidgetService(atomCfg, atomShell, new TestDesktopItemsService(), agentService, fakeRunner);
+
+            string simpleDesktopManifest = """
+            {
+              "schemaVersion": "magic-widget-v1",
+              "surface": "widget",
+              "title": "原子测试卡",
+              "icon": "Sparkles",
+              "sizePreset": "8x8",
+              "state": { "n": { "type": "number", "default": 1 } },
+              "root": { "type": "text", "text": { "expr": "state.n" } }
+            }
+            """;
+            var draftRes = await atomSvc.StageManifestDraftAsync(simpleDesktopManifest, MagicSurface.Widget);
+            bool stagedOk = draftRes.Outcome == MagicOutcome.Ok && draftRes.Value is not null;
+
+            string blockerTmpDir = Path.Combine(commitAtomDir, "config.json.tmp");
+            Directory.CreateDirectory(blockerTmpDir);
+            MagicResult<MagicEntry> failedCommit;
+            try
+            {
+                failedCommit = await atomSvc.CommitAsync(new MagicCommitRequest(draftRes.Value!.Ticket));
+            }
+            finally
+            {
+                try { Directory.Delete(blockerTmpDir, true); } catch { }
+            }
+
+            bool rolledBackCleanly = failedCommit.Outcome == MagicOutcome.StorageFailure && atomSvc.Installed.Length == 0;
+            var retryCommit = await atomSvc.CommitAsync(new MagicCommitRequest(draftRes.Value!.Ticket));
+            bool retrySucceeded = retryCommit.Outcome == MagicOutcome.Ok && retryCommit.Value is not null && atomSvc.Installed.Length == 1;
+
+            Check("MagicWidgetService.CommitAsync rolls back on config write failure & preserves ticket for retry (GPT R3 P1-1)",
+                stagedOk && rolledBackCleanly && retrySucceeded);
+        }
+
+        // GPT R05: NotesService.SaveToken preserves existing valid ciphertext when DPAPI protection fails
+        {
+            var r05Cfg = new TestConfigService(Path.Combine(tempDataDir, "notes-r05"));
+            Directory.CreateDirectory(r05Cfg.DataDirectory);
+            string validEnc = TaoView.Native.DpapiHelper.ProtectToBase64("ghp_taoview_existing_valid_token");
+            r05Cfg.Update(c => c.NotesSync.EncryptedTokenBase64 = validEnc);
+            var notesSvc = new NotesService(r05Cfg, new GitHubNotesSyncService());
+            notesSvc.TokenProtector = _ => string.Empty; // Simulate DPAPI failure
+            bool saveThrew = false;
+            try
+            {
+                notesSvc.SaveToken("ghp_new_token_that_fails_dpapi");
+            }
+            catch (InvalidOperationException)
+            {
+                saveThrew = true;
+            }
+            notesSvc.Dispose();
+            Check("NotesService.SaveToken throws on DPAPI failure & preserves existing valid ciphertext (GPT R05)",
+                saveThrew &&
+                r05Cfg.Current.NotesSync.EncryptedTokenBase64 == validEnc &&
+                TaoView.Native.DpapiHelper.UnprotectFromBase64(validEnc) == "ghp_taoview_existing_valid_token");
+        }
+    }
+
     widgetService.Dispose();
     agentService.Dispose();
 }

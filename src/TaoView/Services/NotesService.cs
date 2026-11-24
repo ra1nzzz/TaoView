@@ -231,10 +231,22 @@ public sealed class NotesService : INotesService, IDisposable
         return true;
     }
 
+    internal Func<string, string> TokenProtector { get; set; } = DpapiHelper.ProtectToBase64;
+
     public void SaveToken(string? plaintextToken)
     {
         string trimmed = (plaintextToken ?? string.Empty).Trim();
-        string encrypted = string.IsNullOrEmpty(trimmed) ? string.Empty : DpapiHelper.ProtectToBase64(trimmed);
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            ClearToken();
+            return;
+        }
+
+        // GPT R05: Single DPAPI encrypt with strict non-empty guard — NEVER overwrite existing valid ciphertext on failure!
+        string encrypted = TokenProtector(trimmed);
+        if (string.IsNullOrWhiteSpace(encrypted))
+            throw new InvalidOperationException("DPAPI 加密访问令牌失败，已保留原有密钥配置。");
+
         _config.Update(cfg =>
         {
             cfg.NotesSync.EncryptedTokenBase64 = encrypted;

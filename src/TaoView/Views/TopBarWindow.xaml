@@ -44,7 +44,6 @@
                             <Button x:Name="BrandButton"
                                     Style="{StaticResource TaoTopBarButtonStyle}"
                                     Padding="8,2"
-                                    Click="BrandButton_Click"
                                     ToolTip="TaoView 空间中枢">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <controls:TaoBrandMark Width="16" Height="16" Margin="0,0,7,0" VerticalAlignment="Center" />
@@ -108,7 +107,6 @@
                             Grid.Column="1"
                             Style="{StaticResource TaoTopBarButtonStyle}"
                             Padding="12,2"
-                            Click="ClockButton_Click"
                             ToolTip="点击展开万年历与农历">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock x:Name="DateTextBlock"
@@ -210,7 +208,6 @@
                         <Button x:Name="NetworkButton"
                                 Style="{StaticResource TaoTopBarButtonStyle}"
                                 Width="28" Height="24" Padding="0" Margin="0,0,2,0"
-                                Click="NetworkButton_Click"
                                 ToolTip="网络">
                             <controls:MorphIcon x:Name="NetworkMorphIcon" IconName="Wifi" IconSize="14.5" Foreground="#E6FFFFFF" Spring="Snappy" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Button>
@@ -219,7 +216,6 @@
                         <Button x:Name="BluetoothButton"
                                 Style="{StaticResource TaoTopBarButtonStyle}"
                                 Width="28" Height="24" Padding="0" Margin="0,0,2,0"
-                                Click="BluetoothButton_Click"
                                 ToolTip="蓝牙">
                             <controls:MorphIcon x:Name="BluetoothMorphIcon" IconName="Bluetooth" IconSize="14" Foreground="#66FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Button>
@@ -228,7 +224,6 @@
                         <Button x:Name="VolumeButton"
                                 Style="{StaticResource TaoTopBarButtonStyle}"
                                 Padding="7,2" Margin="0,0,2,0"
-                                Click="VolumeButton_Click"
                                 MouseDown="VolumeButton_MouseDown"
                                 PreviewMouseWheel="VolumeButton_PreviewMouseWheel"
                                 ToolTip="滚轮直调音量 · 中键静音 · 点击展开滑块">
@@ -248,7 +243,6 @@
                         <Button x:Name="ImeButton"
                                 Style="{StaticResource TaoTopBarButtonStyle}"
                                 Padding="5,1" Margin="2,0"
-                                Click="ImeButton_Click"
                                 ToolTip="点击展开输入法列表">
                             <Border Background="#18FFFFFF" BorderBrush="#26FFFFFF" BorderThickness="1" CornerRadius="6" Padding="6,1">
                                 <TextBlock x:Name="ImeTextBlock"
@@ -263,7 +257,6 @@
                         <Button x:Name="QuickPanelButton"
                                 Style="{StaticResource TaoTopBarButtonStyle}"
                                 Width="28" Height="24" Padding="0" Margin="2,0,2,0"
-                                Click="QuickPanelButton_Click"
                                 ToolTip="快捷面板">
                             <controls:MorphIcon IconName="ControlCenter" IconSize="14.5" Foreground="#E6FFFFFF" />
                         </Button>
@@ -306,10 +299,11 @@
                VerticalOffset="6"
                StaysOpen="False"
                AllowsTransparency="True"
-               PopupAnimation="Fade"
+               PopupAnimation="None"
                Opened="BrandMenuPopup_Opened"
                Closed="BrandMenuPopup_Closed">
-            <Border Width="252"
+            <Border x:Name="BrandMenuSurface"
+                    Width="252"
                     Background="#F0161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"
@@ -358,13 +352,13 @@
                     <Button Style="{StaticResource TaoTopBarButtonStyle}" Height="32" HorizontalContentAlignment="Left" Padding="8,0" Click="MenuReattach_Click">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <controls:MorphIcon IconName="Layers" IconSize="14" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
-                            <TextBlock Text="重新附着桌面层" FontSize="12.5" Foreground="#FFFFFFFF" />
+                            <TextBlock Text="刷新桌面图层" FontSize="12.5" Foreground="#FFFFFFFF" />
                         </StackPanel>
                     </Button>
 
                     <Border Height="1" Background="#1AFFFFFF" Margin="4,6" />
 
-                    <Button Style="{StaticResource TaoDangerButtonStyle}" Height="34" Padding="10,0" Click="MenuSafeExit_Click">
+                    <Button x:Name="MenuSafeExitBtn" Style="{StaticResource TaoDangerButtonStyle}" Height="34" Padding="10,0" Click="MenuSafeExit_Click">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <controls:MorphIcon IconName="Power" IconSize="13.5" Foreground="#FFE0E2" Margin="0,0,8,0" />
                             <TextBlock Text="安全退出并恢复原生桌面" FontSize="12.5" />
@@ -381,8 +375,9 @@
                VerticalOffset="6"
                StaysOpen="False"
                AllowsTransparency="True"
-               PopupAnimation="Fade">
-            <Border Width="312"
+               PopupAnimation="None">
+            <Border x:Name="CalendarSurface"
+                    Width="312"
                     Background="#F0161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"
@@ -448,8 +443,9 @@
                VerticalOffset="6"
                StaysOpen="False"
                AllowsTransparency="True"
-               PopupAnimation="Fade">
-            <Border Width="232"
+               PopupAnimation="None">
+            <Border x:Name="VolumeSurface"
+                    Width="232"
                     Background="#F0161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"
@@ -495,8 +491,9 @@
                VerticalOffset="6"
                StaysOpen="False"
                AllowsTransparency="True"
-               PopupAnimation="Fade">
-            <Border Width="304"
+               PopupAnimation="None">
+            <Border x:Name="NetworkSurface"
+                    Width="304"
                     Background="#F0161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"
@@ -588,8 +585,9 @@
                VerticalOffset="6"
                StaysOpen="False"
                AllowsTransparency="True"
-               PopupAnimation="Fade">
-            <Border Width="304"
+               PopupAnimation="None">
+            <Border x:Name="BluetoothSurface"
+                    Width="304"
                     Background="#F0161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"
@@ -625,7 +623,7 @@
                                     Width="26" Height="24" Padding="0"
                                     ToolTip="刷新蓝牙设备"
                                     Click="BtRefreshBtn_Click">
-                                <controls:MorphIcon IconName="RefreshCw" IconSize="12.5" Foreground="#B3FFFFFF" />
+                                <controls:MorphIcon x:Name="BtRefreshIcon" IconName="RefreshCw" IconSize="12.5" Foreground="#B3FFFFFF" />
                             </Button>
                         </StackPanel>
                     </Grid>
@@ -692,8 +690,9 @@
                VerticalOffset="6"
                StaysOpen="False"
                AllowsTransparency="True"
-               PopupAnimation="Fade">
-            <Border Width="320"
+               PopupAnimation="None">
+            <Border x:Name="QuickPanelSurface"
+                    Width="320"
                     Background="#F0161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"
@@ -779,7 +778,7 @@
                                 </Border>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                     <TextBlock Text="截图" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
-                                    <TextBlock Text="屏幕捕获" FontSize="10.5" Foreground="#99FFFFFF" Margin="0,1,0,0" />
+                                    <TextBlock Text="区域捕获" FontSize="10.5" Foreground="#99FFFFFF" Margin="0,1,0,0" />
                                 </StackPanel>
                             </Grid>
                         </Button>
@@ -801,7 +800,7 @@
                                 </Border>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                     <TextBlock Text="系统快捷" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
-                                    <TextBlock Text="控制中心" FontSize="10.5" Foreground="#99FFFFFF" Margin="0,1,0,0" />
+                                    <TextBlock Text="Windows 控制面板" FontSize="10.5" Foreground="#99FFFFFF" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
                                 </StackPanel>
                             </Grid>
                         </Button>
@@ -898,7 +897,7 @@
                         <Button Grid.Column="4" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="8,6" Click="QpTaoSettings_Click" ToolTip="TaoView 设置中心">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <controls:MorphIcon IconName="SlidersHorizontal" IconSize="12.5" Foreground="#FFFFFFFF" Margin="0,0,5,0" />
-                                <TextBlock Text="TaoView" FontSize="11.5" />
+                                <TextBlock Text="设置中心" FontSize="11.5" />
                             </StackPanel>
                         </Button>
                     </Grid>
@@ -913,8 +912,9 @@
                VerticalOffset="6"
                StaysOpen="False"
                AllowsTransparency="True"
-               PopupAnimation="Fade">
-            <Border Width="272"
+               PopupAnimation="None">
+            <Border x:Name="ImeSurface"
+                    Width="272"
                     Background="#F0161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"

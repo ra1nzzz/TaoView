@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using TaoView.Controls;
+using TaoView.Controls.Motion;
 using TaoView.Models;
 using TaoView.Native;
 using Brush = System.Windows.Media.Brush;
@@ -53,7 +54,11 @@ public sealed class MagicReaConsentDialog : Window
         ResizeMode = ResizeMode.NoResize;
         Topmost = true;
         ShowInTaskbar = false;
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
         FontFamily = TryFindResource("TaoFontFamily") as System.Windows.Media.FontFamily;
+        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; Choice = ReaConsentChoice.Cancel; Close(); } };
 
         var root = new StackPanel();
 
@@ -192,7 +197,7 @@ public sealed class MagicReaConsentDialog : Window
 
         root.Children.Add(footer);
 
-        Content = new Border
+        var shellBorder = new Border
         {
             Margin = new Thickness(12),
             Background = Freeze(Color.FromArgb(0xF2, 0x16, 0x16, 0x18)),
@@ -202,6 +207,13 @@ public sealed class MagicReaConsentDialog : Window
             Padding = new Thickness(18, 16, 18, 16),
             Effect = TryFindResource("TaoPopupShadow") as System.Windows.Media.Effects.Effect,
             Child = root
+        };
+        TaoMotion.ApplyHighContrastFallback(shellBorder);
+        Content = shellBorder;
+        Loaded += (_, _) =>
+        {
+            TaoMotion.ClampWindowToWorkArea(this);
+            TaoMotion.PlayEnter(shellBorder, fromOffsetX: 0, fromOffsetY: -6, fromScale: 0.975, duration: TaoDuration.Snappy);
         };
     }
 

@@ -24,21 +24,35 @@
         <!-- Unified 1:1 Micro-Grid Desktop Canvas (Open Left Bare Icons + Center Whitespace + Right Cards) -->
         <Canvas x:Name="DesktopCanvas" Background="Transparent" ClipToBounds="True" />
 
-        <!-- Minimalist Multi-Page Pill Indicator (12 DIP above Dock safe area) -->
-        <StackPanel x:Name="PageIndicatorPanel"
-                    Orientation="Horizontal"
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Bottom"
-                    Margin="0,0,0,104"
-                    Visibility="Collapsed" />
+        <!-- Minimalist Multi-Page Sliding Pill Indicator (12 DIP above Dock safe area) -->
+        <Grid x:Name="PageIndicatorHost"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Bottom"
+              Margin="0,0,0,104"
+              Visibility="Collapsed">
+            <StackPanel x:Name="PageIndicatorPanel" Orientation="Horizontal" VerticalAlignment="Center" />
+            <Border x:Name="PageIndicatorActivePill"
+                    Width="18" Height="6"
+                    CornerRadius="3"
+                    Background="#CCFFFFFF"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Center"
+                    IsHitTestVisible="False">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="PageIndicatorPillTx" X="0" />
+                </Border.RenderTransform>
+            </Border>
+        </Grid>
 
         <!-- Expanded 17x17 (295x295 DIP) FileCard Popover Overlay -->
         <Popup x:Name="FileCardPopup"
                Placement="Relative"
                StaysOpen="False"
                AllowsTransparency="True"
-               PopupAnimation="Fade">
-            <Border Width="295" Height="295"
+               PopupAnimation="None">
+            <Border x:Name="FileCardPopupSurface"
+                    Width="295" Height="295"
+                    Margin="14"
                     Background="#F0161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"
@@ -124,8 +138,10 @@
                Placement="Relative"
                StaysOpen="False"
                AllowsTransparency="True"
-               PopupAnimation="Fade">
-            <Border Width="295" MaxHeight="340"
+               PopupAnimation="None">
+            <Border x:Name="NotesHistorySurface"
+                    Width="295" MaxHeight="340"
+                    Margin="14"
                     Background="#F0161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"
@@ -186,7 +202,7 @@
                                         Width="22" Height="22" Padding="0" Margin="4,0,0,0"
                                         ToolTip="立即同步 GitHub 私有仓库"
                                         Click="NotesHistorySyncBtn_Click">
-                                    <controls:MorphIcon IconName="RefreshCw" IconSize="11.5" Foreground="#3D7FFF" />
+                                    <controls:MorphIcon x:Name="NotesHistorySyncIcon" IconName="RefreshCw" IconSize="11.5" Foreground="#3D7FFF" />
                                 </Button>
                             </StackPanel>
                             <TextBlock x:Name="NotesHistorySyncStatusText"
@@ -207,8 +223,9 @@
                VerticalOffset="6"
                StaysOpen="False"
                AllowsTransparency="True"
-               PopupAnimation="Fade">
-            <Border Width="228"
+               PopupAnimation="None">
+            <Border x:Name="MagicCreatorAgentSurface"
+                    Width="228"
                     Background="#F0161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"
@@ -223,7 +240,7 @@
                                 Width="22" Height="22" Padding="0"
                                 ToolTip="重新检测"
                                 Click="MagicCreatorRefreshClis_Click">
-                            <controls:MorphIcon IconName="RefreshCw" IconSize="11.5" Foreground="#B3FFFFFF" />
+                            <controls:MorphIcon x:Name="MagicCreatorRefreshIcon" IconName="RefreshCw" IconSize="11.5" Foreground="#B3FFFFFF" />
                         </Button>
                         <TextBlock Text="选择生成引擎" FontSize="11.5" FontWeight="SemiBold" Foreground="#B3FFFFFF" VerticalAlignment="Center" />
                     </DockPanel>

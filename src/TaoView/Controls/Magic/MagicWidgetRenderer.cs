@@ -6,6 +6,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using TaoView.Controls.Motion;
 using TaoView.Models;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
@@ -274,7 +275,7 @@ public sealed class MagicWidgetRenderer
             Background = SubCardFill,
             BorderBrush = SubCardBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(8),
             Padding = new Thickness(pad),
             Child = child
         };
@@ -593,6 +594,14 @@ public sealed class MagicWidgetRenderer
             _ => "TaoGlassButtonStyle"
         };
 
+        string iconName = string.IsNullOrWhiteSpace(node.Icon) ? "Sparkles" : node.Icon;
+        var iconCtrl = new MorphIcon
+        {
+            IconName = iconName,
+            IconSize = 13.5,
+            Foreground = node.Tone == MagicTone.Primary ? PrimaryBrush : ResolveToneBrush(node.Tone, accent)
+        };
+
         var btn = new Button
         {
             Style = TryFindStyle(styleKey),
@@ -601,18 +610,17 @@ public sealed class MagicWidgetRenderer
             Padding = new Thickness(0),
             ToolTip = string.IsNullOrWhiteSpace(node.Text) ? node.ActionHint : node.Text,
             IsEnabled = node.CanClick,
-            Content = new MorphIcon
-            {
-                IconName = string.IsNullOrWhiteSpace(node.Icon) ? "Sparkles" : node.Icon,
-                IconSize = 13.5,
-                Foreground = node.Tone == MagicTone.Primary ? PrimaryBrush : ResolveToneBrush(node.Tone, accent)
-            }
+            Content = iconCtrl
         };
 
         string id = node.Id;
+        bool isRefreshIcon = iconName.Equals("RefreshCw", StringComparison.OrdinalIgnoreCase)
+            || iconName.Equals("RefreshCcw", StringComparison.OrdinalIgnoreCase)
+            || iconName.Equals("RotateCw", StringComparison.OrdinalIgnoreCase);
         btn.Click += (_, e) =>
         {
             e.Handled = true;
+            if (isRefreshIcon) TaoMotion.SpinOnce(iconCtrl);
             _onAction(id, MagicTrigger.Click, null, null, null);
         };
         return btn;
@@ -910,12 +918,14 @@ public sealed class MagicWidgetRenderer
             rowBorder.MouseEnter += (_, _) =>
             {
                 rowBorder.Background = HoverFill;
-                if (removeBtn != null) removeBtn.Opacity = 1.0;
+                if (removeBtn != null)
+                    TaoMotion.FadeTo(removeBtn, 1.0, TaoDuration.Micro);
             };
             rowBorder.MouseLeave += (_, _) =>
             {
                 rowBorder.Background = Brushes.Transparent;
-                if (removeBtn != null) removeBtn.Opacity = 0.0;
+                if (removeBtn != null)
+                    TaoMotion.FadeTo(removeBtn, 0.0, TaoDuration.Micro);
             };
 
             root.Children.Add(rowBorder);

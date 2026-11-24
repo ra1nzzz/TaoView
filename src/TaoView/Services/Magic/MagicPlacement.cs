@@ -30,12 +30,30 @@ internal static class MagicPlacement
         string? excludeCardId = null)
     {
         var (spanCols, spanRows) = size.ToGridSpan();
-        double u = Math.Clamp(cfg.DesktopZones.MicroGridUnitDip, 14.0, 22.0);
+        double cfgU = Math.Clamp(cfg.DesktopZones.MicroGridUnitDip, 14.0, 22.0);
         double topOffset = cfg.TopBar.Enabled ? cfg.TopBar.Height : 0.0;
         double canvasW = Math.Max(640, display.BoundsDip.Width);
         double canvasH = Math.Max(420, display.BoundsDip.Height - topOffset);
+
+        // Carbon P1-R2-1: Sync neededRows calculation with WidgetsWindow.ComputeGridMetrics()
+        int maxActiveEndRow = 26;
+        foreach (var c in cfg.Widgets.Cards)
+        {
+            if (!c.Enabled) continue;
+            int sr = Math.Clamp(c.SpanRows > 0 ? c.SpanRows : 8, 4, 30);
+            maxActiveEndRow = Math.Max(maxActiveEndRow, Math.Max(0, c.Row) + sr);
+        }
+        foreach (var fc in cfg.DesktopZones.FileCards)
+        {
+            maxActiveEndRow = Math.Max(maxActiveEndRow, Math.Max(0, fc.Row) + Math.Max(8, fc.SpanRows));
+        }
+        int neededRows = Math.Clamp(maxActiveEndRow, 26, 36);
+        double availH = Math.Max(360.0, canvasH - MarginTop - MarginBottom);
+        double maxFitU = availH / neededRows;
+        double u = Math.Clamp(Math.Min(cfgU, maxFitU), 12.0, 22.0);
+
         int totalCols = Math.Max(48, (int)Math.Floor((canvasW - MarginLeft - MarginRight) / u));
-        int totalRows = Math.Max(36, (int)Math.Floor((canvasH - MarginTop - MarginBottom) / u));
+        int totalRows = Math.Max(neededRows, (int)Math.Floor(availH / u));
 
         // Build preferred right-to-left column slots: [totalCols-17, totalCols-35, totalCols-53, ...]
         var candidateCols = new List<int>();

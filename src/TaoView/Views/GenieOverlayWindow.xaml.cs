@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
+using TaoView.Controls.Motion;
 using TaoView.Models;
 using TaoView.Native;
 using TaoView.Services;
@@ -62,6 +63,7 @@ public partial class GenieOverlayWindow : Window
     private void StartGenieAnimation(GenieAnimationRequest req)
     {
         StopAndCleanup();
+        if (!TaoMotion.IsMotionEnabled) return;
 
         var primary = _services.Shell.PrimaryDisplay.BoundsDip;
         if (primary.Width <= 0 || primary.Height <= 0)

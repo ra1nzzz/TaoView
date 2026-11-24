@@ -10,6 +10,7 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using TaoView.Controls;
 using TaoView.Controls.Magic;
+using TaoView.Controls.Motion;
 using TaoView.Models;
 using TaoView.Native;
 using TaoView.Services;
@@ -45,6 +46,10 @@ public partial class DockWindow : Window
     private string _lastDockSignature = string.Empty;
     private readonly List<(Guid WidgetId, MagicGifImage Gif)> _magicGifImages = new();
     private readonly HashSet<Guid> _userPausedMagicDockIds = new();
+    private readonly HashSet<Guid> _knownMagicDockIds = new();
+    private bool _hasInitializedMagicDock;
+    private double _tooltipCurrentX;
+    private bool _hasTooltipX;
 
     private Border? _startTileBorder;
     private Border? _trayTileBorder;
@@ -137,7 +142,7 @@ public partial class DockWindow : Window
         base.OnClosed(e);
     }
 
-    private void OnConfigChanged(TaoViewConfig cfg) => Dispatcher.BeginInvoke(() =>
+    private void OnConfigChanged(TaoViewConfig _) => Dispatcher.BeginInvoke(() =>
     {
         ApplyDisplayAndConfig();
         RebuildDockItems();
@@ -261,6 +266,7 @@ public partial class DockWindow : Window
             new Point(0, 0), new Point(0, 1));
         grad.Freeze();
         DockPillBorder.Background = grad;
+        TaoMotion.ApplyHighContrastFallback(DockPillBorder);
     }
 
     private string ComputeDockSignature(DockSettings dock, IReadOnlyList<WindowItem> running, IReadOnlyList<MagicEntry> magicDockItems)
@@ -400,17 +406,24 @@ public partial class DockWindow : Window
         }
 
         // ===== 3B. MAGIC PANEL DOCK ITEMS / ANIMATED GIF DECORATIONS (max 4, integrated into cosine-wave physics!) =====
+        var nextMagicDockIds = new HashSet<Guid>();
         if (magicDockItems.Count > 0)
         {
             if (DockItemsPanel.Children.Count > 0)
             {
                 DockItemsPanel.Children.Add(CreateDivider(iconSize));
             }
-            foreach (var magicItem in magicDockItems)
+            for (int mi = 0; mi < magicDockItems.Count; mi++)
             {
-                AddMagicDockSlot(magicItem, iconSize, prevScales);
+                var magicItem = magicDockItems[mi];
+                nextMagicDockIds.Add(magicItem.WidgetId);
+                bool isNewlyAdded = _hasInitializedMagicDock && !_knownMagicDockIds.Contains(magicItem.WidgetId);
+                AddMagicDockSlot(magicItem, mi, magicDockItems.Count, iconSize, prevScales, isNewlyAdded);
             }
         }
+        _knownMagicDockIds.Clear();
+        foreach (var id in nextMagicDockIds) _knownMagicDockIds.Add(id);
+        _hasInitializedMagicDock = true;
 
         // ===== 4. SYSTEM SHORTCUTS (This PC + Recycle Bin) + RIGHT TAIL NATIVE TRAY VIEWER =====
         bool hasRightCluster = dock.ShowSystemShortcuts || dock.ShowTrayButton;
@@ -842,8 +855,12 @@ public partial class DockWindow : Window
             bool isStandalone = slot.PrimaryWindow?.IsStandaloneApp == true;
 
             menu.Items.Add(new Separator { Style = sepStyle });
-            var quitItem = new MenuItem { Header = "退出（进程）", Style = dangerStyle };
-            quitItem.Click += (_, _) => _services.Windows.QuitRunningWindows(hwndsSnapshot, isStandalone);
+            var quitItem = new MenuItem { Style = dangerStyle };
+            TaoMotion.BindMenuItemConfirm(
+                quitItem,
+                "退出（进程）",
+                "再点确认退出",
+                () => _services.Windows.QuitRunningWindows(hwndsSnapshot, isStandalone));
             menu.Items.Add(quitItem);
             menu.Items.Add(new Separator { Style = sepStyle });
         }
@@ -960,6 +977,7 @@ public partial class DockWindow : Window
 
     private void TriggerBounce(DockSlot slot)
     {
+        if (!TaoMotion.IsMotionEnabled) return;
         slot.BounceStartSec = _animClock.Elapsed.TotalSeconds;
         StartPhysicsLoop();
     }
@@ -1026,7 +1044,8 @@ public partial class DockWindow : Window
 
         var dockCfg = _services.Config.Current.Dock;
         double iconSize = Math.Clamp(dockCfg.IconSize, 36, 64);
-        double maxScale = dockCfg.EnableMagnification ? Math.Clamp(dockCfg.MagnificationScale, 1.0, 1.75) : 1.0;
+        bool motionOn = TaoMotion.IsMotionEnabled;
+        double maxScale = (motionOn && dockCfg.EnableMagnification) ? Math.Clamp(dockCfg.MagnificationScale, 1.0, 1.75) : 1.0;
         double waveRadius = iconSize * 2.45;
         double lerpFactor = Math.Min(1.0, dt * 18.0);
 
@@ -1049,7 +1068,7 @@ public partial class DockWindow : Window
                     closestSlot = slot;
                 }
 
-                if (dockCfg.EnableMagnification && dist < waveRadius)
+                if (motionOn && dockCfg.EnableMagnification && dist < waveRadius)
                 {
                     double wave = 0.5 * (1.0 + Math.Cos(Math.PI * dist / waveRadius));
                     targetScale = 1.0 + (maxScale - 1.0) * wave;
@@ -1057,24 +1076,35 @@ public partial class DockWindow : Window
             }
 
             slot.TargetScale = targetScale;
-            double diff = targetScale - slot.CurrentScale;
-            if (Math.Abs(diff) > 0.0015)
+            if (!motionOn)
             {
-                slot.CurrentScale += diff * lerpFactor;
-                anyMoving = true;
+                slot.CurrentScale = 1.0;
+                slot.BounceStartSec = -10.0;
             }
             else
             {
-                slot.CurrentScale = targetScale;
+                double diff = targetScale - slot.CurrentScale;
+                if (Math.Abs(diff) > 0.0015)
+                {
+                    slot.CurrentScale += diff * lerpFactor;
+                    anyMoving = true;
+                }
+                else
+                {
+                    slot.CurrentScale = targetScale;
+                }
             }
 
             double bounceY = 0.0;
-            double bounceAge = now - slot.BounceStartSec;
-            if (bounceAge >= 0 && bounceAge < 0.36)
+            if (motionOn)
             {
-                double t = bounceAge / 0.36;
-                bounceY = -Math.Sin(t * Math.PI) * 13.0 * (1.0 - t * 0.35);
-                anyMoving = true;
+                double bounceAge = now - slot.BounceStartSec;
+                if (bounceAge >= 0 && bounceAge < 0.36)
+                {
+                    double t = bounceAge / 0.36;
+                    bounceY = -Math.Sin(t * Math.PI) * 13.0 * (1.0 - t * 0.35);
+                    anyMoving = true;
+                }
             }
 
             double s = slot.CurrentScale;
@@ -1082,13 +1112,16 @@ public partial class DockWindow : Window
             slot.Scale.ScaleY = s;
 
             double extraFactor = s - 1.0;
-            slot.Container.Width = slot.BaseSlotWidth + iconSize * extraFactor * 0.85;
+            double desiredW = slot.BaseSlotWidth + iconSize * extraFactor * 0.85;
+            if (Math.Abs(slot.Container.Width - desiredW) > 0.05)
+                slot.Container.Width = desiredW;
             slot.Translate.Y = -(extraFactor * iconSize * 0.14) + bounceY;
 
             double normGlow = maxScale > 1.01 ? Math.Clamp(extraFactor / (maxScale - 1.0), 0.0, 1.0) : 0.0;
             slot.HoverGlow.Opacity = normGlow * 0.65;
         }
 
+        bool tooltipMoving = false;
         if (_isPointerOverDock && closestSlot != null && closestDist < iconSize * 0.9 && !_isNativeTrayVisible)
         {
             if (_hoveredSlot != closestSlot)
@@ -1097,7 +1130,7 @@ public partial class DockWindow : Window
                 HoverTooltipText.Text = closestSlot.Label;
                 HoverTooltipBorder.Opacity = 1.0;
             }
-            PositionTooltipOver(closestSlot);
+            tooltipMoving = PositionTooltipOver(closestSlot, dt);
         }
         else if ((!_isPointerOverDock || _isNativeTrayVisible) && _hoveredSlot != null)
         {
@@ -1105,19 +1138,19 @@ public partial class DockWindow : Window
             HideTooltip();
         }
 
-        if (!_isPointerOverDock && !anyMoving)
+        if (!motionOn || (!anyMoving && !tooltipMoving))
         {
             StopPhysicsLoop();
         }
     }
 
-    private void PositionTooltipOver(DockSlot slot)
+    private bool PositionTooltipOver(DockSlot slot, double dt)
     {
         try
         {
             var dock = _services.Config.Current.Dock;
             double iconSize = Math.Clamp(dock.IconSize, 36, 64);
-            double maxScale = dock.EnableMagnification ? Math.Clamp(dock.MagnificationScale, 1.0, 1.75) : 1.0;
+            double maxScale = (TaoMotion.IsMotionEnabled && dock.EnableMagnification) ? Math.Clamp(dock.MagnificationScale, 1.0, 1.75) : 1.0;
             double bottomMargin = Math.Max(4, dock.BottomMargin);
             double desiredBottom = Math.Round(iconSize * maxScale + 20);
             if (ActualHeight > 44)
@@ -1132,20 +1165,41 @@ public partial class DockWindow : Window
             Point centerInSlide = slot.IconTile.TranslatePoint(new Point(slot.IconTile.ActualWidth * 0.5, 0), DockSlideContainer);
             double tipWidth = HoverTooltipBorder.ActualWidth;
             if (tipWidth <= 0) tipWidth = 90;
-            HoverTooltipTranslate.X = centerInSlide.X - tipWidth * 0.5;
+            double targetX = centerInSlide.X - tipWidth * 0.5;
+            bool moving = false;
+            if (!_hasTooltipX || !TaoMotion.IsMotionEnabled)
+            {
+                _tooltipCurrentX = targetX;
+                _hasTooltipX = true;
+            }
+            else
+            {
+                double alpha = 1.0 - Math.Exp(-22.0 * Math.Clamp(dt, 0.001, 0.05));
+                _tooltipCurrentX += (targetX - _tooltipCurrentX) * alpha;
+                if (Math.Abs(targetX - _tooltipCurrentX) < 0.5)
+                    _tooltipCurrentX = targetX;
+                else
+                    moving = true;
+            }
+            HoverTooltipTranslate.X = _tooltipCurrentX;
+            return moving;
         }
         catch
         {
             // Layout not ready yet
+            return false;
         }
     }
 
     private void HideTooltip()
     {
         HoverTooltipBorder.Opacity = 0;
+        _hasTooltipX = false;
     }
 
     // ==================== Smart Auto-Hide & Peek ====================
+
+    private int _autoHideToken;
 
     private void UpdateAutoHideVisualState(bool instant = false)
     {
@@ -1162,29 +1216,49 @@ public partial class DockWindow : Window
         _isSlidOut = shouldHide;
         SyncMagicGifPauseStates();
 
+        int token = ++_autoHideToken;
         double targetY = shouldHide ? (Math.Clamp(_services.Config.Current.Dock.IconSize, 36, 64) + 46) : 0;
+        double targetOpacity = shouldHide ? 0.0 : 1.0;
         PeekTriggerStrip.Visibility = shouldHide ? Visibility.Visible : Visibility.Collapsed;
 
-        if (instant)
+        if (instant || !TaoMotion.IsMotionEnabled)
         {
             DockSlideTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+            DockSlideContainer.BeginAnimation(OpacityProperty, null);
             DockSlideTranslate.Y = targetY;
-            DockSlideContainer.Opacity = shouldHide ? 0.0 : 1.0;
+            DockSlideContainer.Opacity = targetOpacity;
             return;
         }
 
-        var slideAnim = new DoubleAnimation(targetY, TimeSpan.FromMilliseconds(220))
+        var slideAnim = new DoubleAnimation(targetY, TaoMotion.Duration(TaoDuration.Fluid))
         {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            EasingFunction = shouldHide ? TaoMotion.EaseIn : TaoMotion.EaseOut
         };
-        var fadeAnim = new DoubleAnimation(shouldHide ? 0.0 : 1.0, TimeSpan.FromMilliseconds(180));
-        DockSlideTranslate.BeginAnimation(TranslateTransform.YProperty, slideAnim);
-        DockSlideContainer.BeginAnimation(OpacityProperty, fadeAnim);
+        slideAnim.Completed += (_, _) =>
+        {
+            if (_autoHideToken != token) return;
+            DockSlideTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+            DockSlideTranslate.Y = targetY;
+        };
+
+        var fadeAnim = new DoubleAnimation(targetOpacity, TaoMotion.Duration(TaoDuration.Snappy))
+        {
+            EasingFunction = shouldHide ? TaoMotion.EaseIn : TaoMotion.EaseOut
+        };
+        fadeAnim.Completed += (_, _) =>
+        {
+            if (_autoHideToken != token) return;
+            DockSlideContainer.BeginAnimation(OpacityProperty, null);
+            DockSlideContainer.Opacity = targetOpacity;
+        };
+
+        DockSlideTranslate.BeginAnimation(TranslateTransform.YProperty, slideAnim, HandoffBehavior.SnapshotAndReplace);
+        DockSlideContainer.BeginAnimation(OpacityProperty, fadeAnim, HandoffBehavior.SnapshotAndReplace);
     }
 
     // ==================== Magic Panel Dock Item & GIF Slot ====================
 
-    private void AddMagicDockSlot(MagicEntry entry, double iconSize, Dictionary<string, double> prevScales)
+    private void AddMagicDockSlot(MagicEntry entry, int index, int totalCount, double iconSize, Dictionary<string, double> prevScales, bool playIntroBounce)
     {
         string slotKey = $"magic:{entry.WidgetId:N}";
         double slotBaseWidth = Math.Max(iconSize + 14.5, 62.5);
@@ -1330,7 +1404,10 @@ public partial class DockWindow : Window
                     await session.DispatchAsync(new MagicInput(snap.Revision, snap.Sequence, clickNodeId, MagicTrigger.Click));
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[TaoView] Magic Dock click failed ({wid:N}): {ex.Message}");
+            }
         };
 
         var menu = new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
@@ -1348,15 +1425,21 @@ public partial class DockWindow : Window
             new MagicChangeRequest(wid, MagicEdit.ToggleDockFrame, DockFrameStyle: nextStyle));
         menu.Items.Add(toggleFrameMi);
 
-        var moveLeftMi = new MenuItem { Header = "向左移动", Style = itemStyle };
-        moveLeftMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(
-            new MagicChangeRequest(wid, MagicEdit.MoveOrder, OrderDelta: -1));
-        menu.Items.Add(moveLeftMi);
+        if (totalCount > 1 && index > 0)
+        {
+            var moveLeftMi = new MenuItem { Header = "向左移动", Style = itemStyle };
+            moveLeftMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(
+                new MagicChangeRequest(wid, MagicEdit.MoveOrder, OrderDelta: -1));
+            menu.Items.Add(moveLeftMi);
+        }
 
-        var moveRightMi = new MenuItem { Header = "向右移动", Style = itemStyle };
-        moveRightMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(
-            new MagicChangeRequest(wid, MagicEdit.MoveOrder, OrderDelta: 1));
-        menu.Items.Add(moveRightMi);
+        if (totalCount > 1 && index < totalCount - 1)
+        {
+            var moveRightMi = new MenuItem { Header = "向右移动", Style = itemStyle };
+            moveRightMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(
+                new MagicChangeRequest(wid, MagicEdit.MoveOrder, OrderDelta: 1));
+            menu.Items.Add(moveRightMi);
+        }
 
         if (gifControl != null && gifControl.IsAnimated)
         {
@@ -1382,14 +1465,22 @@ public partial class DockWindow : Window
         hideMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.Hide));
         menu.Items.Add(hideMi);
 
-        var delMi = new MenuItem { Header = "移除组件", Style = dangerStyle };
-        delMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.Delete));
+        var delMi = new MenuItem { Style = dangerStyle };
+        TaoMotion.BindMenuItemConfirm(
+            delMi,
+            "移除组件",
+            "再点确认移除",
+            () => _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.Delete)));
         menu.Items.Add(delMi);
 
         container.ContextMenu = menu;
 
         _slots.Add(slot);
         DockItemsPanel.Children.Add(container);
+        if (playIntroBounce && TaoMotion.IsMotionEnabled)
+        {
+            TriggerBounce(slot);
+        }
     }
 
     private void SyncMagicGifPauseStates()

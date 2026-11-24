@@ -4,9 +4,11 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using TaoView.Controls;
 using TaoView.Controls.Magic;
+using TaoView.Controls.Motion;
 using TaoView.Models;
 using TaoView.Native;
 using TaoView.Services;
@@ -64,6 +66,14 @@ public partial class MagicStudioWindow : Window
         InitializeComponent();
 
         ModalNoiseLayer.Background = FrostedNoiseHelper.NoiseBrush;
+        TaoMotion.ApplyHighContrastFallback(StudioRootBorder);
+
+        Loaded += (_, _) =>
+        {
+            ClampToWorkArea();
+            TaoMotion.PlayEnter(StudioRootBorder, fromOffsetX: 0, fromOffsetY: -6, fromScale: 0.975, duration: TaoDuration.Snappy);
+        };
+        PreviewKeyDown += MagicStudioWindow_PreviewKeyDown;
 
         _elapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         _elapsedTimer.Tick += (_, _) =>
@@ -196,13 +206,34 @@ public partial class MagicStudioWindow : Window
         UpdateSurfaceOptionPanels();
     }
 
+    private void ClampToWorkArea()
+    {
+        TaoMotion.ClampWindowToWorkArea(this);
+    }
+
+    private void MagicStudioWindow_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        if (CmbProvider.IsDropDownOpen) return;
+        e.Handled = true;
+        if (_isGenerating)
+        {
+            try { _genCts?.Cancel(); } catch { }
+        }
+        else
+        {
+            Close();
+        }
+    }
+
     private void UpdateSurfaceOptionPanels()
     {
         if (WidgetSizeOptionsPanel == null || TopBarOptionsPanel == null || DockOptionsPanel == null) return;
         var s = GetSelectedSurface();
-        WidgetSizeOptionsPanel.Visibility = (s == null || s == MagicSurface.Widget) ? Visibility.Visible : Visibility.Collapsed;
+        WidgetSizeOptionsPanel.Visibility = s == MagicSurface.Widget ? Visibility.Visible : Visibility.Collapsed;
         TopBarOptionsPanel.Visibility = s == MagicSurface.TopBar ? Visibility.Visible : Visibility.Collapsed;
         DockOptionsPanel.Visibility = s == MagicSurface.Dock ? Visibility.Visible : Visibility.Collapsed;
+        UpdateCommitButtonLabel();
     }
 
     private void SurfaceRadio_Checked(object sender, RoutedEventArgs e) => UpdateSurfaceOptionPanels();
@@ -255,7 +286,12 @@ public partial class MagicStudioWindow : Window
 
     private async Task DetectClisAsync(bool forceRefresh)
     {
-        CliStatusShortText.Text = "检测本机 CLI…";
+        bool alreadyHasReady = !_services.AgentClis.Current.IsDefaultOrEmpty
+            && _services.AgentClis.Current.Any(c => c.Availability == MagicAvailability.Ready);
+        if (!alreadyHasReady || forceRefresh)
+        {
+            CliStatusShortText.Text = "正在检测…";
+        }
         BtnRefreshClis.IsEnabled = false;
         try
         {
@@ -314,7 +350,7 @@ public partial class MagicStudioWindow : Window
             ZeroCliBanner.Visibility = (_hasReadyCli || anyProbing) ? Visibility.Collapsed : Visibility.Visible;
             CliStatusShortText.Text = _hasReadyCli
                 ? $"{readyCount} 个可用"
-                : (anyProbing ? "检测中…" : "无可用 CLI");
+                : (anyProbing ? "正在检测…" : "未安装引擎");
             CliStatusShortText.Foreground = _hasReadyCli ? MintFg : WarnFg;
             UpdateGenerateEnabled();
         }
@@ -366,20 +402,102 @@ public partial class MagicStudioWindow : Window
 
     private void UpdateCommitButtonLabel()
     {
+        if (_pendingHostEnableSurface.HasValue)
+        {
+            BtnCommit.Content = _pendingHostEnableSurface.Value switch
+            {
+                MagicSurface.TopBar => "重试启用顶栏",
+                MagicSurface.Dock => "重试启用 Dock",
+                _ => "重试启用面板"
+            };
+            return;
+        }
+
         if (_editWidgetId.HasValue)
         {
-            BtnCommit.Content = "应用更新";
+            var editSurface = _activeDraft?.Surface ?? GetSelectedSurface() ?? MagicSurface.Widget;
+            var editCfg = _services.Config.Current;
+            BtnCommit.Content = editSurface switch
+            {
+                MagicSurface.TopBar when !editCfg.TopBar.Enabled => "启用顶栏并更新",
+                MagicSurface.Dock when !editCfg.Dock.Enabled => "启用 Dock 并更新",
+                _ => "应用更新"
+            };
             return;
         }
 
         var surface = _activeDraft?.Surface ?? GetSelectedSurface() ?? MagicSurface.Widget;
+        var cfg = _services.Config.Current;
         BtnCommit.Content = surface switch
         {
-            MagicSurface.TopBar => "添加到顶栏",
-            MagicSurface.Dock => "添加到 Dock",
-            _ => _services.Config.Current.Widgets.Enabled ? "添加到桌面" : "启用小组件并添加到桌面"
+            MagicSurface.TopBar => cfg.TopBar.Enabled ? "添加到顶栏" : "启用顶栏并添加",
+            MagicSurface.Dock => cfg.Dock.Enabled ? "添加到 Dock" : "启用 Dock 并添加",
+            _ => cfg.Widgets.Enabled ? "添加到桌面" : "启用小组件并添加到桌面"
         };
     }
+
+    private void SetPreviewGeneratingState(bool generating, string? phaseLabel = null)
+    {
+        if (generating)
+        {
+            PreviewEmptyIcon.IconName = "Sparkles";
+            PreviewEmptyIcon.Foreground = AccentFg;
+            PreviewEmptyText.Text = string.IsNullOrWhiteSpace(phaseLabel) ? "正在生成…" : phaseLabel;
+            if (TaoMotion.IsMotionEnabled)
+            {
+                var pulse = new DoubleAnimation(0.45, 1.0, TimeSpan.FromMilliseconds(760))
+                {
+                    AutoReverse = true,
+                    RepeatBehavior = RepeatBehavior.Forever,
+                    EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+                };
+                PreviewEmptyIcon.BeginAnimation(OpacityProperty, pulse, HandoffBehavior.SnapshotAndReplace);
+            }
+            else
+            {
+                PreviewEmptyIcon.BeginAnimation(OpacityProperty, null);
+                PreviewEmptyIcon.Opacity = 1.0;
+            }
+        }
+        else
+        {
+            PreviewEmptyIcon.BeginAnimation(OpacityProperty, null);
+            PreviewEmptyIcon.Opacity = 1.0;
+            PreviewEmptyIcon.IconName = "LayoutGrid";
+            PreviewEmptyIcon.Foreground = Freeze(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF));
+            PreviewEmptyText.Text = "实时交互预览";
+        }
+    }
+
+    private static string FormatPhaseMessage(MagicPhase phase) => phase switch
+    {
+        MagicPhase.Discovering => "正在检测引擎…",
+        MagicPhase.DiscoveringApp => "正在检索本机应用…",
+        MagicPhase.ReaSetup => "正在配置分析工具…",
+        MagicPhase.ReaAnalyzing => "正在深度分析接口…",
+        MagicPhase.Starting => "正在启动生成引擎…",
+        MagicPhase.Generating => "正在生成组件结构…",
+        MagicPhase.Extracting => "正在解析生成结果…",
+        MagicPhase.Validating => "正在校验结构与安全…",
+        MagicPhase.Repairing => "正在微调结构…",
+        MagicPhase.FallingBack => "正在切换备用引擎…",
+        MagicPhase.PreviewReady => "预览已就绪",
+        MagicPhase.Cancelled => "已取消生成",
+        _ => "正在处理…"
+    };
+
+    private static string FormatOutcomeMessage(MagicOutcome outcome, string actionName) => outcome switch
+    {
+        MagicOutcome.Busy => "当前正在处理其他任务，请稍候重试",
+        MagicOutcome.Unavailable => "未检测到可用的 AI 生成引擎",
+        MagicOutcome.TimedOut => $"{actionName}超时，请稍后重试",
+        MagicOutcome.LimitReached => "已达到当前区域组件数量上限",
+        MagicOutcome.UnsupportedRequest => "暂不支持该指令，请尝试更具体的描述",
+        MagicOutcome.Invalid => "生成结果未通过校验，请重试或换一种描述",
+        MagicOutcome.StorageFailure => "写入本地存储失败，请检查磁盘权限",
+        MagicOutcome.NotFound => "未找到对应组件",
+        _ => $"{actionName}失败，请重试"
+    };
 
     private void ShowProgressBanner(string message, bool isWarning)
     {
@@ -402,15 +520,19 @@ public partial class MagicStudioWindow : Window
         if (string.IsNullOrEmpty(reqText))
         {
             ShowProgressBanner("请先描述想要的效果", isWarning: true);
+            TaoMotion.ShakeHorizontal(TxtRequirement);
             TxtRequirement.Focus();
             return;
         }
 
         _isGenerating = true;
+        _pendingHostEnableSurface = null;
         UpdateGenerateEnabled();
+        UpdateCommitButtonLabel();
         BtnCancel.Visibility = Visibility.Visible;
         BtnCommit.IsEnabled = false;
         ClearPreview(discardDraft: true);
+        SetPreviewGeneratingState(true, allowReaDeepAnalysis ? "正在准备深度分析…" : "正在生成…");
 
         _genCts?.Dispose();
         _genCts = new CancellationTokenSource();
@@ -429,7 +551,7 @@ public partial class MagicStudioWindow : Window
         var req = new MagicGenerateRequest(
             RequestId: Guid.NewGuid(),
             Provider: provider,
-            RequestedSize: GetSelectedSize(),
+            RequestedSize: surface == MagicSurface.Widget ? GetSelectedSize() : null,
             Requirement: reqText,
             ReplaceWidgetId: _editWidgetId,
             RequestedSurface: surface,
@@ -442,7 +564,9 @@ public partial class MagicStudioWindow : Window
         var progress = new Progress<MagicGenerationProgress>(p =>
         {
             if (!_isGenerating) return;
-            ShowProgressBanner(string.IsNullOrWhiteSpace(p.StatusMessage) ? $"阶段: {p.Phase}" : p.StatusMessage, isWarning: false);
+            string msg = string.IsNullOrWhiteSpace(p.StatusMessage) ? FormatPhaseMessage(p.Phase) : p.StatusMessage;
+            ShowProgressBanner(msg, isWarning: false);
+            PreviewEmptyText.Text = msg;
         });
 
         MagicReaConsentRequest? pendingReaConsent = null;
@@ -467,7 +591,7 @@ public partial class MagicStudioWindow : Window
             {
                 string msg = !string.IsNullOrWhiteSpace(result.UserMessage)
                     ? result.UserMessage
-                    : $"生成失败（{result.Outcome}）";
+                    : FormatOutcomeMessage(result.Outcome, "生成");
                 ShowProgressBanner(msg, isWarning: true);
             }
         }
@@ -477,13 +601,15 @@ public partial class MagicStudioWindow : Window
         }
         catch (Exception ex)
         {
-            ShowProgressBanner($"生成异常：{ex.Message}", isWarning: true);
+            ShowProgressBanner("生成过程出现异常，请稍后重试", isWarning: true);
+            ProgressBanner.ToolTip = ex.Message;
         }
         finally
         {
             _isGenerating = false;
             _elapsedTimer.Stop();
             _genWatch.Stop();
+            SetPreviewGeneratingState(false);
             BtnCancel.Visibility = Visibility.Collapsed;
             UpdateGenerateEnabled();
         }
@@ -527,44 +653,65 @@ public partial class MagicStudioWindow : Window
         PreviewMetaText.Text = $"{draft.Title} · {surfaceLabel}";
         PreviewMetaText.ToolTip = PreviewMetaText.Text;
 
-        // Compact permission badges (HTTPS / Loopback / SMTC / Pure Local)
+        // Compact permission badges (HTTPS / Loopback / All declared non-clock capabilities / Pure Local)
         PermissionsBadgesPanel.Children.Clear();
         bool hasHttps = !draft.Permissions.ApprovedUrls.IsDefaultOrEmpty;
         bool hasLoopback = !draft.Permissions.LoopbackGrants.IsDefaultOrEmpty;
-        bool hasSmtc = !draft.Permissions.Capabilities.IsDefaultOrEmpty &&
-            draft.Permissions.Capabilities.Any(c => string.Equals(c, "smtc", StringComparison.OrdinalIgnoreCase) || string.Equals(c, "media", StringComparison.OrdinalIgnoreCase));
+        var extraCaps = draft.Permissions.Capabilities.IsDefaultOrEmpty
+            ? Array.Empty<string>()
+            : draft.Permissions.Capabilities
+                .Where(c => !string.IsNullOrWhiteSpace(c)
+                            && !string.Equals(c, "clock", StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(c, "network", StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(c, "loopback", StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
 
         var details = new List<string>();
-        if (!hasHttps && !hasLoopback)
+        if (!hasHttps && !hasLoopback && extraCaps.Length == 0)
         {
             PermissionsBadgesPanel.Children.Add(MakeBadge("纯本地 · 零网络", MintFg, MintBg));
             BtnTestSources.Visibility = Visibility.Collapsed;
         }
         else
         {
-            if (hasHttps)
+            if (!hasHttps && !hasLoopback)
             {
-                PermissionsBadgesPanel.Children.Add(MakeBadge("HTTPS 只读", AccentFg, AccentBg));
-                var hosts = string.Join(" · ", draft.Permissions.ApprovedUrls.Select(x => x.Host).Distinct(StringComparer.OrdinalIgnoreCase));
-                details.Add($"域名: {hosts}");
+                PermissionsBadgesPanel.Children.Add(MakeBadge("无外部联网", MintFg, MintBg));
+                BtnTestSources.Visibility = Visibility.Collapsed;
             }
-            if (hasLoopback)
+            else
             {
-                PermissionsBadgesPanel.Children.Add(MakeBadge("本机接口授权", WarnFg, WarnBg));
-                var grants = string.Join(" · ", draft.Permissions.LoopbackGrants.Select(g => $"127.0.0.1:{g.Port} {g.Method} {g.PathPrefix}"));
-                details.Add($"本机: {grants}");
+                if (hasHttps)
+                {
+                    PermissionsBadgesPanel.Children.Add(MakeBadge("HTTPS 只读", AccentFg, AccentBg));
+                    var hosts = string.Join(" · ", draft.Permissions.ApprovedUrls.Select(x => x.Host).Distinct(StringComparer.OrdinalIgnoreCase));
+                    details.Add($"域名: {hosts}");
+                }
+                if (hasLoopback)
+                {
+                    PermissionsBadgesPanel.Children.Add(MakeBadge("本机接口授权", WarnFg, WarnBg));
+                    var grants = string.Join(" · ", draft.Permissions.LoopbackGrants.Select(g => $"127.0.0.1:{g.Port} {g.Method} {g.PathPrefix}"));
+                    details.Add($"本机: {grants}");
+                }
+                BtnTestSources.Visibility = draft.Surface != MagicSurface.Dock ? Visibility.Visible : Visibility.Collapsed;
             }
-            BtnTestSources.Visibility = draft.Surface != MagicSurface.Dock ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        if (hasSmtc)
+        var shownCapLabels = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var cap in extraCaps)
         {
-            PermissionsBadgesPanel.Children.Add(MakeBadge("系统媒体", MintFg, MintBg));
+            string capLabel = MagicInspectDialog.FormatCapabilityLabel(cap);
+            if (string.IsNullOrWhiteSpace(capLabel) || !shownCapLabels.Add(capLabel)) continue;
+            bool isSensitive = cap.Equals("clipboardwrite", StringComparison.OrdinalIgnoreCase)
+                || cap.Equals("mediacontrol", StringComparison.OrdinalIgnoreCase)
+                || cap.Equals("openhttps", StringComparison.OrdinalIgnoreCase);
+            PermissionsBadgesPanel.Children.Add(MakeBadge(capLabel, isSensitive ? WarnFg : MintFg, isSensitive ? WarnBg : MintBg));
         }
 
         if (!draft.ResetStateKeys.IsDefaultOrEmpty)
         {
-            PermissionsBadgesPanel.Children.Add(MakeBadge($"重置状态: {string.Join(", ", draft.ResetStateKeys)}", WarnFg, WarnBg));
+            PermissionsBadgesPanel.Children.Add(MakeBadge("支持重置记录", WarnFg, WarnBg));
         }
 
         if (details.Count > 0)
@@ -590,12 +737,14 @@ public partial class MagicStudioWindow : Window
             _previewTopBarHost = tbHost;
             PreviewTopBarHostContainer.Content = tbHost;
             PreviewTopBarStage.Visibility = Visibility.Visible;
+            TaoMotion.PlayEnter(PreviewTopBarStage, fromOffsetX: 0, fromOffsetY: 6, fromScale: 0.97, duration: TaoDuration.Snappy);
             await tbHost.AttachPreviewAsync(draft.Ticket);
         }
         else if (draft.Surface == MagicSurface.Dock)
         {
             RenderDockPreview(draft);
             PreviewDockStage.Visibility = Visibility.Visible;
+            TaoMotion.PlayEnter(PreviewDockStage, fromOffsetX: 0, fromOffsetY: 6, fromScale: 0.96, duration: TaoDuration.Snappy);
         }
         else
         {
@@ -608,6 +757,7 @@ public partial class MagicStudioWindow : Window
             _previewHost = host;
             PreviewGlassFrame.Child = host;
             PreviewStageScroll.Visibility = Visibility.Visible;
+            TaoMotion.PlayEnter(PreviewGlassFrame, fromOffsetX: 0, fromOffsetY: 6, fromScale: 0.97, duration: TaoDuration.Snappy);
             await host.AttachPreviewAsync(draft.Ticket);
         }
     }
@@ -718,45 +868,93 @@ public partial class MagicStudioWindow : Window
 
     private void DiscardBtn_Click(object sender, RoutedEventArgs e)
     {
+        _pendingHostEnableSurface = null;
+        UpdateCommitButtonLabel();
         ClearPreview(discardDraft: true);
     }
 
+    private MagicSurface? _pendingHostEnableSurface;
+
     private async void CommitBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_activeDraft == null && _pendingHostEnableSurface.HasValue)
+        {
+            var retrySurface = _pendingHostEnableSurface.Value;
+            BtnCommit.IsEnabled = false;
+            try
+            {
+                EnableHostSurfaceIfNeeded(retrySurface);
+                _pendingHostEnableSurface = null;
+                Close();
+            }
+            catch (Exception ex)
+            {
+                ShowProgressBanner("启用宿主面板失败，请检查配置权限后重试", isWarning: true);
+                ProgressBanner.ToolTip = ex.Message;
+                BtnCommit.IsEnabled = true;
+            }
+            return;
+        }
+
         if (_activeDraft == null) return;
+        _pendingHostEnableSurface = null;
         BtnCommit.IsEnabled = false;
+        var draft = _activeDraft;
         try
         {
-            MagicTopBarSlot? overrideSlot = _activeDraft.Surface == MagicSurface.TopBar
+            MagicTopBarSlot? overrideSlot = draft.Surface == MagicSurface.TopBar
                 ? (RadSlotLeft.IsChecked == true ? MagicTopBarSlot.CenterLeft : MagicTopBarSlot.CenterRight)
                 : null;
-            MagicDockFrameStyle? overrideDockStyle = _activeDraft.Surface == MagicSurface.Dock
+            MagicDockFrameStyle? overrideDockStyle = draft.Surface == MagicSurface.Dock
                 ? (RadDockRaw.IsChecked == true ? MagicDockFrameStyle.Raw : MagicDockFrameStyle.Squircle)
                 : null;
 
             var res = await _services.MagicWidgets.CommitAsync(new MagicCommitRequest(
-                Ticket: _activeDraft.Ticket,
+                Ticket: draft.Ticket,
                 EnableWidgetsIfDisabled: true,
                 ApproveLoopbackGrants: true,
                 OverrideTopBarSlot: overrideSlot,
                 OverrideDockFrameStyle: overrideDockStyle));
             if (res.Outcome == MagicOutcome.Ok)
             {
+                // Ticket is consumed and widget is installed; clear draft before phase-2 host enable so retries never re-submit consumed ticket (R04).
                 _activeDraft = null;
                 ClearPreview(discardDraft: false);
-                Close();
+
+                try
+                {
+                    EnableHostSurfaceIfNeeded(draft.Surface);
+                    Close();
+                }
+                catch (Exception hostEx)
+                {
+                    _pendingHostEnableSurface = draft.Surface;
+                    UpdateCommitButtonLabel();
+                    BtnCommit.IsEnabled = true;
+                    ShowProgressBanner("组件已安装，但启用面板失败，请点击按钮重试", isWarning: true);
+                    ProgressBanner.ToolTip = hostEx.Message;
+                }
             }
             else
             {
-                ShowProgressBanner(res.ErrorMessage ?? $"保存失败（{res.Outcome}）", isWarning: true);
+                ShowProgressBanner(res.ErrorMessage ?? FormatOutcomeMessage(res.Outcome, "保存"), isWarning: true);
                 BtnCommit.IsEnabled = true;
             }
         }
         catch (Exception ex)
         {
-            ShowProgressBanner($"保存异常：{ex.Message}", isWarning: true);
+            ShowProgressBanner("保存过程出现异常，请重试", isWarning: true);
+            ProgressBanner.ToolTip = ex.Message;
             BtnCommit.IsEnabled = true;
         }
+    }
+
+    private void EnableHostSurfaceIfNeeded(MagicSurface surface)
+    {
+        if (surface == MagicSurface.TopBar && !_services.Config.Current.TopBar.Enabled)
+            _services.Config.Update(c => c.TopBar.Enabled = true);
+        else if (surface == MagicSurface.Dock && !_services.Config.Current.Dock.Enabled)
+            _services.Config.Update(c => c.Dock.Enabled = true);
     }
 
     private void CmbProvider_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -769,7 +967,11 @@ public partial class MagicStudioWindow : Window
         }
     }
 
-    private void RefreshClis_Click(object sender, RoutedEventArgs e) => _ = DetectClisAsync(forceRefresh: true);
+    private void RefreshClis_Click(object sender, RoutedEventArgs e)
+    {
+        TaoMotion.SpinOnce(RefreshClisIcon);
+        _ = DetectClisAsync(forceRefresh: true);
+    }
     private void InstallAgy_Click(object sender, RoutedEventArgs e) => OpenHttps("https://antigravity.google/docs/cli-getting-started");
     private void InstallCodex_Click(object sender, RoutedEventArgs e) => OpenHttps("https://developers.openai.com/codex/cli/");
     private void InstallClaude_Click(object sender, RoutedEventArgs e) => OpenHttps("https://code.claude.com/docs/en/setup");

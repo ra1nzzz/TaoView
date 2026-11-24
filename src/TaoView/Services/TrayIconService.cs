@@ -50,7 +50,7 @@ public sealed class TrayIconService : IDisposable
     {
         var menu = new ContextMenuStrip();
 
-        var openSettings = new ToolStripMenuItem("打开 TaoView 设置...");
+        var openSettings = new ToolStripMenuItem("设置中心...");
         openSettings.Font = new Font(openSettings.Font, FontStyle.Bold);
         openSettings.Click += (_, _) => DispatchUi(() => _shell.OpenSettings(SettingsTab.General));
         menu.Items.Add(openSettings);
@@ -60,7 +60,7 @@ public sealed class TrayIconService : IDisposable
         _itemDock = CreateToggle("底部悬浮 Dock", "dock");
         _itemWidgets = CreateToggle("桌面小组件", "widgets");
         _itemZones = CreateToggle("桌面图标", "zones");
-        _itemGenie = CreateToggle("窗口缩放动画", "genie");
+        _itemGenie = CreateToggle("窗口收放动画", "genie");
         _itemWallpaper = CreateToggle("动态流体壁纸", "wallpaper");
 
         menu.Items.AddRange(new ToolStripItem[]
@@ -75,7 +75,7 @@ public sealed class TrayIconService : IDisposable
         menu.Items.Add(_itemHideTaskbar);
         menu.Items.Add(_itemHideDesktopIcons);
 
-        var reattach = new ToolStripMenuItem("重新对齐桌面图层");
+        var reattach = new ToolStripMenuItem("刷新桌面图层");
         reattach.Click += (_, _) => DispatchUi(() => _shell.ReattachDesktopLayers());
         menu.Items.Add(reattach);
 

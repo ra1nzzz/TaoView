@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using TaoView.Controls.Motion;
 using Brushes = System.Windows.Media.Brushes;
 using Image = System.Windows.Controls.Image;
 
@@ -46,9 +47,27 @@ public sealed class MagicGifImage : Border
         RenderOptions.SetBitmapScalingMode(_image, BitmapScalingMode.HighQuality);
         Child = _image;
 
-        Loaded += (_, _) => SyncTimer();
-        Unloaded += (_, _) => StopTimer();
+        Loaded += (_, _) =>
+        {
+            TaoMotion.StaticPropertyChanged -= OnMotionStateChanged;
+            TaoMotion.StaticPropertyChanged += OnMotionStateChanged;
+            SyncTimer();
+        };
+        Unloaded += (_, _) =>
+        {
+            TaoMotion.StaticPropertyChanged -= OnMotionStateChanged;
+            StopTimer();
+        };
         IsVisibleChanged += (_, _) => SyncTimer();
+    }
+
+    private void OnMotionStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(TaoMotion.IsMotionEnabled) || _disposed) return;
+        if (Dispatcher.CheckAccess())
+            SyncTimer();
+        else
+            Dispatcher.BeginInvoke(SyncTimer);
     }
 
     public bool LoadFromFile(string? path)
@@ -245,9 +264,14 @@ public sealed class MagicGifImage : Border
 
     private void SyncTimer()
     {
-        if (_disposed || _isPaused || !IsLoaded || !IsVisible || _frames.Length <= 1)
+        if (_disposed || _isPaused || !IsLoaded || !IsVisible || _frames.Length <= 1 || !TaoMotion.IsMotionEnabled)
         {
             StopTimer();
+            if (_frames.Length > 0 && !TaoMotion.IsMotionEnabled)
+            {
+                _frameIndex = 0;
+                _image.Source = _frames[0];
+            }
             return;
         }
 
@@ -278,7 +302,7 @@ public sealed class MagicGifImage : Border
 
     private void OnFrameTick(object? sender, EventArgs e)
     {
-        if (_disposed || _isPaused || !IsLoaded || !IsVisible || _frames.Length <= 1)
+        if (_disposed || _isPaused || !IsLoaded || !IsVisible || _frames.Length <= 1 || !TaoMotion.IsMotionEnabled)
         {
             StopTimer();
             return;

@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using TaoView.Controls.Motion;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
 using Color = System.Windows.Media.Color;
@@ -11,11 +13,16 @@ namespace TaoView.Controls;
 
 /// <summary>
 /// Ultra-lightweight vector circular progress gauge for CPU/RAM rings with zero heavy visual tree overhead.
+/// Smoothly sweeps arcs on large jumps (&gt;=1.5%) via GPU-friendly Fluid EaseOut and releases its clock immediately (0% idle CPU).
 /// </summary>
 public sealed class RingProgressControl : FrameworkElement
 {
     public static readonly DependencyProperty PercentageProperty =
         DependencyProperty.Register(nameof(Percentage), typeof(double), typeof(RingProgressControl),
+            new FrameworkPropertyMetadata(0.0, OnPercentageChanged));
+
+    private static readonly DependencyProperty DisplayedPercentageProperty =
+        DependencyProperty.Register(nameof(DisplayedPercentage), typeof(double), typeof(RingProgressControl),
             new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty StrokeThicknessProperty =
@@ -30,10 +37,59 @@ public sealed class RingProgressControl : FrameworkElement
         DependencyProperty.Register(nameof(TrackBrush), typeof(Brush), typeof(RingProgressControl),
             new FrameworkPropertyMetadata(CreateDefaultTrackBrush(), FrameworkPropertyMetadataOptions.AffectsRender));
 
+    private int _animToken;
+
+    private static double NormalizePercentage(double value) =>
+        double.IsFinite(value) ? Math.Clamp(value, 0.0, 100.0) : 0.0;
+
+    public RingProgressControl()
+    {
+        Unloaded += (_, _) =>
+        {
+            _animToken++;
+            BeginAnimation(DisplayedPercentageProperty, null);
+            DisplayedPercentage = NormalizePercentage(Percentage);
+        };
+    }
+
     public double Percentage
     {
         get => (double)GetValue(PercentageProperty);
         set => SetValue(PercentageProperty, value);
+    }
+
+    private double DisplayedPercentage
+    {
+        get => (double)GetValue(DisplayedPercentageProperty);
+        set => SetValue(DisplayedPercentageProperty, value);
+    }
+
+    private static void OnPercentageChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not RingProgressControl ring) return;
+        double target = e.NewValue is double v ? NormalizePercentage(v) : 0.0;
+        double current = ring.DisplayedPercentage;
+
+        if (!ring.IsLoaded || !ring.IsVisible || !TaoMotion.IsMotionEnabled || Math.Abs(target - current) < 1.5)
+        {
+            ring._animToken++;
+            ring.BeginAnimation(DisplayedPercentageProperty, null);
+            ring.DisplayedPercentage = target;
+            return;
+        }
+
+        int token = ++ring._animToken;
+        var anim = new DoubleAnimation(target, TaoMotion.Duration(TaoDuration.Fluid))
+        {
+            EasingFunction = TaoMotion.EaseOut
+        };
+        anim.Completed += (_, _) =>
+        {
+            if (ring._animToken != token) return;
+            ring.BeginAnimation(DisplayedPercentageProperty, null);
+            ring.DisplayedPercentage = target;
+        };
+        ring.BeginAnimation(DisplayedPercentageProperty, anim, HandoffBehavior.SnapshotAndReplace);
     }
 
     public double StrokeThickness
@@ -85,7 +141,7 @@ public sealed class RingProgressControl : FrameworkElement
         trackPen.Freeze();
         dc.DrawEllipse(null, trackPen, center, radius, radius);
 
-        double pct = Math.Clamp(Percentage, 0, 100);
+        double pct = NormalizePercentage(DisplayedPercentage);
         if (pct <= 0.1) return;
 
         var accentPen = new Pen(AccentBrush, StrokeThickness)

@@ -22,21 +22,11 @@ public sealed class ConfigService : IConfigService
 
     public event Action<TaoViewConfig>? ConfigChanged;
 
-    public ConfigService()
-    {
-        // Support portable mode if a `portable.flag` file sits beside TaoView.exe; otherwise store in %LOCALAPPDATA%\TaoView.
-        string baseDir = AppContext.BaseDirectory;
-        if (File.Exists(Path.Combine(baseDir, "portable.flag")))
-        {
-            DataDirectory = Path.Combine(baseDir, "data");
-        }
-        else
-        {
-            DataDirectory = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "TaoView");
-        }
+    public ConfigService() : this(ResolveDefaultDataDirectory()) { }
 
+    internal ConfigService(string dataDirectory)
+    {
+        DataDirectory = dataDirectory;
         Directory.CreateDirectory(DataDirectory);
         _configPath = Path.Combine(DataDirectory, "config.json");
         BackupFilePath = Path.Combine(DataDirectory, "backup.json");
@@ -45,15 +35,33 @@ public sealed class ConfigService : IConfigService
         Current = LoadOrCreate();
     }
 
+    private static string ResolveDefaultDataDirectory()
+    {
+        // Support portable mode if a `portable.flag` file sits beside TaoView.exe; otherwise store in %LOCALAPPDATA%\TaoView.
+        string baseDir = AppContext.BaseDirectory;
+        if (File.Exists(Path.Combine(baseDir, "portable.flag")))
+            return Path.Combine(baseDir, "data");
+
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "TaoView");
+    }
+
     public void Update(Action<TaoViewConfig> mutate)
     {
         TaoViewConfig snapshot;
         lock (_lock)
         {
-            mutate(Current);
-            Normalize(Current);
-            SaveInternal(Current);
-            snapshot = Current;
+            // GPT R03/R04: Mutate a deep clone and persist atomically BEFORE committing Current or firing ConfigChanged.
+            // If disk write fails, Current remains untouched so retries never falsely think state is already saved.
+            var serialized = JsonSerializer.Serialize(Current, JsonOptions);
+            var candidate = JsonSerializer.Deserialize<TaoViewConfig>(serialized, JsonOptions)
+                ?? DefaultConfigFactory.CreateDefault();
+            mutate(candidate);
+            Normalize(candidate);
+            SaveInternal(candidate);
+            Current = candidate;
+            snapshot = candidate;
         }
         ConfigChanged?.Invoke(snapshot);
     }
@@ -63,9 +71,10 @@ public sealed class ConfigService : IConfigService
         TaoViewConfig fresh;
         lock (_lock)
         {
-            Current = DefaultConfigFactory.CreateDefault();
-            SaveInternal(Current);
-            fresh = Current;
+            var candidate = DefaultConfigFactory.CreateDefault();
+            SaveInternal(candidate);
+            Current = candidate;
+            fresh = candidate;
         }
         ConfigChanged?.Invoke(fresh);
     }
@@ -300,8 +309,10 @@ public sealed class ConfigService : IConfigService
         if (cfg.DesktopZones.Zones is null || cfg.DesktopZones.Zones.Count == 0)
             cfg.DesktopZones.Zones = DefaultConfigFactory.CreateDefault().DesktopZones.Zones;
 
-        cfg.DesktopZones.ItemZoneAssignments ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        cfg.DesktopZones.IconGridPositions ??= new Dictionary<string, DesktopIconGridPosition>(StringComparer.OrdinalIgnoreCase);
+        // GPT P2: System.Text.Json deserializes dictionaries with default case-sensitive comparer;
+        // always restore OrdinalIgnoreCase so Windows file-path keys never split across case variants!
+        cfg.DesktopZones.ItemZoneAssignments = EnsureIgnoreCaseDictionary(cfg.DesktopZones.ItemZoneAssignments);
+        cfg.DesktopZones.IconGridPositions = EnsureIgnoreCaseDictionary(cfg.DesktopZones.IconGridPositions);
         cfg.DesktopZones.FileCards ??= new List<DesktopFileCardConfig>();
         cfg.DesktopZones.FileCards.RemoveAll(f => f is null);
         cfg.DesktopZones.OverflowStoredPaths ??= new List<string>();
@@ -312,10 +323,31 @@ public sealed class ConfigService : IConfigService
         return appendedNewDefaults;
     }
 
+    private static Dictionary<string, TValue> EnsureIgnoreCaseDictionary<TValue>(Dictionary<string, TValue>? source)
+    {
+        if (source is null)
+            return new Dictionary<string, TValue>(StringComparer.OrdinalIgnoreCase);
+        if (ReferenceEquals(source.Comparer, StringComparer.OrdinalIgnoreCase))
+            return source;
+
+        var normalized = new Dictionary<string, TValue>(source.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in source)
+            normalized[kv.Key] = kv.Value;
+        return normalized;
+    }
+
     private void SaveInternal(TaoViewConfig cfg)
     {
         var tmp = _configPath + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(cfg, JsonOptions));
-        File.Move(tmp, _configPath, overwrite: true);
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(cfg, JsonOptions));
+            File.Move(tmp, _configPath, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
     }
 }

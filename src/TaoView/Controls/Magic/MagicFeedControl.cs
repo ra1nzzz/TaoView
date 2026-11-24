@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using TaoView.Controls.Motion;
 using TaoView.Models;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
@@ -44,11 +45,16 @@ public sealed class MagicFeedControl : Grid
     private readonly Action<int> _onPageChanged;
     private readonly Action<string, string, string> _onOpenItem;
     private readonly StackPanel _rowsHost;
+    private readonly Grid _dotsContainer;
     private readonly StackPanel _dotsHost;
+    private readonly Border _activePill;
+    private readonly TranslateTransform _activePillTx;
     private readonly TextBlock _emptyText;
     private readonly List<FeedRowSlot> _rowSlots = new();
+    private const double DotSlotPitch = 10.0;
 
     private int _currentPage;
+    private int _animToken;
     private long _lastOpenTickMs;
 
     public int RotateSeconds { get; }
@@ -106,19 +112,41 @@ public sealed class MagicFeedControl : Grid
         _dotsHost = new StackPanel
         {
             Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        _activePillTx = new TranslateTransform(0, 0);
+        _activePill = new Border
+        {
+            Width = 10,
+            Height = 4,
+            CornerRadius = new CornerRadius(2),
+            Background = _accentBrush,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false,
+            RenderTransform = _activePillTx
+        };
+        _dotsContainer = new Grid
+        {
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 4, 0, 0),
             Visibility = TotalPages > 1 ? Visibility.Visible : Visibility.Collapsed
         };
-        SetRow(_dotsHost, 1);
-        Children.Add(_dotsHost);
+        _dotsContainer.Children.Add(_dotsHost);
+        _dotsContainer.Children.Add(_activePill);
+        SetRow(_dotsContainer, 1);
+        Children.Add(_dotsContainer);
 
         BuildFixedRowSlots();
         BuildPageDots();
         BindCurrentPage(animate: false);
 
         PreviewMouseWheel += OnPreviewMouseWheel;
-        Unloaded += (_, _) => _rowsHost.BeginAnimation(OpacityProperty, null);
+        Unloaded += (_, _) =>
+        {
+            _rowsHost.BeginAnimation(OpacityProperty, null);
+            _activePillTx.BeginAnimation(TranslateTransform.XProperty, null);
+        };
     }
 
     public void StepPage(int delta = 1)
@@ -243,21 +271,38 @@ public sealed class MagicFeedControl : Grid
         for (int p = 0; p < dotCount; p++)
         {
             int idx = p;
-            var dot = new Border
+            var hitSlot = new Border
             {
-                Width = 5,
-                Height = 4,
-                CornerRadius = new CornerRadius(2),
-                Background = DotInactive,
-                Margin = new Thickness(2, 0, 2, 0),
-                Cursor = Cursors.Hand
+                Width = DotSlotPitch,
+                Height = 8,
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand,
+                Focusable = true,
+                ToolTip = $"第 {idx + 1} 页",
+                Child = new Border
+                {
+                    Width = 4,
+                    Height = 4,
+                    CornerRadius = new CornerRadius(2),
+                    Background = DotInactive,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
             };
-            dot.MouseLeftButtonUp += (_, e) =>
+            hitSlot.MouseLeftButtonUp += (_, e) =>
             {
                 e.Handled = true;
                 GoToPage(idx);
             };
-            _dotsHost.Children.Add(dot);
+            hitSlot.PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key == System.Windows.Input.Key.Enter || e.Key == System.Windows.Input.Key.Space)
+                {
+                    e.Handled = true;
+                    GoToPage(idx);
+                }
+            };
+            _dotsHost.Children.Add(hitSlot);
         }
     }
 
@@ -296,24 +341,52 @@ public sealed class MagicFeedControl : Grid
             }
         }
 
-        // Update compact page indicators in-place
-        for (int p = 0; p < _dotsHost.Children.Count; p++)
+        int tok = ++_animToken;
+
+        // Slide single active capsule indicator via TranslateTransform.X (zero layout reflow!)
+        if (_dotsHost.Children.Count > 0)
         {
-            if (_dotsHost.Children[p] is Border dot)
+            int activeIdx = _currentPage % _dotsHost.Children.Count;
+            double targetX = activeIdx * DotSlotPitch;
+            if (animate && TaoMotion.IsMotionEnabled)
             {
-                bool active = p == (_currentPage % Math.Max(1, _dotsHost.Children.Count));
-                dot.Width = active ? 14 : 5;
-                dot.Background = active ? _accentBrush : DotInactive;
+                var slide = new DoubleAnimation(targetX, TaoMotion.Duration(TaoDuration.Fluid))
+                {
+                    EasingFunction = TaoMotion.SpringSoft
+                };
+                slide.Completed += (_, _) =>
+                {
+                    if (_animToken != tok) return;
+                    _activePillTx.BeginAnimation(TranslateTransform.XProperty, null);
+                    _activePillTx.X = targetX;
+                };
+                _activePillTx.BeginAnimation(TranslateTransform.XProperty, slide, HandoffBehavior.SnapshotAndReplace);
+            }
+            else
+            {
+                _activePillTx.BeginAnimation(TranslateTransform.XProperty, null);
+                _activePillTx.X = targetX;
             }
         }
 
-        if (animate && SystemParameters.ClientAreaAnimation)
+        if (animate && TaoMotion.IsMotionEnabled)
         {
-            var fade = new DoubleAnimation(0.42, 1.0, TimeSpan.FromMilliseconds(150))
+            var fade = new DoubleAnimation(0.45, 1.0, TaoMotion.Duration(TaoDuration.Micro))
             {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                EasingFunction = TaoMotion.EaseOut
             };
-            _rowsHost.BeginAnimation(OpacityProperty, fade);
+            fade.Completed += (_, _) =>
+            {
+                if (_animToken != tok) return;
+                _rowsHost.BeginAnimation(OpacityProperty, null);
+                _rowsHost.Opacity = 1.0;
+            };
+            _rowsHost.BeginAnimation(OpacityProperty, fade, HandoffBehavior.SnapshotAndReplace);
+        }
+        else
+        {
+            _rowsHost.BeginAnimation(OpacityProperty, null);
+            _rowsHost.Opacity = 1.0;
         }
     }
 

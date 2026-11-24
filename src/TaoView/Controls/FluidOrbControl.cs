@@ -9,6 +9,7 @@ using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using TaoView.Controls.Motion;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
 using Color = System.Windows.Media.Color;
@@ -144,12 +145,18 @@ public sealed class FluidOrbControl : ContentControl
         IsVisibleChanged += (_, _) => SyncAnimationLoop();
         Loaded += (_, _) =>
         {
+            TaoMotion.StaticPropertyChanged -= OnMotionStateChanged;
+            TaoMotion.StaticPropertyChanged += OnMotionStateChanged;
             UpdateCircularClip();
             ApplyPaletteColors();
             RenderFrame(_simTime);
             SyncAnimationLoop();
         };
-        Unloaded += (_, _) => DetachLoop();
+        Unloaded += (_, _) =>
+        {
+            TaoMotion.StaticPropertyChanged -= OnMotionStateChanged;
+            DetachLoop();
+        };
         MouseEnter += OnOrbMouseEnter;
         MouseLeave += OnOrbMouseLeave;
 
@@ -162,6 +169,7 @@ public sealed class FluidOrbControl : ContentControl
     /// </summary>
     public void PulseForSeconds(double seconds = 1.8)
     {
+        if (!TaoMotion.IsMotionEnabled) return;
         double target = _clock.Elapsed.TotalSeconds + Math.Clamp(seconds, 0.3, 12.0);
         if (target > _pulseEndSec) _pulseEndSec = target;
         SyncAnimationLoop();
@@ -265,9 +273,18 @@ public sealed class FluidOrbControl : ContentControl
         }
     }
 
+    private void OnMotionStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(TaoMotion.IsMotionEnabled)) return;
+        if (Dispatcher.CheckAccess())
+            SyncAnimationLoop();
+        else
+            Dispatcher.BeginInvoke(SyncAnimationLoop);
+    }
+
     private void SyncAnimationLoop()
     {
-        bool shouldRun = IsVisible && (IsAnimating || _clock.Elapsed.TotalSeconds < _pulseEndSec);
+        bool shouldRun = IsVisible && TaoMotion.IsMotionEnabled && (IsAnimating || _clock.Elapsed.TotalSeconds < _pulseEndSec);
         if (shouldRun && !_isHooked)
         {
             _isHooked = true;
@@ -290,7 +307,7 @@ public sealed class FluidOrbControl : ContentControl
     private void OnFrameTick(object? sender, EventArgs e)
     {
         double now = _clock.Elapsed.TotalSeconds;
-        if (!IsVisible || (!IsAnimating && now >= _pulseEndSec))
+        if (!IsVisible || !TaoMotion.IsMotionEnabled || (!IsAnimating && now >= _pulseEndSec))
         {
             DetachLoop();
             return;

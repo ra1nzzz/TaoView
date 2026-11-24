@@ -4,7 +4,7 @@
         xmlns:controls="clr-namespace:TaoView.Controls"
         Title="魔法面板"
         Width="880" Height="610"
-        MinWidth="780" MinHeight="530"
+        MinWidth="760" MinHeight="460"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
@@ -16,7 +16,8 @@
         SnapsToDevicePixels="True">
 
     <!-- L3 Neutral Smoked Charcoal Modal (#EC161618, 92.5% opaque) -->
-    <Border Margin="14"
+    <Border x:Name="StudioRootBorder"
+            Margin="14"
             CornerRadius="12"
             Background="#EC161618"
             BorderBrush="#38FFFFFF"
@@ -36,7 +37,6 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <controls:MorphIcon IconName="Sparkles" IconSize="16" Foreground="#3D7FFF" Margin="0,0,9,0" />
                         <TextBlock x:Name="StudioHeaderTitle" Text="魔法面板" FontSize="15.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                        <TextBlock x:Name="StudioModeBadge" Text="默认 agy · 自动降级" FontSize="11" Foreground="#73FFFFFF" Margin="10,1,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                     <Button Style="{StaticResource TaoCloseButtonStyle}"
                             Width="28" Height="28" Padding="0"
@@ -72,11 +72,11 @@
                                 Background="#24F2BE00"
                                 BorderBrush="#7AF2BE00"
                                 BorderThickness="1"
-                                CornerRadius="10"
+                                CornerRadius="8"
                                 Padding="12,10"
                                 Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="未检测到可用 Agent CLI，请至少安装一个（如 agy / codex / claude）"
+                                <TextBlock Text="未检测到可用的 AI 工具，请先安装任一引擎"
                                            FontSize="12" FontWeight="SemiBold" Foreground="#F2BE00" TextWrapping="Wrap" />
                                 <WrapPanel Margin="0,8,0,0">
                                     <Button Content="安装 agy ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="11.5" Padding="10,4" Margin="0,0,8,4" Click="InstallAgy_Click" />
@@ -90,7 +90,7 @@
                         <!-- Row 1: Agent CLI Picker -->
                         <StackPanel Grid.Row="1" Margin="0,0,0,12">
                             <DockPanel Margin="0,0,0,6">
-                                <TextBlock x:Name="CliStatusShortText" DockPanel.Dock="Right" Text="检测中…" FontSize="11" Foreground="#73FFFFFF" VerticalAlignment="Center" />
+                                <TextBlock x:Name="CliStatusShortText" DockPanel.Dock="Right" Text="正在检测…" FontSize="11" Foreground="#73FFFFFF" VerticalAlignment="Center" />
                                 <TextBlock Text="生成引擎" FontSize="12" FontWeight="Medium" Foreground="#B3FFFFFF" VerticalAlignment="Center" />
                             </DockPanel>
                             <Grid>
@@ -103,9 +103,9 @@
                                         Grid.Column="1"
                                         Style="{StaticResource TaoGlassButtonStyle}"
                                         Width="34" Height="34" Padding="0" Margin="8,0,0,0"
-                                        ToolTip="重新检测本机 CLI"
+                                        ToolTip="重新检测引擎"
                                         Click="RefreshClis_Click">
-                                    <controls:MorphIcon IconName="RefreshCw" IconSize="13" Foreground="#B3FFFFFF" />
+                                    <controls:MorphIcon x:Name="RefreshClisIcon" IconName="RefreshCw" IconSize="13" Foreground="#B3FFFFFF" />
                                 </Button>
                             </Grid>
                         </StackPanel>
@@ -120,8 +120,8 @@
                                 <RadioButton x:Name="RadSurfaceDock" Content="Dock 图标" Style="{StaticResource MagicSizePillRadioStyle}" GroupName="MagicSurface" Margin="0" Checked="SurfaceRadio_Checked" />
                             </StackPanel>
 
-                            <!-- Widget Card Size Preset -->
-                            <StackPanel x:Name="WidgetSizeOptionsPanel">
+                            <!-- Widget Card Size Preset (hidden when Auto so system infers surface & size cleanly) -->
+                            <StackPanel x:Name="WidgetSizeOptionsPanel" Visibility="Collapsed">
                                 <TextBlock Text="卡片尺寸" FontSize="12" FontWeight="Medium" Foreground="#B3FFFFFF" Margin="0,0,0,6" />
                                 <StackPanel Orientation="Horizontal">
                                     <RadioButton x:Name="RadSizeAuto" Content="自动" Style="{StaticResource MagicSizePillRadioStyle}" GroupName="MagicSize" IsChecked="True" Tag="" />
@@ -209,7 +209,7 @@
                                     Background="#183D7FFF"
                                     BorderBrush="#553D7FFF"
                                     BorderThickness="1"
-                                    CornerRadius="9"
+                                    CornerRadius="8"
                                     Padding="10,7"
                                     Margin="0,0,0,10">
                                 <DockPanel>
@@ -275,8 +275,8 @@
                             <!-- 1:1 Three-Surface Live Preview Stage (Widget / TopBar / Dock) -->
                             <Grid Grid.Row="1">
                                 <StackPanel x:Name="PreviewEmptyState" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <controls:MorphIcon IconName="LayoutGrid" IconSize="28" Foreground="#40FFFFFF" HorizontalAlignment="Center" Margin="0,0,0,8" />
-                                    <TextBlock Text="实时交互预览" FontSize="12" Foreground="#73FFFFFF" HorizontalAlignment="Center" />
+                                    <controls:MorphIcon x:Name="PreviewEmptyIcon" IconName="LayoutGrid" IconSize="28" Foreground="#40FFFFFF" HorizontalAlignment="Center" Margin="0,0,0,8" />
+                                    <TextBlock x:Name="PreviewEmptyText" Text="实时交互预览" FontSize="12" Foreground="#73FFFFFF" HorizontalAlignment="Center" />
                                 </StackPanel>
 
                                 <!-- Surface 1: Desktop Widget Preview -->
@@ -352,7 +352,7 @@
                                     Background="#12FFFFFF"
                                     BorderBrush="#22FFFFFF"
                                     BorderThickness="1"
-                                    CornerRadius="9"
+                                    CornerRadius="8"
                                     Padding="12,9"
                                     Margin="0,12,0,12">
                                 <Grid>

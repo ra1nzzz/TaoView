@@ -1,7 +1,9 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using TaoView.Controls;
+using TaoView.Controls.Motion;
 using TaoView.Models;
 using TaoView.Native;
 using Brush = System.Windows.Media.Brush;
@@ -32,7 +34,7 @@ public sealed class MagicInspectDialog : Window
 
     public MagicInspectDialog(MagicInspection info)
     {
-        Title = $"清单与权限 · {info.Entry.Title}";
+        Title = $"组件详情与权限 · {info.Entry.Title}";
         Width = 600;
         Height = 500;
         WindowStyle = WindowStyle.None;
@@ -41,7 +43,11 @@ public sealed class MagicInspectDialog : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Topmost = true;
         ShowInTaskbar = false;
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
         FontFamily = TryFindResource("TaoFontFamily") as System.Windows.Media.FontFamily;
+        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; Close(); } };
 
         var rootGrid = new Grid();
         rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -69,7 +75,7 @@ public sealed class MagicInspectDialog : Window
         titleStack.Children.Add(new MorphIcon { IconName = info.Entry.Icon, IconSize = 15, Foreground = AccentText, Margin = new Thickness(0, 0, 8, 0) });
         titleStack.Children.Add(new TextBlock
         {
-            Text = $"{info.Entry.Title} · 清单与权限",
+            Text = $"{info.Entry.Title} · 组件详情与权限",
             FontSize = 14.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = PrimaryText,
@@ -79,9 +85,8 @@ public sealed class MagicInspectDialog : Window
         Grid.SetRow(header, 0);
         rootGrid.Children.Add(header);
 
-        // Compact metadata & permissions badges
+        // Compact metadata & permissions badges (no raw hash clutter; full digest kept in ToolTip)
         var metaPanel = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
-        string shortDigest = info.Digest.Length > 12 ? info.Digest[..12] : info.Digest;
         string surfaceText = info.Entry.Surface switch
         {
             MagicSurface.TopBar => "顶栏组件",
@@ -90,7 +95,8 @@ public sealed class MagicInspectDialog : Window
         };
         metaPanel.Children.Add(new TextBlock
         {
-            Text = $"引擎: {info.Entry.Provider} · 位置: {surfaceText} · 摘要: {shortDigest}",
+            Text = $"生成引擎: {FormatProviderLabel(info.Entry.Provider)} · 位置: {surfaceText}",
+            ToolTip = string.IsNullOrWhiteSpace(info.Digest) ? null : $"配置校验: {info.Digest}",
             FontSize = 11.5,
             Foreground = MutedText,
             Margin = new Thickness(0, 0, 0, 8)
@@ -105,14 +111,17 @@ public sealed class MagicInspectDialog : Window
         }
         else
         {
+            var seenLabels = new HashSet<string>(StringComparer.Ordinal);
             if (!caps.IsDefaultOrEmpty)
             {
                 foreach (var c in caps)
                 {
-                    capsWrap.Children.Add(MakePill(c, AccentText, AccentBg));
+                    string zhLabel = FormatCapabilityLabel(c);
+                    if (seenLabels.Add(zhLabel))
+                        capsWrap.Children.Add(MakePill(zhLabel, AccentText, AccentBg));
                 }
             }
-            if (hasLoopback)
+            if (hasLoopback && seenLabels.Add("本机接口白名单"))
             {
                 capsWrap.Children.Add(MakePill("本机接口白名单", AccentText, AccentBg));
             }
@@ -175,7 +184,7 @@ public sealed class MagicInspectDialog : Window
         };
         var copyBtn = new Button
         {
-            Content = "复制 JSON",
+            Content = "复制配置",
             Style = TryFindResource("TaoGlassButtonStyle") as Style,
             Padding = new Thickness(12, 5, 12, 5),
             Margin = new Thickness(0, 0, 8, 0)
@@ -185,7 +194,7 @@ public sealed class MagicInspectDialog : Window
             try
             {
                 Clipboard.SetText(info.FormattedManifestJson);
-                copyBtn.Content = "已复制";
+                TaoMotion.FlashButtonFeedback(copyBtn, "已复制 ✓");
             }
             catch { }
         };
@@ -201,18 +210,47 @@ public sealed class MagicInspectDialog : Window
         Grid.SetRow(footer, 3);
         rootGrid.Children.Add(footer);
 
-        Content = new Border
+        var shellBorder = new Border
         {
             Margin = new Thickness(12),
             Background = Freeze(Color.FromArgb(0xF0, 0x16, 0x16, 0x18)),
             BorderBrush = Freeze(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
+            CornerRadius = new CornerRadius(12),
             Padding = new Thickness(18, 16, 18, 16),
             Effect = TryFindResource("TaoPopupShadow") as System.Windows.Media.Effects.Effect,
             Child = rootGrid
         };
+        TaoMotion.ApplyHighContrastFallback(shellBorder);
+        Content = shellBorder;
+        Loaded += (_, _) =>
+        {
+            TaoMotion.ClampWindowToWorkArea(this);
+            TaoMotion.PlayEnter(shellBorder, fromOffsetX: 0, fromOffsetY: -6, fromScale: 0.975, duration: TaoDuration.Snappy);
+        };
     }
+
+    internal static string FormatProviderLabel(MagicProvider provider) => provider switch
+    {
+        MagicProvider.Agy => "Antigravity",
+        MagicProvider.Codex => "Codex",
+        MagicProvider.Claude => "Claude",
+        MagicProvider.Kimi => "Kimi",
+        MagicProvider.OpenCode => "OpenCode",
+        _ => provider.ToString()
+    };
+
+    internal static string FormatCapabilityLabel(string? raw) => (raw ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        "clock" => "本地时钟",
+        "network" => "公网只读",
+        "loopback" => "本机接口白名单",
+        "media" or "smtc" => "系统媒体",
+        "mediacontrol" => "媒体播控",
+        "clipboardwrite" => "写入剪贴板",
+        "openhttps" => "打开安全链接",
+        _ => raw ?? string.Empty
+    };
 
     protected override void OnSourceInitialized(EventArgs e)
     {

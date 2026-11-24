@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using TaoView.Controls;
 using TaoView.Controls.Magic;
+using TaoView.Controls.Motion;
 using TaoView.Models;
 using TaoView.Native;
 using TaoView.Services;
@@ -57,7 +58,14 @@ public partial class SettingsWindow : Window
         InitializeComponent();
 
         ModalNoiseLayer.Background = FrostedNoiseHelper.NoiseBrush;
+        TaoMotion.ApplyHighContrastFallback(SettingsRootBorder);
         LoadBrandLogos();
+
+        Loaded += (_, _) =>
+        {
+            ClampToWorkArea();
+            TaoMotion.PlayEnter(SettingsRootBorder, fromOffsetX: 0, fromOffsetY: -6, fromScale: 0.975, duration: TaoDuration.Snappy);
+        };
 
         _services.Config.ConfigChanged += OnConfigChanged;
         _services.Shell.StatusChanged += OnStatusChanged;
@@ -118,6 +126,8 @@ public partial class SettingsWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        if (TxtBrandText.IsKeyboardFocused) CommitBrandText(flashButton: false);
+        if (TxtWeatherCity.IsKeyboardFocused) CommitWeatherCity(flashButton: false);
         CancelHotkeyRecording();
         AboutFluidOrb.IsAnimating = false;
         _services.Config.ConfigChanged -= OnConfigChanged;
@@ -145,22 +155,27 @@ public partial class SettingsWindow : Window
         TabHotkeys.Visibility = tab == SettingsTab.Hotkeys ? Visibility.Visible : Visibility.Collapsed;
         TabAbout.Visibility = tab == SettingsTab.About ? Visibility.Visible : Visibility.Collapsed;
 
-        (RadioButton nav, string title) = tab switch
+        (RadioButton nav, string title, StackPanel activePanel) = tab switch
         {
-            SettingsTab.TopBar => (NavTopBar, "顶部状态栏"),
-            SettingsTab.Dock => (NavDock, "底部 Dock 与托盘"),
-            SettingsTab.Widgets => (NavWidgets, "桌面与小组件"),
-            SettingsTab.MagicWidgets => (NavMagicWidgets, "魔法面板"),
-            SettingsTab.DesktopZones => (NavZones, "图标网格与收纳"),
-            SettingsTab.Genie => (NavGenie, "神奇效果动画"),
-            SettingsTab.Wallpaper => (NavWallpaper, "动态流体壁纸"),
-            SettingsTab.Hotkeys => (NavHotkeys, "快捷键管理"),
-            SettingsTab.About => (NavAbout, "运行状态与关于"),
-            _ => (NavGeneral, "常规与启动")
+            SettingsTab.TopBar => (NavTopBar, "顶部状态栏", TabTopBar),
+            SettingsTab.Dock => (NavDock, "底部 Dock 与托盘", TabDock),
+            SettingsTab.Widgets => (NavWidgets, "桌面与小组件", TabWidgets),
+            SettingsTab.MagicWidgets => (NavMagicWidgets, "魔法面板", TabMagicWidgets),
+            SettingsTab.DesktopZones => (NavZones, "图标网格与收纳", TabDesktopZones),
+            SettingsTab.Genie => (NavGenie, "窗口收放动画", TabGenie),
+            SettingsTab.Wallpaper => (NavWallpaper, "动态流体壁纸", TabWallpaper),
+            SettingsTab.Hotkeys => (NavHotkeys, "快捷键管理", TabHotkeys),
+            SettingsTab.About => (NavAbout, "运行状态与关于", TabAbout),
+            _ => (NavGeneral, "常规与启动", TabGeneral)
         };
 
         nav.IsChecked = true;
         PageHeaderTitle.Text = title;
+        SettingsScrollViewer.ScrollToTop();
+        if (IsLoaded)
+        {
+            TaoMotion.CrossFadeSlide(activePanel, fromOffsetX: 0, fromOffsetY: 6, duration: TaoDuration.Snappy);
+        }
 
         UpdateAboutOrbPlayback();
         if (tab == SettingsTab.MagicWidgets)
@@ -172,12 +187,43 @@ public partial class SettingsWindow : Window
         if (tab == SettingsTab.About) RefreshDiagnostics();
     }
 
-    private void UpdateAboutOrbPlayback()
+    private void ClampToWorkArea()
     {
-        AboutFluidOrb.IsAnimating = _currentTab == SettingsTab.About && IsVisible;
+        TaoMotion.ClampWindowToWorkArea(this);
     }
 
-    private void OnConfigChanged(TaoViewConfig cfg) => Dispatcher.BeginInvoke(() => BindConfigToUi(cfg));
+    private void SyncConditionalPanels(TaoViewConfig cfg)
+    {
+        PanelTopBarOptions.Visibility = cfg.TopBar.Enabled ? Visibility.Visible : Visibility.Collapsed;
+        PanelTopBarComponentsCard.Visibility = cfg.TopBar.Enabled ? Visibility.Visible : Visibility.Collapsed;
+        PanelTopBarClockSub.Visibility = cfg.TopBar.ShowClock ? Visibility.Visible : Visibility.Collapsed;
+
+        PanelDockOptions.Visibility = cfg.Dock.Enabled ? Visibility.Visible : Visibility.Collapsed;
+        PanelDockPinnedCard.Visibility = cfg.Dock.Enabled ? Visibility.Visible : Visibility.Collapsed;
+        PanelDockMagScale.Visibility = cfg.Dock.EnableMagnification ? Visibility.Visible : Visibility.Collapsed;
+
+        PanelWidgetsOptions.Visibility = cfg.Widgets.Enabled ? Visibility.Visible : Visibility.Collapsed;
+        PanelWidgetsCardsCard.Visibility = cfg.Widgets.Enabled ? Visibility.Visible : Visibility.Collapsed;
+        PanelNotesSyncBody.Visibility = cfg.NotesSync.Enabled ? Visibility.Visible : Visibility.Collapsed;
+
+        PanelZonesOptions.Visibility = cfg.DesktopZones.EnableDesktopZones ? Visibility.Visible : Visibility.Collapsed;
+        PanelZonesCardsCard.Visibility = cfg.DesktopZones.EnableDesktopZones ? Visibility.Visible : Visibility.Collapsed;
+
+        PanelGenieOptions.Visibility = cfg.Genie.EnableGenieAnimation ? Visibility.Visible : Visibility.Collapsed;
+
+        PanelWallpaperOptions.Visibility = cfg.Wallpaper.Enabled ? Visibility.Visible : Visibility.Collapsed;
+        PanelWallpaperMediaCard.Visibility = cfg.Wallpaper.Enabled ? Visibility.Visible : Visibility.Collapsed;
+        bool isCustomMedia = cfg.Wallpaper.PresetId == "custom" && !string.IsNullOrEmpty(cfg.Wallpaper.CustomMediaPath);
+        PanelWallpaperFluidOnly.Visibility = isCustomMedia ? Visibility.Collapsed : Visibility.Visible;
+        BtnUseWebGlFluid.Visibility = isCustomMedia ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateAboutOrbPlayback()
+    {
+        AboutFluidOrb.IsAnimating = _currentTab == SettingsTab.About && IsVisible && TaoMotion.IsMotionEnabled;
+    }
+
+    private void OnConfigChanged(TaoViewConfig _) => Dispatcher.BeginInvoke(() => BindConfigToUi(_services.Config.Current));
     private void OnStatusChanged(AppRuntimeStatus status) => Dispatcher.BeginInvoke(() => RenderDiagnostics(status));
     private void OnHotkeysBindingsChanged(IReadOnlyList<HotkeyBindingInfo> bindings) => Dispatcher.BeginInvoke(() => RebuildHotkeysList(bindings));
     private void OnNotesSyncStateChanged(NotesSyncState state) => Dispatcher.BeginInvoke(() => RenderNotesSyncState(state));
@@ -236,7 +282,11 @@ public partial class SettingsWindow : Window
             // Widgets
             ChkWidgetsEnabled.IsChecked = cfg.Widgets.Enabled;
             ChkWidgetsLocked.IsChecked = cfg.Widgets.Locked;
-            if (!TxtWeatherCity.IsKeyboardFocused) TxtWeatherCity.Text = cfg.Widgets.WeatherCity;
+            if (!TxtWeatherCity.IsKeyboardFocused)
+            {
+                TxtWeatherCity.Text = TaoMotion.ToWeatherCityDisplayText(cfg.Widgets.WeatherCity);
+            }
+            UpdateWeatherCityWatermark();
             RebuildWidgetCardsList(cfg);
             SelectComboByTag(CmbMagicProvider, string.IsNullOrWhiteSpace(cfg.MagicWidgets?.PreferredProvider) ? "auto" : cfg.MagicWidgets.PreferredProvider);
 
@@ -279,6 +329,8 @@ public partial class SettingsWindow : Window
             LblCustomMediaPath.Text = cfg.Wallpaper.PresetId == "custom" && !string.IsNullOrEmpty(cfg.Wallpaper.CustomMediaPath)
                 ? $"本地壁纸: {cfg.Wallpaper.CustomMediaPath}"
                 : "内置流体壁纸";
+
+            SyncConditionalPanels(cfg);
         }
         finally
         {
@@ -409,7 +461,19 @@ public partial class SettingsWindow : Window
             Background = System.Windows.Media.Brushes.Transparent,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = this,
-            ShowInTaskbar = false
+            ShowInTaskbar = false,
+            UseLayoutRounding = true,
+            SnapsToDevicePixels = true
+        };
+        System.Windows.Media.TextOptions.SetTextFormattingMode(dlg, System.Windows.Media.TextFormattingMode.Ideal);
+        System.Windows.Media.TextOptions.SetTextRenderingMode(dlg, System.Windows.Media.TextRenderingMode.ClearType);
+        dlg.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                dlg.Close();
+            }
         };
 
         var goBtn = new Button
@@ -461,7 +525,7 @@ public partial class SettingsWindow : Window
         });
         body.Children.Add(btns);
 
-        dlg.Content = new Border
+        var rootBorder = new Border
         {
             Background = FreezeBrush(Color.FromArgb(0xF2, 0x16, 0x16, 0x18)),
             BorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
@@ -470,6 +534,9 @@ public partial class SettingsWindow : Window
             Padding = new Thickness(20),
             Child = body
         };
+        TaoMotion.ApplyHighContrastFallback(rootBorder);
+        dlg.Content = rootBorder;
+        dlg.Loaded += (_, _) => TaoMotion.PlayEnter(rootBorder, fromOffsetY: 6.0, fromScale: 0.96, duration: TaoDuration.Snappy);
 
         dlg.ShowDialog();
     }
@@ -511,13 +578,23 @@ public partial class SettingsWindow : Window
                 Padding = new Thickness(10, 3, 10, 3),
                 FontSize = 11.5
             };
-            delBtn.Click += (_, _) => _services.DesktopItems.RemoveFileCard(item.Id);
+            delBtn.Click += (_, _) =>
+            {
+                if (item.FilePaths.Count == 0)
+                {
+                    _services.DesktopItems.RemoveFileCard(item.Id);
+                }
+                else
+                {
+                    TaoMotion.ArmOrExecute(delBtn, "再点解散（文件回桌面）", () => _services.DesktopItems.RemoveFileCard(item.Id));
+                }
+            };
             DockPanel.SetDock(delBtn, Dock.Right);
             dock.Children.Add(delBtn);
 
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             info.Children.Add(new TextBlock { Text = item.Title, FontSize = 13, Foreground = TextPrimary });
-            info.Children.Add(new TextBlock { Text = $"包含 {item.FilePaths.Count} 个项目 · 微格 ({item.Col}, {item.Row})", FontSize = 11, Foreground = TextMuted });
+            info.Children.Add(new TextBlock { Text = $"共 {item.FilePaths.Count} 个项目", FontSize = 11, Foreground = TextMuted });
             dock.Children.Add(info);
 
             row.Child = dock;
@@ -567,8 +644,19 @@ public partial class SettingsWindow : Window
     {
         if (_isBinding) return;
         bool enable = ChkAutoStart.IsChecked == true;
-        _services.Shell.SetAutoStart(enable);
-        _services.Config.Update(c => c.General.AutoStart = enable);
+        if (!_services.Shell.SetAutoStart(enable))
+        {
+            bool prev = _isBinding;
+            _isBinding = true;
+            ChkAutoStart.IsChecked = !enable;
+            _isBinding = prev;
+            TaoMotion.ShakeHorizontal(ChkAutoStart);
+            ChkAutoStart.ToolTip = "写入系统开机启动项失败，请检查系统安全软件或权限设置";
+        }
+        else
+        {
+            ChkAutoStart.ToolTip = null;
+        }
     }
 
     private void ChkHideNativeTaskbar_Click(object sender, RoutedEventArgs e)
@@ -619,14 +707,42 @@ public partial class SettingsWindow : Window
         });
     }
 
-    private void ReattachLayers_Click(object sender, RoutedEventArgs e) => _services.Shell.ReattachDesktopLayers();
-    private void ResetLayout_Click(object sender, RoutedEventArgs e) => _services.Shell.ResetDesktopLayoutToDefault();
+    private void ReattachLayers_Click(object sender, RoutedEventArgs e)
+    {
+        _services.Shell.ReattachDesktopLayers();
+        if (sender is Button btn) TaoMotion.FlashButtonFeedback(btn, "已刷新 ✓");
+    }
+
+    private void ResetLayout_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn)
+        {
+            TaoMotion.ArmOrExecute(btn, "再点重置布局", () =>
+            {
+                _services.Shell.ResetDesktopLayoutToDefault();
+                TaoMotion.FlashButtonFeedback(btn, "已重置 ✓");
+            });
+        }
+        else
+        {
+            _services.Shell.ResetDesktopLayoutToDefault();
+        }
+    }
+
     private void ResetDefaults_Click(object sender, RoutedEventArgs e)
     {
-        _services.Config.ResetToDefaults();
-        _services.Hotkeys.ResetDefaults();
+        TaoMotion.ArmOrExecute(BtnResetDefaults, "再点恢复默认", () =>
+        {
+            _services.Config.ResetToDefaults();
+            _services.Hotkeys.ResetDefaults();
+            TaoMotion.FlashButtonFeedback(BtnResetDefaults, "已恢复 ✓");
+        });
     }
-    private void SafeExitButton_Click(object sender, RoutedEventArgs e) => _services.Shell.SafeExitAndRestore();
+
+    private void SafeExitButton_Click(object sender, RoutedEventArgs e)
+    {
+        TaoMotion.ArmOrExecute(SidebarSafeExitBtn, "再点确认退出", () => _services.Shell.SafeExitAndRestore());
+    }
 
     // TopBar
     private void SaveTopBar_Click(object sender, RoutedEventArgs e)
@@ -652,9 +768,40 @@ public partial class SettingsWindow : Window
 
     private void ApplyBrandText_Click(object sender, RoutedEventArgs e)
     {
+        CommitBrandText(flashButton: true);
+    }
+
+    private void TxtBrandText_AutoSave(object sender, KeyboardFocusChangedEventArgs e) => CommitBrandText(flashButton: false);
+
+    private void TxtBrandText_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            CommitBrandText(flashButton: true);
+            Keyboard.ClearFocus();
+        }
+    }
+
+    private void CommitBrandText(bool flashButton)
+    {
+        if (_isBinding) return;
         string text = string.IsNullOrWhiteSpace(TxtBrandText.Text) ? "TAOVIEW" : TxtBrandText.Text.Trim().ToUpperInvariant();
         TxtBrandText.Text = text;
-        _services.Config.Update(c => c.TopBar.BrandText = text);
+        if (!string.Equals(_services.Config.Current.TopBar.BrandText, text, StringComparison.Ordinal))
+        {
+            try
+            {
+                _services.Config.Update(c => c.TopBar.BrandText = text);
+            }
+            catch
+            {
+                TaoMotion.ShakeHorizontal(TxtBrandText);
+                TaoMotion.FlashButtonFeedback(BtnApplyBrandText, "保存失败");
+                return;
+            }
+        }
+        if (flashButton) TaoMotion.FlashButtonFeedback(BtnApplyBrandText, "已保存 ✓");
     }
 
     private void SldTopBar_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -724,10 +871,52 @@ public partial class SettingsWindow : Window
         });
     }
 
-    private void ApplyWeatherCity_Click(object sender, RoutedEventArgs e)
+    private void ApplyWeatherCity_Click(object sender, RoutedEventArgs e) => CommitWeatherCity(flashButton: true);
+
+    private void TxtWeatherCity_TextChanged(object sender, TextChangedEventArgs e) => UpdateWeatherCityWatermark();
+
+    private void UpdateWeatherCityWatermark()
     {
-        string city = string.IsNullOrWhiteSpace(TxtWeatherCity.Text) ? "auto" : TxtWeatherCity.Text.Trim();
-        _services.Config.Update(c => c.Widgets.WeatherCity = city);
+        if (TxtWeatherCityWatermark != null)
+        {
+            TxtWeatherCityWatermark.Visibility = string.IsNullOrWhiteSpace(TxtWeatherCity.Text) ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private void TxtWeatherCity_AutoSave(object sender, KeyboardFocusChangedEventArgs e) => CommitWeatherCity(flashButton: false);
+
+    private void TxtWeatherCity_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            CommitWeatherCity(flashButton: true);
+            Keyboard.ClearFocus();
+        }
+    }
+
+    private void CommitWeatherCity(bool flashButton)
+    {
+        if (_isBinding) return;
+        string normalized = TaoMotion.NormalizeWeatherCityForConfig(TxtWeatherCity.Text);
+        string display = TaoMotion.ToWeatherCityDisplayText(normalized);
+        if (!string.Equals(TxtWeatherCity.Text, display, StringComparison.Ordinal))
+            TxtWeatherCity.Text = display;
+        UpdateWeatherCityWatermark();
+        if (!string.Equals(_services.Config.Current.Widgets.WeatherCity, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                _services.Config.Update(c => c.Widgets.WeatherCity = normalized);
+            }
+            catch
+            {
+                TaoMotion.ShakeHorizontal(TxtWeatherCity);
+                TaoMotion.FlashButtonFeedback(BtnSaveWeatherCity, "保存失败");
+                return;
+            }
+        }
+        if (flashButton) TaoMotion.FlashButtonFeedback(BtnSaveWeatherCity, "已保存 ✓");
     }
 
     // ==================== QUICKNOTES GITHUB SYNC ====================
@@ -760,40 +949,153 @@ public partial class SettingsWindow : Window
     private void SaveNotesSyncToggle_Click(object sender, RoutedEventArgs e)
     {
         if (_isBinding) return;
-        PersistNotesSyncFields();
+        bool enabled = ChkNotesSyncEnabled.IsChecked == true;
+        bool autoSync = ChkNotesAutoSync.IsChecked == true;
+        try
+        {
+            _services.Config.Update(c =>
+            {
+                c.NotesSync.Enabled = enabled;
+                c.NotesSync.AutoSyncOnEdit = autoSync;
+            });
+            SyncConditionalPanels(_services.Config.Current);
+        }
+        catch
+        {
+            bool prev = _isBinding;
+            _isBinding = true;
+            ChkNotesSyncEnabled.IsChecked = _services.Config.Current.NotesSync.Enabled;
+            ChkNotesAutoSync.IsChecked = _services.Config.Current.NotesSync.AutoSyncOnEdit;
+            _isBinding = prev;
+            ShowNotesSyncMessage("保存同步开关失败，请检查配置文件写入权限", isSuccess: false, isWarning: true);
+        }
     }
 
     private void SaveNotesSyncConfig_Click(object sender, RoutedEventArgs e)
     {
-        PersistNotesSyncFields();
-        ShowNotesSyncMessage("已保存 GitHub 仓库与同步通道配置。", isSuccess: true, isWarning: false);
+        bool isExplicitProxyConfirm = ReferenceEquals(sender, BtnSaveNotesProxy);
+        TryCommitNotesSyncConfig(sender as Button, showSuccessBanner: true, allowActivateCustomProxy: isExplicitProxyConfirm);
     }
 
-    private void PersistNotesSyncFields()
+    private bool TryCommitNotesSyncConfig(Button? feedbackButton, bool showSuccessBanner, bool allowActivateCustomProxy)
     {
         string repo = TxtNotesRepo.Text.Trim();
         string branch = string.IsNullOrWhiteSpace(TxtNotesBranch.Text) ? "main" : TxtNotesBranch.Text.Trim();
         string filePath = string.IsNullOrWhiteSpace(TxtNotesFilePath.Text) ? "taoview-notes.json" : TxtNotesFilePath.Text.Trim();
         string route = (CmbNotesSyncRoute.SelectedItem as ComboBoxItem)?.Tag as string ?? GitHubRouteIds.Auto;
-        string customProxy = TxtNotesCustomProxy.Text.Trim();
+        string rawProxy = TxtNotesCustomProxy.Text.Trim();
 
-        _services.Config.Update(c =>
+        // Single-source-of-truth repo validation (GPT N02: supports owner/repo, full GitHub URL, and .git suffix)
+        if (!string.IsNullOrEmpty(repo) && !GitHubNotesSyncService.TryParseRepo(repo, out _, out _))
         {
-            c.NotesSync.Enabled = ChkNotesSyncEnabled.IsChecked == true;
-            c.NotesSync.AutoSyncOnEdit = ChkNotesAutoSync.IsChecked == true;
-            c.NotesSync.Repository = repo;
-            c.NotesSync.Branch = branch;
-            c.NotesSync.FilePath = filePath;
-            c.NotesSync.PreferredRoute = route;
-            c.NotesSync.CustomProxyBaseUrl = customProxy;
-        });
+            TaoMotion.ShakeHorizontal(TxtNotesRepo);
+            ShowNotesSyncMessage("仓库格式无效，请输入 owner/repo 或 GitHub 仓库地址", isSuccess: false, isWarning: true);
+            return false;
+        }
+
+        // Single-source-of-truth custom proxy validation (GPT N05: blocks private IPv4/loopback/non-HTTPS uniformly)
+        var cur = _services.Config.Current.NotesSync;
+        bool isCustomRoute = string.Equals(route, GitHubRouteIds.CustomProxy, StringComparison.OrdinalIgnoreCase);
+        string customProxy = string.Empty;
+        string? proxyHostForNotice = null;
+        if (!string.IsNullOrEmpty(rawProxy))
+        {
+            if (!GitHubNotesSyncService.TryNormalizeCustomBaseUrl(rawProxy, out customProxy))
+            {
+                TaoMotion.ShakeHorizontal(TxtNotesCustomProxy);
+                ShowNotesSyncMessage("镜像地址必须为公网可信 HTTPS 地址，禁止本机或内网地址", isSuccess: false, isWarning: true);
+                return false;
+            }
+            if (Uri.TryCreate(customProxy, UriKind.Absolute, out var normUri))
+                proxyHostForNotice = normUri.Host;
+        }
+        else if (isCustomRoute)
+        {
+            TaoMotion.ShakeHorizontal(TxtNotesCustomProxy);
+            ShowNotesSyncMessage("选择自定义镜像地址时，请填写有效的 HTTPS 镜像地址", isSuccess: false, isWarning: true);
+            return false;
+        }
+
+        // Security gate (R02): activating custom-proxy route or changing custom proxy host requires explicit "确认镜像" button click
+        bool customProxyChanged = !string.Equals(cur.CustomProxyBaseUrl ?? string.Empty, customProxy, StringComparison.Ordinal);
+        bool activatingCustomRoute = isCustomRoute && !string.Equals(cur.PreferredRoute, GitHubRouteIds.CustomProxy, StringComparison.OrdinalIgnoreCase);
+        if ((customProxyChanged || activatingCustomRoute) && !allowActivateCustomProxy)
+        {
+            TaoMotion.ShakeHorizontal(TxtNotesCustomProxy);
+            ShowNotesSyncMessage("涉及自定义镜像变更或启用，请核对地址后点击“确认镜像”", isSuccess: false, isWarning: true);
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(TxtNotesBranch.Text)) TxtNotesBranch.Text = branch;
+        if (string.IsNullOrWhiteSpace(TxtNotesFilePath.Text)) TxtNotesFilePath.Text = filePath;
+        if (!string.Equals(TxtNotesCustomProxy.Text, customProxy, StringComparison.Ordinal))
+            TxtNotesCustomProxy.Text = customProxy;
+
+        bool changed = cur.Enabled != (ChkNotesSyncEnabled.IsChecked == true)
+            || cur.AutoSyncOnEdit != (ChkNotesAutoSync.IsChecked == true)
+            || !string.Equals(cur.Repository, repo, StringComparison.Ordinal)
+            || !string.Equals(cur.Branch, branch, StringComparison.Ordinal)
+            || !string.Equals(cur.FilePath, filePath, StringComparison.Ordinal)
+            || !string.Equals(cur.PreferredRoute, route, StringComparison.OrdinalIgnoreCase)
+            || customProxyChanged;
+
+        if (!changed)
+        {
+            if (feedbackButton != null) TaoMotion.FlashButtonFeedback(feedbackButton, "已是最新 ✓");
+            return true;
+        }
+
+        try
+        {
+            _services.Config.Update(c =>
+            {
+                c.NotesSync.Enabled = ChkNotesSyncEnabled.IsChecked == true;
+                c.NotesSync.AutoSyncOnEdit = ChkNotesAutoSync.IsChecked == true;
+                c.NotesSync.Repository = repo;
+                c.NotesSync.Branch = branch;
+                c.NotesSync.FilePath = filePath;
+                c.NotesSync.PreferredRoute = route;
+                c.NotesSync.CustomProxyBaseUrl = customProxy;
+            });
+            if (feedbackButton != null) TaoMotion.FlashButtonFeedback(feedbackButton, "已保存 ✓");
+            if (showSuccessBanner)
+            {
+                string confirmMsg = proxyHostForNotice != null && isCustomRoute
+                    ? $"已确认并启用自定义镜像（主机：{proxyHostForNotice}）"
+                    : "已保存 GitHub 仓库与同步通道配置";
+                ShowNotesSyncMessage(confirmMsg, isSuccess: true, isWarning: false);
+            }
+            return true;
+        }
+        catch
+        {
+            ShowNotesSyncMessage("写入配置文件失败，原有配置未变更", isSuccess: false, isWarning: true);
+            return false;
+        }
     }
 
     private void CmbNotesSyncRoute_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_isBinding || !IsLoaded) return;
         UpdateNotesCustomProxyVisibility();
-        PersistNotesSyncFields();
+        string route = (CmbNotesSyncRoute.SelectedItem as ComboBoxItem)?.Tag as string ?? GitHubRouteIds.Auto;
+        if (string.Equals(route, GitHubRouteIds.CustomProxy, StringComparison.OrdinalIgnoreCase))
+        {
+            // Security (R02): never auto-activate custom proxy host without explicit user save confirmation
+            ShowNotesSyncMessage("请核对下方可信 HTTPS 镜像地址后，点击“确认镜像”使其生效", isSuccess: false, isWarning: false);
+            return;
+        }
+        if (!string.Equals(_services.Config.Current.NotesSync.PreferredRoute, route, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                _services.Config.Update(c => c.NotesSync.PreferredRoute = route);
+            }
+            catch
+            {
+                ShowNotesSyncMessage("保存同步通道失败，请稍后重试", isSuccess: false, isWarning: true);
+            }
+        }
     }
 
     private void SaveNotesToken_Click(object sender, RoutedEventArgs e)
@@ -801,30 +1103,70 @@ public partial class SettingsWindow : Window
         string raw = PwdNotesToken.Password.Trim();
         if (string.IsNullOrEmpty(raw))
         {
+            TaoMotion.ShakeHorizontal(PwdNotesToken);
             ShowNotesSyncMessage("请先输入访问密钥", isSuccess: false, isWarning: true);
             return;
         }
 
-        _services.Notes.SaveToken(raw);
-        PwdNotesToken.Clear();
-        UpdateNotesTokenStatusLabel();
-        ShowNotesSyncMessage("密钥已加密保存", isSuccess: true, isWarning: false);
+        try
+        {
+            // Single-pass DPAPI encrypt inside NotesService.SaveToken (R05: throws InvalidOperationException on failure without touching existing ciphertext)
+            _services.Notes.SaveToken(raw);
+            PwdNotesToken.Clear();
+            UpdateNotesTokenStatusLabel();
+            TaoMotion.FlashButtonFeedback(BtnSaveNotesToken, "已保存 ✓");
+            ShowNotesSyncMessage("密钥已加密保存", isSuccess: true, isWarning: false);
+        }
+        catch (InvalidOperationException)
+        {
+            TaoMotion.ShakeHorizontal(PwdNotesToken);
+            ShowNotesSyncMessage("系统凭据加密失败，原有密钥已保留，请稍后重试", isSuccess: false, isWarning: true);
+        }
+        catch
+        {
+            ShowNotesSyncMessage("保存密钥失败，原有密钥已保留，请检查配置文件权限后重试", isSuccess: false, isWarning: true);
+        }
     }
 
     private void ClearNotesToken_Click(object sender, RoutedEventArgs e)
     {
-        PwdNotesToken.Clear();
-        _services.Notes.ClearToken();
-        UpdateNotesTokenStatusLabel();
-        ShowNotesSyncMessage("密钥已清除", isSuccess: false, isWarning: false);
+        if (!_services.Notes.HasTokenConfigured)
+        {
+            PwdNotesToken.Clear();
+            return;
+        }
+        TaoMotion.ArmOrExecute(BtnClearNotesToken, "再点清除", () =>
+        {
+            PwdNotesToken.Clear();
+            _services.Notes.ClearToken();
+            UpdateNotesTokenStatusLabel();
+            ShowNotesSyncMessage("密钥已清除", isSuccess: false, isWarning: false);
+        });
     }
 
     private void NotesOpenCreateRepo_Click(object sender, RoutedEventArgs e) => _services.Notes.OpenCreateRepoPage();
     private void NotesOpenCreateToken_Click(object sender, RoutedEventArgs e) => _services.Notes.OpenCreateTokenPage();
 
+    private bool EnsureNoUnconfirmedProxyDraft()
+    {
+        string draftProxy = TxtNotesCustomProxy.Text.Trim();
+        string activeProxy = _services.Config.Current.NotesSync.CustomProxyBaseUrl ?? string.Empty;
+        string selectedRoute = (CmbNotesSyncRoute.SelectedItem as ComboBoxItem)?.Tag as string ?? GitHubRouteIds.Auto;
+        bool unconfirmedCustomRoute = string.Equals(selectedRoute, GitHubRouteIds.CustomProxy, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(_services.Config.Current.NotesSync.PreferredRoute, GitHubRouteIds.CustomProxy, StringComparison.OrdinalIgnoreCase);
+
+        if (unconfirmedCustomRoute || !string.Equals(draftProxy, activeProxy, StringComparison.Ordinal))
+        {
+            TaoMotion.ShakeHorizontal(TxtNotesCustomProxy);
+            ShowNotesSyncMessage("自定义镜像通道尚未确认，请先点击“确认镜像”保存后再连接", isSuccess: false, isWarning: true);
+            return false;
+        }
+        return TryCommitNotesSyncConfig(feedbackButton: null, showSuccessBanner: false, allowActivateCustomProxy: false);
+    }
+
     private async void NotesTestAndProbe_Click(object sender, RoutedEventArgs e)
     {
-        PersistNotesSyncFields();
+        if (!EnsureNoUnconfirmedProxyDraft()) return;
         BtnNotesTestProbe.IsEnabled = false;
         BtnNotesSyncNow.IsEnabled = false;
         ShowNotesSyncMessage("正在测速连接…", isSuccess: false, isWarning: false);
@@ -846,7 +1188,8 @@ public partial class SettingsWindow : Window
 
     private async void NotesSyncNow_Click(object sender, RoutedEventArgs e)
     {
-        PersistNotesSyncFields();
+        if (!EnsureNoUnconfirmedProxyDraft()) return;
+        TaoMotion.SpinOnce(NotesSyncSpinIcon);
         BtnNotesTestProbe.IsEnabled = false;
         BtnNotesSyncNow.IsEnabled = false;
         ShowNotesSyncMessage("正在同步…", isSuccess: false, isWarning: false);
@@ -868,6 +1211,7 @@ public partial class SettingsWindow : Window
 
     private void ShowNotesSyncMessage(string message, bool isSuccess, bool isWarning)
     {
+        NotesSyncStatusBanner.Visibility = Visibility.Visible;
         TxtNotesSyncStatus.Text = message;
         if (isWarning)
         {
@@ -1088,7 +1432,11 @@ public partial class SettingsWindow : Window
         });
     }
 
-    private void RefreshStatus_Click(object sender, RoutedEventArgs e) => RefreshDiagnostics();
+    private void RefreshStatus_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshDiagnostics();
+        if (sender is Button btn) TaoMotion.FlashButtonFeedback(btn, "已刷新 ✓");
+    }
 
     // ==================== HOTKEYS MANAGEMENT ====================
 
@@ -1131,7 +1479,7 @@ public partial class SettingsWindow : Window
                 Background = RowBg,
                 BorderBrush = isRecording ? AccentBlueBrush : RowBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(14, 11, 12, 11),
                 Margin = new Thickness(0, 0, 0, 8)
             };
@@ -1285,9 +1633,33 @@ public partial class SettingsWindow : Window
         HotkeyFeedbackBanner.Visibility = Visibility.Visible;
     }
 
+    private bool HasAnyOpenComboBox()
+    {
+        if (CmbDockAutoHide.IsDropDownOpen || CmbNotesSyncRoute.IsDropDownOpen || CmbMagicProvider.IsDropDownOpen)
+            return true;
+        if (Mouse.Captured is System.Windows.Controls.ComboBox capturedCb && capturedCb.IsDropDownOpen)
+            return true;
+        DependencyObject? cur = Keyboard.FocusedElement as DependencyObject;
+        while (cur != null)
+        {
+            if (cur is System.Windows.Controls.ComboBox cb && cb.IsDropDownOpen) return true;
+            if (cur is System.Windows.Controls.ComboBoxItem) return true;
+            cur = System.Windows.Media.VisualTreeHelper.GetParent(cur);
+        }
+        return false;
+    }
+
     private void SettingsWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (_recordingHotkeyActionId == null || _currentTab != SettingsTab.Hotkeys) return;
+        if (_recordingHotkeyActionId == null || _currentTab != SettingsTab.Hotkeys)
+        {
+            if (e.Key == Key.Escape && !HasAnyOpenComboBox())
+            {
+                e.Handled = true;
+                Close();
+            }
+            return;
+        }
 
         Key key = e.Key == Key.System ? e.SystemKey : e.Key;
 
@@ -1314,6 +1686,7 @@ public partial class SettingsWindow : Window
         if (mods == ModifierKeys.None && !isFunctionKey)
         {
             ShowHotkeyFeedback("全局快捷键请包含 Ctrl / Alt / Shift 组合键，或使用 F1–F12 功能键。", isWarning: true);
+            TaoMotion.ShakeHorizontal(HotkeyFeedbackBanner);
             return;
         }
 
@@ -1321,6 +1694,7 @@ public partial class SettingsWindow : Window
         if (string.IsNullOrEmpty(keyToken))
         {
             ShowHotkeyFeedback("暂不支持该按键，请改用方向键、字母数字键或 F1–F12。", isWarning: true);
+            TaoMotion.ShakeHorizontal(HotkeyFeedbackBanner);
             return;
         }
 
@@ -1386,10 +1760,14 @@ public partial class SettingsWindow : Window
 
     private void ResetHotkeys_Click(object sender, RoutedEventArgs e)
     {
-        CancelHotkeyRecording();
-        var bindings = _services.Hotkeys.ResetDefaults();
-        RebuildHotkeysList(bindings);
-        ShowHotkeyFeedback("已恢复默认快捷键", isWarning: false);
+        TaoMotion.ArmOrExecute(BtnResetHotkeys, "再点恢复默认", () =>
+        {
+            CancelHotkeyRecording();
+            var bindings = _services.Hotkeys.ResetDefaults();
+            RebuildHotkeysList(bindings);
+            ShowHotkeyFeedback("已恢复默认快捷键", isWarning: false);
+            TaoMotion.FlashButtonFeedback(BtnResetHotkeys, "已恢复 ✓");
+        });
     }
 
     // ==================== MAGIC WIDGETS MANAGEMENT ====================
@@ -1450,6 +1828,14 @@ public partial class SettingsWindow : Window
         int ready = clis.Count(c => c.Availability == MagicAvailability.Ready);
         bool anyProbing = clis.Any(c => c.Availability == MagicAvailability.Probing);
         MagicZeroCliBanner.Visibility = (ready > 0 || anyProbing) ? Visibility.Collapsed : Visibility.Visible;
+
+        var firstReady = clis.FirstOrDefault(c => c.Availability == MagicAvailability.Ready && c.Provider != MagicProvider.OpenCode);
+        if (LblMagicAutoProvider != null)
+        {
+            LblMagicAutoProvider.Text = firstReady != null
+                ? $"自动（优先 {firstReady.DisplayName}）"
+                : "自动（智能选择）";
+        }
 
         foreach (var cli in clis)
         {
@@ -1516,7 +1902,7 @@ public partial class SettingsWindow : Window
                 Background = RowBg,
                 BorderBrush = RowBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(14, 11, 14, 11),
                 Margin = new Thickness(0, 0, 0, 8)
             };
@@ -1642,7 +2028,35 @@ public partial class SettingsWindow : Window
                 Margin = new Thickness(0, 0, 8, 0),
                 FontSize = 12
             };
-            resetBtn.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(entry.WidgetId, MagicEdit.ResetState));
+            resetBtn.Click += (_, _) =>
+            {
+                TaoMotion.ArmOrExecute(resetBtn, "再点重置", async () =>
+                {
+                    resetBtn.IsEnabled = false;
+                    try
+                    {
+                        var res = await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(entry.WidgetId, MagicEdit.ResetState));
+                        if (res.Outcome == MagicOutcome.Ok)
+                        {
+                            TaoMotion.FlashButtonFeedback(resetBtn, "已重置 ✓");
+                        }
+                        else
+                        {
+                            TaoMotion.ShakeHorizontal(resetBtn);
+                            TaoMotion.FlashButtonFeedback(resetBtn, "重置失败");
+                        }
+                    }
+                    catch
+                    {
+                        TaoMotion.ShakeHorizontal(resetBtn);
+                        TaoMotion.FlashButtonFeedback(resetBtn, "重置失败");
+                    }
+                    finally
+                    {
+                        resetBtn.IsEnabled = true;
+                    }
+                });
+            };
 
             var delBtn = new Button
             {
@@ -1653,7 +2067,31 @@ public partial class SettingsWindow : Window
                 Margin = new Thickness(0, 0, 14, 0),
                 FontSize = 12
             };
-            delBtn.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(entry.WidgetId, MagicEdit.Delete));
+            delBtn.Click += (_, _) =>
+            {
+                TaoMotion.ArmOrExecute(delBtn, "再点删除", async () =>
+                {
+                    delBtn.IsEnabled = false;
+                    try
+                    {
+                        var res = await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(entry.WidgetId, MagicEdit.Delete));
+                        if (res.Outcome != MagicOutcome.Ok)
+                        {
+                            TaoMotion.ShakeHorizontal(delBtn);
+                            TaoMotion.FlashButtonFeedback(delBtn, "删除失败");
+                        }
+                    }
+                    catch
+                    {
+                        TaoMotion.ShakeHorizontal(delBtn);
+                        TaoMotion.FlashButtonFeedback(delBtn, "删除失败");
+                    }
+                    finally
+                    {
+                        delBtn.IsEnabled = true;
+                    }
+                });
+            };
 
             var toggle = new CheckBox
             {
@@ -1697,6 +2135,8 @@ public partial class SettingsWindow : Window
             _isBinding = prev;
         }
 
+        PanelLocalApiBody.Visibility = status.Enabled ? Visibility.Visible : Visibility.Collapsed;
+
         if (status.Enabled && status.IsRunning)
         {
             LocalApiStatusBadge.Background = MintBadgeBg;
@@ -1734,7 +2174,7 @@ public partial class SettingsWindow : Window
         try
         {
             System.Windows.Clipboard.SetText($"{_services.LocalApi.Status.BaseUrl}/api/v1");
-            FlashButtonLabel(BtnCopyApiAddr, "已复制", "复制地址");
+            TaoMotion.FlashButtonFeedback(BtnCopyApiAddr, "已复制 ✓");
         }
         catch { }
     }
@@ -1747,7 +2187,7 @@ public partial class SettingsWindow : Window
             if (!string.IsNullOrEmpty(token))
             {
                 System.Windows.Clipboard.SetText(token);
-                FlashButtonLabel(BtnCopyApiToken, "已复制", "复制 Token");
+                TaoMotion.FlashButtonFeedback(BtnCopyApiToken, "已复制 ✓");
             }
         }
         catch { }
@@ -1755,24 +2195,36 @@ public partial class SettingsWindow : Window
 
     private void RotateLocalApiToken_Click(object sender, RoutedEventArgs e)
     {
-        try
+        TaoMotion.ArmOrExecute(BtnRotateApiToken, "再点重置", () =>
         {
-            string next = _services.LocalApi.RotateToken();
-            if (!string.IsNullOrEmpty(next))
+            string next;
+            try
+            {
+                next = _services.LocalApi.RotateToken();
+            }
+            catch
+            {
+                TaoMotion.ShakeHorizontal(BtnRotateApiToken);
+                TaoMotion.FlashButtonFeedback(BtnRotateApiToken, "重置失败");
+                return;
+            }
+
+            if (string.IsNullOrEmpty(next))
+            {
+                TaoMotion.FlashButtonFeedback(BtnRotateApiToken, "重置失败");
+                return;
+            }
+
+            bool copied = false;
+            try
             {
                 System.Windows.Clipboard.SetText(next);
-                FlashButtonLabel(BtnRotateApiToken, "已更新", "重置");
+                copied = true;
             }
-        }
-        catch { }
-    }
+            catch { }
 
-    private static void FlashButtonLabel(Button btn, string tempText, string originalText)
-    {
-        btn.Content = tempText;
-        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
-        t.Tick += (_, _) => { t.Stop(); btn.Content = originalText; };
-        t.Start();
+            TaoMotion.FlashButtonFeedback(BtnRotateApiToken, copied ? "已重置并复制 ✓" : "已重置（请点复制）");
+        });
     }
 
     private void CmbMagicProvider_SelectionChanged(object sender, SelectionChangedEventArgs e)

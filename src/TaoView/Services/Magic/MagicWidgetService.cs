@@ -1117,12 +1117,95 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             UpdatedUtc = nowUtc
         };
 
+        InstalledRecord? previousRec;
+        lock (_lock)
+        {
+            _records.TryGetValue(widgetId, out previousRec);
+        }
+
         // 1. Atomically write widget directory BEFORE touching config.json
         if (!_store.TrySaveWidgetBundle(widgetId, draftEntry.Plan.FormattedManifestJson, meta, draftEntry.Plan, draftEntry.InitialState, out string saveErr))
         {
             return Task.FromResult(new MagicResult<MagicEntry>(MagicOutcome.StorageFailure, null, $"保存小组件失败：{saveErr}"));
         }
 
+        // 2. ONLY Widget surface touches TaoViewConfig.Widgets.Cards!
+        //    GPT P1-1: Persist config.json BEFORE consuming commit.Ticket or mutating _records so a disk failure
+        //    rolls back cleanly, leaves zero orphan widget, and lets the user retry with the intact draft ticket!
+        if (surface == MagicSurface.Widget)
+        {
+            var (spanCols, spanRows) = draftEntry.Plan.Size.ToGridSpan();
+            double widthDip = spanCols <= 8 ? 139 : 295;
+            double heightDip = spanRows <= 8 ? 139 : 295;
+
+            Interlocked.Increment(ref _suppressConfigRebuildDepth);
+            try
+            {
+                _config.Update(cfg =>
+                {
+                    if (commit.EnableWidgetsIfDisabled && !cfg.Widgets.Enabled)
+                        cfg.Widgets.Enabled = true;
+
+                    var existingCard = cfg.Widgets.Cards.FirstOrDefault(c =>
+                        c.Type == WidgetCardType.MagicWidget &&
+                        string.Equals(c.MagicWidgetId, widgetId.ToString("N"), StringComparison.OrdinalIgnoreCase));
+
+                    if (existingCard is not null)
+                    {
+                        bool sizeChanged = existingCard.SpanCols != spanCols || existingCard.SpanRows != spanRows;
+                        existingCard.SpanCols = spanCols;
+                        existingCard.SpanRows = spanRows;
+                        existingCard.Width = widthDip;
+                        existingCard.Height = heightDip;
+                        existingCard.Enabled = true;
+                        if (sizeChanged)
+                        {
+                            var (page, col, row, sc, sr) = MagicPlacement.FindBestSlot(cfg, _shell.PrimaryDisplay, draftEntry.Plan.Size, existingCard.Id);
+                            existingCard.PageId = page;
+                            existingCard.Col = col;
+                            existingCard.Row = row;
+                            existingCard.SpanCols = sc;
+                            existingCard.SpanRows = sr;
+                        }
+                    }
+                    else
+                    {
+                        var (page, col, row, sc, sr) = MagicPlacement.FindBestSlot(cfg, _shell.PrimaryDisplay, draftEntry.Plan.Size);
+                        cfg.Widgets.Cards.Add(new DesktopCardConfig
+                        {
+                            Id = cardId,
+                            Type = WidgetCardType.MagicWidget,
+                            MagicWidgetId = widgetId.ToString("N"),
+                            Enabled = true,
+                            PageId = page,
+                            Col = col,
+                            Row = row,
+                            SpanCols = sc,
+                            SpanRows = sr,
+                            Width = widthDip,
+                            Height = heightDip,
+                            Opacity = 0.75
+                        });
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                // Roll back newly written widget bundle so zero orphan remains and ticket stays retryable
+                if (previousRec is null)
+                    _store.DeleteWidgetDirectorySafe(widgetId);
+                else
+                    _store.TrySaveWidgetBundle(widgetId, previousRec.Plan.FormattedManifestJson, previousRec.Meta, previousRec.Plan, previousRec.State, out _);
+
+                return Task.FromResult(new MagicResult<MagicEntry>(MagicOutcome.StorageFailure, null, $"保存桌面配置失败：{ex.Message}"));
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _suppressConfigRebuildDepth);
+            }
+        }
+
+        // 3. Both storage layers succeeded — now atomically consume draft ticket & publish in-memory record
         InstalledRecord updatedRec;
         List<MagicSessionImpl> sessionsToNotify;
         lock (_lock)
@@ -1139,63 +1222,6 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             InitializeDefaultSources(updatedRec);
             _records[widgetId] = updatedRec;
             sessionsToNotify = _activeSessions.Where(s => !s.IsPreview && s.WidgetId == widgetId).ToList();
-        }
-
-        // 2. ONLY Widget surface touches TaoViewConfig.Widgets.Cards!
-        //    TopBar and Dock surfaces are strictly driven by meta.json so zero ghost desktop cards are ever created.
-        if (surface == MagicSurface.Widget)
-        {
-            var (spanCols, spanRows) = draftEntry.Plan.Size.ToGridSpan();
-            double widthDip = spanCols <= 8 ? 139 : 295;
-            double heightDip = spanRows <= 8 ? 139 : 295;
-
-            _config.Update(cfg =>
-            {
-                if (commit.EnableWidgetsIfDisabled && !cfg.Widgets.Enabled)
-                    cfg.Widgets.Enabled = true;
-
-                var existingCard = cfg.Widgets.Cards.FirstOrDefault(c =>
-                    c.Type == WidgetCardType.MagicWidget &&
-                    string.Equals(c.MagicWidgetId, widgetId.ToString("N"), StringComparison.OrdinalIgnoreCase));
-
-                if (existingCard is not null)
-                {
-                    bool sizeChanged = existingCard.SpanCols != spanCols || existingCard.SpanRows != spanRows;
-                    existingCard.SpanCols = spanCols;
-                    existingCard.SpanRows = spanRows;
-                    existingCard.Width = widthDip;
-                    existingCard.Height = heightDip;
-                    existingCard.Enabled = true;
-                    if (sizeChanged)
-                    {
-                        var (page, col, row, sc, sr) = MagicPlacement.FindBestSlot(cfg, _shell.PrimaryDisplay, draftEntry.Plan.Size, existingCard.Id);
-                        existingCard.PageId = page;
-                        existingCard.Col = col;
-                        existingCard.Row = row;
-                        existingCard.SpanCols = sc;
-                        existingCard.SpanRows = sr;
-                    }
-                }
-                else
-                {
-                    var (page, col, row, sc, sr) = MagicPlacement.FindBestSlot(cfg, _shell.PrimaryDisplay, draftEntry.Plan.Size);
-                    cfg.Widgets.Cards.Add(new DesktopCardConfig
-                    {
-                        Id = cardId,
-                        Type = WidgetCardType.MagicWidget,
-                        MagicWidgetId = widgetId.ToString("N"),
-                        Enabled = true,
-                        PageId = page,
-                        Col = col,
-                        Row = row,
-                        SpanCols = sc,
-                        SpanRows = sr,
-                        Width = widthDip,
-                        Height = heightDip,
-                        Opacity = 0.75
-                    });
-                }
-            });
         }
 
         RebuildInstalledListAndNotify();
@@ -1616,9 +1642,15 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         RebuildInstalledListAndNotify();
     }
 
-    private void OnConfigChanged(TaoViewConfig cfg) => RebuildInstalledListAndNotify();
+    private int _suppressConfigRebuildDepth;
 
-    private void RebuildInstalledListAndNotify()
+    private void OnConfigChanged(TaoViewConfig cfg)
+    {
+        if (Volatile.Read(ref _suppressConfigRebuildDepth) > 0) return;
+        RebuildInstalledListAndNotify(onlyIfChanged: true);
+    }
+
+    private void RebuildInstalledListAndNotify(bool onlyIfChanged = false)
     {
         ImmutableArray<MagicEntry> list;
         lock (_lock)
@@ -1630,6 +1662,11 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 .Select(BuildEntry)
                 .ToImmutableArray();
         }
+        // GPT R10: Pure card grid position/coordinate saves (or unrelated config edits) do not change
+        // MagicEntry metadata — skip redundant InstalledChanged so WidgetsWindow's 240ms SnapCanvasElement isn't killed!
+        if (onlyIfChanged && list.SequenceEqual(_installed))
+            return;
+
         _installed = list;
         DispatchUi(() => InstalledChanged?.Invoke(list));
     }

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Windows;
 using System.Windows.Media.Imaging;
+using TaoView.Controls.Motion;
 using TaoView.Models;
 using TaoView.Native;
 
@@ -85,7 +86,7 @@ public sealed class GenieService : IGenieService, IDisposable
 
     public void TriggerMinimizeAnimation(nint hwnd, Rect? explicitTargetIconDip = null)
     {
-        if (!_active || hwnd == 0) return;
+        if (!_active || hwnd == 0 || !TaoMotion.IsMotionEnabled) return;
 
         _explicitDedup[hwnd] = DateTime.UtcNow;
         var primary = _primaryDisplayProvider();
@@ -103,7 +104,7 @@ public sealed class GenieService : IGenieService, IDisposable
 
     public void TriggerRestoreAnimation(nint hwnd, Rect? explicitTargetIconDip = null)
     {
-        if (!_active || hwnd == 0) return;
+        if (!_active || hwnd == 0 || !TaoMotion.IsMotionEnabled) return;
 
         _explicitDedup[hwnd] = DateTime.UtcNow;
         var primary = _primaryDisplayProvider();
@@ -121,13 +122,13 @@ public sealed class GenieService : IGenieService, IDisposable
 
     private void OnForegroundChanged(nint hwnd)
     {
-        if (!_active || hwnd == 0) return;
+        if (!_active || hwnd == 0 || !TaoMotion.IsMotionEnabled) return;
         ScheduleForegroundCapture(hwnd, 450);
     }
 
     private void OnWindowMinimizeStarting(nint hwnd)
     {
-        if (!_active || hwnd == 0) return;
+        if (!_active || hwnd == 0 || !TaoMotion.IsMotionEnabled) return;
 
         // Skip if Dock already triggered an explicit minimize animation for this hwnd in the last 600ms
         if (_explicitDedup.TryGetValue(hwnd, out var ts) && (DateTime.UtcNow - ts).TotalMilliseconds < 600)
@@ -149,7 +150,7 @@ public sealed class GenieService : IGenieService, IDisposable
 
     private void OnWindowMinimizeEnded(nint hwnd)
     {
-        if (!_active || hwnd == 0) return;
+        if (!_active || hwnd == 0 || !TaoMotion.IsMotionEnabled) return;
 
         if (_explicitDedup.TryGetValue(hwnd, out var ts) && (DateTime.UtcNow - ts).TotalMilliseconds < 600)
             return;
@@ -206,7 +207,7 @@ public sealed class GenieService : IGenieService, IDisposable
 
     private void CapturePendingForeground()
     {
-        if (!_active) return;
+        if (!_active || !TaoMotion.IsMotionEnabled) return;
         nint hwnd = _pendingFgCaptureHwnd;
         if (hwnd == 0) return;
 

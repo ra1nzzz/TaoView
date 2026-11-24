@@ -8,6 +8,7 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using TaoView.Controls;
 using TaoView.Controls.Magic;
+using TaoView.Controls.Motion;
 using TaoView.Models;
 using TaoView.Native;
 using TaoView.Services;
@@ -33,8 +34,12 @@ public partial class TopBarWindow : Window
     private TopBarStatusSnapshot _latestTopBarStatus = new();
     private InputMethodSnapshot? _latestImeSnapshot;
     private readonly List<MagicTopBarHost> _magicTopBarHosts = new();
+    private readonly HashSet<Guid> _knownMagicTopBarIds = new();
+    private bool _hasInitializedMagicTopBar;
     private string _lastMagicTopBarSignature = string.Empty;
     private bool _isFullscreenPaused;
+    private bool _hasLeftMagicTopBar;
+    private static readonly Brush TriggerActiveBg = FreezeBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
 
     private static readonly Brush TodayCellBg = FreezeBrush(Color.FromArgb(0x61, 0xFF, 0xFF, 0xFF));
     private static readonly Brush TodayCellBorder = FreezeBrush(Color.FromArgb(0x88, 0x3D, 0x7F, 0xFF));
@@ -78,6 +83,10 @@ public partial class TopBarWindow : Window
         ApplyActiveWindowIcon(_services.Windows.RunningWindows);
         RebuildTopBarMagicItems(_services.MagicWidgets.Installed);
         UpdateClock();
+        BindAllTopBarPopups();
+
+        SizeChanged += (_, _) => UpdateAdaptiveActiveWindowBounds();
+        IsVisibleChanged += (_, _) => SyncClockTimer();
 
         _services.Config.ConfigChanged += OnConfigChanged;
         _services.SystemMonitor.MetricsUpdated += OnMetricsUpdated;
@@ -88,7 +97,139 @@ public partial class TopBarWindow : Window
         _services.Shell.PrimaryDisplayChanged += OnPrimaryDisplayChanged;
         _services.Shell.StatusChanged += OnStatusChanged;
 
-        _clockTimer.Start();
+        SyncClockTimer();
+    }
+
+    private void BindAllTopBarPopups()
+    {
+        TaoMotion.BindPopupToggle(BrandMenuPopup, BrandButton, BrandMenuSurface, offsetY: -5.0,
+            beforeOpen: () =>
+            {
+                CloseAllPopupsExcept(BrandMenuPopup);
+                UpdateStatusHints(_services.Shell.GetStatus());
+            },
+            onOpenStateChanged: open => BrandButton.Background = open ? TriggerActiveBg : Brushes.Transparent);
+
+        TaoMotion.BindPopupToggle(CalendarPopup, ClockButton, CalendarSurface, offsetY: -5.0,
+            beforeOpen: () =>
+            {
+                CloseAllPopupsExcept(CalendarPopup);
+                _calendarMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
+                BuildCalendarGrid();
+            },
+            onOpenStateChanged: open => ClockButton.Background = open ? TriggerActiveBg : Brushes.Transparent);
+
+        TaoMotion.BindPopupToggle(VolumePopup, VolumeButton, VolumeSurface, offsetY: -5.0,
+            beforeOpen: () => CloseAllPopupsExcept(VolumePopup),
+            onOpenStateChanged: open => VolumeButton.Background = open ? TriggerActiveBg : Brushes.Transparent);
+
+        TaoMotion.BindPopupToggle(NetworkPopup, NetworkButton, NetworkSurface, offsetY: -5.0,
+            beforeOpen: () =>
+            {
+                CloseAllPopupsExcept(NetworkPopup);
+                RenderNetworkPopup(_latestTopBarStatus.Network);
+                _ = _services.TopBarStatus.RefreshAsync(includeBrightness: false);
+            },
+            onOpenStateChanged: open => NetworkButton.Background = open ? TriggerActiveBg : Brushes.Transparent);
+
+        TaoMotion.BindPopupToggle(BluetoothPopup, BluetoothButton, BluetoothSurface, offsetY: -5.0,
+            beforeOpen: () =>
+            {
+                CloseAllPopupsExcept(BluetoothPopup);
+                RenderBluetoothPopup(_latestTopBarStatus.Bluetooth);
+                _ = _services.TopBarStatus.RefreshBluetoothAsync();
+            },
+            onOpenStateChanged: open => BluetoothButton.Background = open ? TriggerActiveBg : Brushes.Transparent);
+
+        TaoMotion.BindPopupToggle(QuickPanelPopup, QuickPanelButton, QuickPanelSurface, offsetY: -5.0,
+            beforeOpen: () =>
+            {
+                CloseAllPopupsExcept(QuickPanelPopup);
+                RenderQuickPanel(_latestTopBarStatus);
+                _ = _services.TopBarStatus.RefreshAsync(includeBrightness: false);
+                _ = _services.TopBarStatus.ProbeBrightnessAsync();
+            },
+            onOpenStateChanged: open => QuickPanelButton.Background = open ? TriggerActiveBg : Brushes.Transparent);
+
+        TaoMotion.BindPopupToggle(ImePopup, ImeButton, ImeSurface, offsetY: -5.0,
+            beforeOpen: () =>
+            {
+                CloseAllPopupsExcept(ImePopup);
+                var snap = _services.InputMethods.RefreshNow();
+                ApplyInputMethodSnapshot(snap);
+                RenderImePopup(snap);
+            },
+            onOpenStateChanged: open => ImeButton.Background = open ? TriggerActiveBg : Brushes.Transparent);
+    }
+
+    private void SyncClockTimer()
+    {
+        bool shouldRun = Visibility == Visibility.Visible && !_isFullscreenPaused && _services.Config.Current.TopBar.ShowClock;
+        if (shouldRun)
+        {
+            UpdateClock();
+            if (!_clockTimer.IsEnabled) _clockTimer.Start();
+        }
+        else if (_clockTimer.IsEnabled)
+        {
+            _clockTimer.Stop();
+        }
+    }
+
+    private bool _isCompactTopBar;
+    private bool _hasRightMagicTopBar;
+
+    private void UpdateAdaptiveActiveWindowBounds()
+    {
+        double w = ActualWidth > 0 ? ActualWidth : Width;
+        if (double.IsNaN(w) || w <= 0) w = SystemParameters.PrimaryScreenWidth;
+
+        _isCompactTopBar = w < 1200;
+        if (_isCompactTopBar)
+        {
+            ActiveWindowPanel.MaxWidth = _hasLeftMagicTopBar ? 130 : 170;
+            ActiveTitleSepText.Visibility = Visibility.Collapsed;
+            ActiveWindowTitleText.Visibility = Visibility.Collapsed;
+        }
+        else if (w < 1440)
+        {
+            ActiveWindowPanel.MaxWidth = _hasLeftMagicTopBar ? 170 : 210;
+            bool hasTitle = !string.IsNullOrWhiteSpace(ActiveWindowTitleText.Text);
+            ActiveTitleSepText.Visibility = hasTitle ? Visibility.Visible : Visibility.Collapsed;
+            ActiveWindowTitleText.Visibility = hasTitle ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else
+        {
+            ActiveWindowPanel.MaxWidth = _hasLeftMagicTopBar ? 240 : 360;
+            bool hasTitle = !string.IsNullOrWhiteSpace(ActiveWindowTitleText.Text);
+            ActiveTitleSepText.Visibility = hasTitle ? Visibility.Visible : Visibility.Collapsed;
+            ActiveWindowTitleText.Visibility = hasTitle ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // Right-side responsive compaction for 175% DPI / narrow screens (P1-4): guarantee TopBarMagicRightHost & NotificationButton stay visible
+        bool showStatsCfg = _services.Config.Current.TopBar.ShowSystemStats;
+        if (!showStatsCfg)
+        {
+            SystemStatsButton.Visibility = Visibility.Collapsed;
+        }
+        else if (_hasRightMagicTopBar && w < 1220)
+        {
+            SystemStatsButton.Visibility = Visibility.Collapsed;
+        }
+        else if (w < 1360 || (_hasRightMagicTopBar && w < 1520))
+        {
+            SystemStatsButton.Visibility = Visibility.Visible;
+            SystemStatsButton.MinWidth = 0;
+            SystemStatsButton.Padding = new Thickness(5, 2, 5, 2);
+            SystemStatsButton.Margin = new Thickness(0, 0, 4, 0);
+        }
+        else
+        {
+            SystemStatsButton.Visibility = Visibility.Visible;
+            SystemStatsButton.MinWidth = 124;
+            SystemStatsButton.Padding = new Thickness(8, 2, 8, 2);
+            SystemStatsButton.Margin = new Thickness(0, 0, 12, 0);
+        }
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -117,7 +258,7 @@ public partial class TopBarWindow : Window
         base.OnClosed(e);
     }
 
-    private void OnConfigChanged(TaoViewConfig cfg) => Dispatcher.BeginInvoke(() => ApplyConfig(cfg));
+    private void OnConfigChanged(TaoViewConfig _) => Dispatcher.BeginInvoke(() => ApplyConfig(_services.Config.Current));
     private void OnMetricsUpdated(SystemMetrics m) => Dispatcher.BeginInvoke(() => ApplyMetrics(m));
     private void OnTopBarStatusUpdated(TopBarStatusSnapshot snap) => Dispatcher.BeginInvoke(() => ApplyTopBarStatus(snap));
     private void OnInputMethodsChanged(InputMethodSnapshot snap) => Dispatcher.BeginInvoke(() => ApplyInputMethodSnapshot(snap));
@@ -138,6 +279,7 @@ public partial class TopBarWindow : Window
         Top = bounds.Top;
         Width = bounds.Width;
         Height = Math.Clamp(_services.Config.Current.TopBar.Height, 26, 48);
+        UpdateAdaptiveActiveWindowBounds();
     }
 
     private void ApplyConfig(TaoViewConfig cfg)
@@ -180,8 +322,10 @@ public partial class TopBarWindow : Window
 
         byte alpha = (byte)Math.Clamp((int)(cfg.General.GlassOpacity * 215), 130, 225);
         BarSurface.Background = FreezeBrush(Color.FromArgb(alpha, 0x14, 0x14, 0x16));
+        TaoMotion.ApplyHighContrastFallback(BarSurface);
 
-        UpdateClock();
+        SyncClockTimer();
+        UpdateAdaptiveActiveWindowBounds();
     }
 
     private void UpdateStatusHints(AppRuntimeStatus status)
@@ -190,6 +334,7 @@ public partial class TopBarWindow : Window
         if (_isFullscreenPaused != status.IsFullscreenDetected)
         {
             _isFullscreenPaused = status.IsFullscreenDetected;
+            SyncClockTimer();
             foreach (var host in _magicTopBarHosts)
             {
                 host.SetActivity(Visibility == Visibility.Visible, _isFullscreenPaused);
@@ -215,8 +360,13 @@ public partial class TopBarWindow : Window
         DetachAllMagicTopBarHosts();
 
         bool hasLeft = false;
+        bool hasRight = false;
+        var nextIds = new HashSet<Guid>();
         foreach (var entry in active)
         {
+            nextIds.Add(entry.WidgetId);
+            bool isNewlyAdded = _hasInitializedMagicTopBar && !_knownMagicTopBarIds.Contains(entry.WidgetId);
+
             var host = new MagicTopBarHost(
                 _services.MagicWidgets,
                 entry.WidgetId,
@@ -234,13 +384,25 @@ public partial class TopBarWindow : Window
             else
             {
                 TopBarMagicRightHost.Children.Add(host);
+                hasRight = true;
             }
 
             _magicTopBarHosts.Add(host);
             _ = host.AttachInstalledAsync(entry.WidgetId);
+
+            if (isNewlyAdded)
+            {
+                host.PlayMountEntrance();
+            }
         }
 
-        ActiveWindowPanel.MaxWidth = hasLeft ? 240 : 360;
+        _knownMagicTopBarIds.Clear();
+        foreach (var id in nextIds) _knownMagicTopBarIds.Add(id);
+        _hasInitializedMagicTopBar = true;
+
+        _hasLeftMagicTopBar = hasLeft;
+        _hasRightMagicTopBar = hasRight;
+        UpdateAdaptiveActiveWindowBounds();
     }
 
     private void DetachAllMagicTopBarHosts()
@@ -760,12 +922,14 @@ public partial class TopBarWindow : Window
 
         if (!string.IsNullOrWhiteSpace(windowTitle) && !string.Equals(appName, windowTitle, StringComparison.OrdinalIgnoreCase))
         {
-            ActiveTitleSepText.Visibility = Visibility.Visible;
             ActiveWindowTitleText.Text = MiddleTruncate(windowTitle, 24);
-            ActiveWindowTitleText.Visibility = Visibility.Visible;
+            var vis = _isCompactTopBar ? Visibility.Collapsed : Visibility.Visible;
+            ActiveTitleSepText.Visibility = vis;
+            ActiveWindowTitleText.Visibility = vis;
         }
         else
         {
+            ActiveWindowTitleText.Text = string.Empty;
             ActiveTitleSepText.Visibility = Visibility.Collapsed;
             ActiveWindowTitleText.Visibility = Visibility.Collapsed;
         }
@@ -856,32 +1020,21 @@ public partial class TopBarWindow : Window
 
     private void CloseAllPopupsExcept(System.Windows.Controls.Primitives.Popup? keep = null)
     {
-        if (BrandMenuPopup != keep) BrandMenuPopup.IsOpen = false;
-        if (CalendarPopup != keep) CalendarPopup.IsOpen = false;
-        if (VolumePopup != keep) VolumePopup.IsOpen = false;
-        if (NetworkPopup != keep) NetworkPopup.IsOpen = false;
-        if (BluetoothPopup != keep) BluetoothPopup.IsOpen = false;
-        if (QuickPanelPopup != keep) QuickPanelPopup.IsOpen = false;
-        if (ImePopup != keep) ImePopup.IsOpen = false;
+        if (BrandMenuPopup != keep && BrandMenuPopup.IsOpen) BrandMenuPopup.IsOpen = false;
+        if (CalendarPopup != keep && CalendarPopup.IsOpen) CalendarPopup.IsOpen = false;
+        if (VolumePopup != keep && VolumePopup.IsOpen) VolumePopup.IsOpen = false;
+        if (NetworkPopup != keep && NetworkPopup.IsOpen) NetworkPopup.IsOpen = false;
+        if (BluetoothPopup != keep && BluetoothPopup.IsOpen) BluetoothPopup.IsOpen = false;
+        if (QuickPanelPopup != keep && QuickPanelPopup.IsOpen) QuickPanelPopup.IsOpen = false;
+        if (ImePopup != keep && ImePopup.IsOpen) ImePopup.IsOpen = false;
     }
 
     // ==================== Event Handlers ====================
 
-    private void BrandButton_Click(object sender, RoutedEventArgs e)
-    {
-        bool open = !BrandMenuPopup.IsOpen;
-        CloseAllPopupsExcept(BrandMenuPopup);
-        if (open)
-        {
-            UpdateStatusHints(_services.Shell.GetStatus());
-        }
-        BrandMenuPopup.IsOpen = open;
-    }
-
     private void BrandMenuPopup_Opened(object? sender, EventArgs e)
     {
         // FluidOrb animates at 60 FPS strictly ONLY while the Space Hub popup is visible!
-        HubFluidOrb.IsAnimating = true;
+        HubFluidOrb.IsAnimating = TaoMotion.IsMotionEnabled;
     }
 
     private void BrandMenuPopup_Closed(object? sender, EventArgs e)
@@ -900,78 +1053,51 @@ public partial class TopBarWindow : Window
         });
     }
 
-    private void ClockButton_Click(object sender, RoutedEventArgs e)
-    {
-        bool open = !CalendarPopup.IsOpen;
-        CloseAllPopupsExcept(CalendarPopup);
-        if (open)
-        {
-            _calendarMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
-            BuildCalendarGrid();
-        }
-        CalendarPopup.IsOpen = open;
-    }
-
     private void CalPrevMonth_Click(object sender, RoutedEventArgs e)
     {
         _calendarMonth = _calendarMonth.AddMonths(-1);
         BuildCalendarGrid();
+        TaoMotion.CrossFadeSlide(CalDaysGrid, fromOffsetX: -12, fromOffsetY: 0, duration: TaoDuration.Micro);
     }
 
     private void CalNextMonth_Click(object sender, RoutedEventArgs e)
     {
         _calendarMonth = _calendarMonth.AddMonths(1);
         BuildCalendarGrid();
+        TaoMotion.CrossFadeSlide(CalDaysGrid, fromOffsetX: 12, fromOffsetY: 0, duration: TaoDuration.Micro);
     }
 
     private void CalToday_Click(object sender, RoutedEventArgs e)
     {
         _calendarMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
         BuildCalendarGrid();
+        TaoMotion.CrossFadeSlide(CalDaysGrid, fromOffsetX: 0, fromOffsetY: 6, duration: TaoDuration.Micro);
     }
 
     private void SystemStatsButton_Click(object sender, RoutedEventArgs e) => _services.SystemMonitor.OpenSystemControl("taskmgr");
     private void WallpaperToggleBtn_Click(object sender, RoutedEventArgs e) => _services.Shell.ToggleModule("wallpaper");
     private void WidgetsToggleBtn_Click(object sender, RoutedEventArgs e) => _services.Shell.ToggleModule("widgets");
     private void NativeIconsToggleBtn_Click(object sender, RoutedEventArgs e) => _services.Shell.ToggleModule("zones");
-    private void ImeButton_Click(object sender, RoutedEventArgs e)
-    {
-        bool open = !ImePopup.IsOpen;
-        CloseAllPopupsExcept(ImePopup);
-        if (open)
-        {
-            var snap = _services.InputMethods.RefreshNow();
-            ApplyInputMethodSnapshot(snap);
-            RenderImePopup(snap);
-        }
-        ImePopup.IsOpen = open;
-    }
 
     private void ImeModeZh_Click(object sender, RoutedEventArgs e)
     {
-        ImePopup.IsOpen = false;
+        TaoMotion.ClosePopup(ImePopup, ImeSurface);
         _services.InputMethods.SetChineseNativeMode(true);
     }
 
     private void ImeModeEn_Click(object sender, RoutedEventArgs e)
     {
-        ImePopup.IsOpen = false;
+        TaoMotion.ClosePopup(ImePopup, ImeSurface);
         _services.InputMethods.SetChineseNativeMode(false);
     }
 
     private void ImeOpenSettings_Click(object sender, RoutedEventArgs e)
     {
-        ImePopup.IsOpen = false;
+        TaoMotion.ClosePopup(ImePopup, ImeSurface);
         _services.InputMethods.OpenLanguageSettings();
     }
-    private void SettingsButton_Click(object sender, RoutedEventArgs e) => _services.Shell.OpenSettings(SettingsTab.General);
 
-    private void VolumeButton_Click(object sender, RoutedEventArgs e)
-    {
-        bool open = !VolumePopup.IsOpen;
-        CloseAllPopupsExcept(VolumePopup);
-        VolumePopup.IsOpen = open;
-    }
+    private void SettingsButton_Click(object sender, RoutedEventArgs e) => _services.Shell.OpenSettings(SettingsTab.General);
 
     private void VolumeButton_MouseDown(object sender, MouseButtonEventArgs e)
     {
@@ -1021,49 +1147,29 @@ public partial class TopBarWindow : Window
 
     // ==================== Network / Bluetooth / Quick Panel / Notifications Handlers ====================
 
-    private void NetworkButton_Click(object sender, RoutedEventArgs e)
-    {
-        bool open = !NetworkPopup.IsOpen;
-        CloseAllPopupsExcept(NetworkPopup);
-        if (open)
-        {
-            RenderNetworkPopup(_latestTopBarStatus.Network);
-            _ = _services.TopBarStatus.RefreshAsync(includeBrightness: false);
-        }
-        NetworkPopup.IsOpen = open;
-    }
-
     private void NetAvailableBtn_Click(object sender, RoutedEventArgs e)
     {
-        NetworkPopup.IsOpen = false;
+        TaoMotion.ClosePopup(NetworkPopup, NetworkSurface);
         _services.TopBarStatus.OpenAvailableNetworks();
     }
 
     private void NetSettingsBtn_Click(object sender, RoutedEventArgs e)
     {
-        NetworkPopup.IsOpen = false;
+        TaoMotion.ClosePopup(NetworkPopup, NetworkSurface);
         _services.TopBarStatus.OpenSettingsUri("ms-settings:network");
     }
 
     private void NetProxyBtn_Click(object sender, RoutedEventArgs e)
     {
-        NetworkPopup.IsOpen = false;
+        TaoMotion.ClosePopup(NetworkPopup, NetworkSurface);
         _services.TopBarStatus.OpenSettingsUri("ms-settings:network-proxy");
     }
 
-    private void BluetoothButton_Click(object sender, RoutedEventArgs e)
+    private void BtRefreshBtn_Click(object sender, RoutedEventArgs e)
     {
-        bool open = !BluetoothPopup.IsOpen;
-        CloseAllPopupsExcept(BluetoothPopup);
-        if (open)
-        {
-            RenderBluetoothPopup(_latestTopBarStatus.Bluetooth);
-            _ = _services.TopBarStatus.RefreshBluetoothAsync();
-        }
-        BluetoothPopup.IsOpen = open;
+        TaoMotion.SpinOnce(BtRefreshIcon);
+        _ = _services.TopBarStatus.RefreshBluetoothAsync();
     }
-
-    private void BtRefreshBtn_Click(object sender, RoutedEventArgs e) => _ = _services.TopBarStatus.RefreshBluetoothAsync();
 
     private void BtRadioToggle_Click(object sender, RoutedEventArgs e)
     {
@@ -1072,41 +1178,28 @@ public partial class TopBarWindow : Window
 
     private void BtDiscoverBtn_Click(object sender, RoutedEventArgs e)
     {
-        BluetoothPopup.IsOpen = false;
+        TaoMotion.ClosePopup(BluetoothPopup, BluetoothSurface);
         _services.TopBarStatus.OpenSettingsUri("ms-settings-connectabledevices:devicediscovery");
     }
 
     private void BtSettingsBtn_Click(object sender, RoutedEventArgs e)
     {
-        BluetoothPopup.IsOpen = false;
+        TaoMotion.ClosePopup(BluetoothPopup, BluetoothSurface);
         _services.TopBarStatus.OpenSettingsUri("ms-settings:bluetooth");
-    }
-
-    private void QuickPanelButton_Click(object sender, RoutedEventArgs e)
-    {
-        bool open = !QuickPanelPopup.IsOpen;
-        CloseAllPopupsExcept(QuickPanelPopup);
-        if (open)
-        {
-            RenderQuickPanel(_latestTopBarStatus);
-            _ = _services.TopBarStatus.RefreshAsync(includeBrightness: false);
-            _ = _services.TopBarStatus.ProbeBrightnessAsync();
-        }
-        QuickPanelPopup.IsOpen = open;
     }
 
     private void QpNetTile_Click(object sender, RoutedEventArgs e)
     {
         QuickPanelPopup.IsOpen = false;
         RenderNetworkPopup(_latestTopBarStatus.Network);
-        NetworkPopup.IsOpen = true;
+        TaoMotion.OpenPopup(NetworkPopup, NetworkSurface, offsetY: -5.0);
         _ = _services.TopBarStatus.RefreshAsync(includeBrightness: false);
     }
 
     private void QpNetTile_RightClick(object sender, MouseButtonEventArgs e)
     {
         e.Handled = true;
-        QuickPanelPopup.IsOpen = false;
+        TaoMotion.ClosePopup(QuickPanelPopup, QuickPanelSurface);
         _services.TopBarStatus.OpenAvailableNetworks();
     }
 
@@ -1114,19 +1207,19 @@ public partial class TopBarWindow : Window
     {
         QuickPanelPopup.IsOpen = false;
         RenderBluetoothPopup(_latestTopBarStatus.Bluetooth);
-        BluetoothPopup.IsOpen = true;
+        TaoMotion.OpenPopup(BluetoothPopup, BluetoothSurface, offsetY: -5.0);
         _ = _services.TopBarStatus.RefreshBluetoothAsync();
     }
 
     private void QpScreenClip_Click(object sender, RoutedEventArgs e)
     {
-        QuickPanelPopup.IsOpen = false;
+        TaoMotion.ClosePopup(QuickPanelPopup, QuickPanelSurface);
         _services.TopBarStatus.OpenScreenClip();
     }
 
     private void QpSystemQuick_Click(object sender, RoutedEventArgs e)
     {
-        QuickPanelPopup.IsOpen = false;
+        TaoMotion.ClosePopup(QuickPanelPopup, QuickPanelSurface);
         _services.TopBarStatus.OpenQuickSettings();
     }
 
@@ -1155,19 +1248,19 @@ public partial class TopBarWindow : Window
 
     private void QpLockScreen_Click(object sender, RoutedEventArgs e)
     {
-        QuickPanelPopup.IsOpen = false;
+        TaoMotion.ClosePopup(QuickPanelPopup, QuickPanelSurface);
         _services.TopBarStatus.LockScreen();
     }
 
     private void QpWinSettings_Click(object sender, RoutedEventArgs e)
     {
-        QuickPanelPopup.IsOpen = false;
+        TaoMotion.ClosePopup(QuickPanelPopup, QuickPanelSurface);
         _services.TopBarStatus.OpenSettingsUri("ms-settings:");
     }
 
     private void QpTaoSettings_Click(object sender, RoutedEventArgs e)
     {
-        QuickPanelPopup.IsOpen = false;
+        TaoMotion.ClosePopup(QuickPanelPopup, QuickPanelSurface);
         _services.Shell.OpenSettings(SettingsTab.General);
     }
 
@@ -1183,38 +1276,41 @@ public partial class TopBarWindow : Window
 
     private void MenuOpenSettings_Click(object sender, RoutedEventArgs e)
     {
-        BrandMenuPopup.IsOpen = false;
+        TaoMotion.ClosePopup(BrandMenuPopup, BrandMenuSurface);
         _services.Shell.OpenSettings(SettingsTab.General);
     }
 
     private void MenuToggleWidgets_Click(object sender, RoutedEventArgs e)
     {
-        BrandMenuPopup.IsOpen = false;
+        TaoMotion.ClosePopup(BrandMenuPopup, BrandMenuSurface);
         _services.Shell.ToggleModule("widgets");
     }
 
     private void MenuToggleWallpaper_Click(object sender, RoutedEventArgs e)
     {
-        BrandMenuPopup.IsOpen = false;
+        TaoMotion.ClosePopup(BrandMenuPopup, BrandMenuSurface);
         _services.Shell.ToggleModule("wallpaper");
     }
 
     private void MenuToggleNativeIcons_Click(object sender, RoutedEventArgs e)
     {
-        BrandMenuPopup.IsOpen = false;
+        TaoMotion.ClosePopup(BrandMenuPopup, BrandMenuSurface);
         _services.Shell.ToggleModule("nativeicons");
     }
 
     private void MenuReattach_Click(object sender, RoutedEventArgs e)
     {
-        BrandMenuPopup.IsOpen = false;
+        TaoMotion.ClosePopup(BrandMenuPopup, BrandMenuSurface);
         _services.Shell.ReattachDesktopLayers();
     }
 
     private void MenuSafeExit_Click(object sender, RoutedEventArgs e)
     {
-        BrandMenuPopup.IsOpen = false;
-        _services.Shell.SafeExitAndRestore();
+        TaoMotion.ArmOrExecute(MenuSafeExitBtn, "再点确认退出", () =>
+        {
+            BrandMenuPopup.IsOpen = false;
+            _services.Shell.SafeExitAndRestore();
+        });
     }
 
     private static SolidColorBrush FreezeBrush(Color c)

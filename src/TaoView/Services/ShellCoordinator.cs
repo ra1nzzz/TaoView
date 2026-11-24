@@ -532,12 +532,15 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         }
     }
 
-    private void OnConfigChanged(TaoViewConfig cfg)
+    private void OnConfigChanged(TaoViewConfig _)
     {
+        // GPT P1-2: Always read the latest committed _config.Current inside the UI callback
+        // so an earlier queued background ConfigChanged snapshot can never overwrite a newer UI change!
         DispatchUi(() =>
         {
-            ApplyNativeSystemState(cfg);
-            ApplyWindowLayoutAndVisibility(cfg);
+            var latest = _config.Current;
+            ApplyNativeSystemState(latest);
+            ApplyWindowLayoutAndVisibility(latest);
             UpdateCursorPollingState();
             BroadcastWallpaperState();
             BroadcastStatus();

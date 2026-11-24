@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Media;
+using TaoView.Controls.Motion;
 using Brush = System.Windows.Media.Brush;
 using Color = System.Windows.Media.Color;
 using Pen = System.Windows.Media.Pen;
@@ -121,7 +122,7 @@ public sealed class MorphIcon : FrameworkElement
         string prev = icon._currentName;
         icon._currentName = next;
 
-        if (!icon.IsLoaded || !icon.IsVisible)
+        if (!icon.IsLoaded || !icon.IsVisible || !TaoMotion.IsMotionEnabled)
         {
             icon._isMorphing = false;
             icon._activePlan = null;
@@ -250,6 +251,7 @@ internal static class MorphAnimationDriver
                 Active.Remove(icon);
             }
         }
+        Scratch.Clear();
 
         if (Active.Count == 0 && _hooked)
         {
