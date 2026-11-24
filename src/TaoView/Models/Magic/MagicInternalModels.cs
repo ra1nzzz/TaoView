@@ -27,13 +27,27 @@ internal sealed record MagicSourceFieldSpec(
     MagicValueKind Kind,
     object DefaultValue);
 
+internal enum MagicDataSourceFormat { Json, Rss }
+
+internal sealed record MagicFeedItemRecord(
+    string SourceId,
+    string ItemKey,
+    string Title,
+    Uri? ValidatedUrl,
+    DateTimeOffset? PublishedUtc,
+    string? SourceName);
+
 internal sealed record MagicDataSourceSpec(
     string Id,
     Uri Url,
     int RefreshSeconds,
     ImmutableArray<MagicSourceFieldSpec> Fields,
     string? RawSeriesPath,
-    ImmutableArray<MagicJsonPathSegment> SeriesSegments);
+    ImmutableArray<MagicJsonPathSegment> SeriesSegments,
+    MagicDataSourceFormat Format = MagicDataSourceFormat.Json,
+    string? RawItemsPath = null,
+    ImmutableArray<MagicJsonPathSegment> ItemsSegments = default,
+    ImmutableDictionary<string, ImmutableArray<MagicJsonPathSegment>>? ItemFieldSegments = null);
 
 internal sealed record MagicDynamicValue(
     bool IsExpression,
@@ -107,7 +121,10 @@ internal sealed record MagicNodePlan(
     ImmutableArray<MagicActionSpec> OnSubmit = default,
     ImmutableArray<MagicActionSpec> OnToggle = default,
     ImmutableArray<MagicActionSpec> OnRemove = default,
-    ImmutableArray<MagicNodePlan> Children = default);
+    ImmutableArray<MagicNodePlan> Children = default,
+    ImmutableArray<string> FeedSources = default,
+    int RotateSeconds = 8,
+    int WithinHours = 0);
 
 internal enum MagicTickRequirement { None, LowFreq15s, HighFreq1Hz }
 
@@ -221,6 +238,7 @@ internal sealed class MagicSourceDataSnapshot
     public string SourceId { get; init; } = string.Empty;
     public Dictionary<string, object> Fields { get; init; } = new(StringComparer.Ordinal);
     public ImmutableArray<double> Series { get; init; } = ImmutableArray<double>.Empty;
+    public ImmutableArray<MagicFeedItemRecord> Items { get; init; } = ImmutableArray<MagicFeedItemRecord>.Empty;
     public bool IsLoading { get; init; }
     public bool IsStale { get; init; }
     public DateTimeOffset? LastSuccessUtc { get; init; }
@@ -255,9 +273,10 @@ internal sealed record MagicProcessSpec(
     string WorkingDirectory,
     string TempRootDirectory,
     string? StdinUtf8 = null,
-    int TimeoutMs = 75_000,
+    int TimeoutMs = 38_000,
     int MaxStdoutBytes = 393_216,
-    int MaxStderrBytes = 16_384);
+    int MaxStderrBytes = 16_384,
+    IReadOnlyList<string>? AbortOnStderrTokens = null);
 
 internal sealed record MagicProcessResult(
     bool Started,
@@ -268,7 +287,9 @@ internal sealed record MagicProcessResult(
     string Stdout,
     string Stderr,
     long ElapsedMs,
-    string? StartError = null);
+    string? StartError = null,
+    bool AbortedByStderrToken = false,
+    string? MatchedAbortToken = null);
 
 internal interface IMagicProcessRunner
 {

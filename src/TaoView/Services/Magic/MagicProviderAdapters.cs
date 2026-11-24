@@ -6,79 +6,116 @@ using TaoView.Models;
 namespace TaoView.Services.Magic;
 
 /// <summary>
-/// Provider-specific CLI invocation vectors and output decoders verified empirically in #131/#133:
-/// - agy: --effort medium --output-format json --disable-slash-commands --sandbox --print-timeout 60s --json-schema <S> -p <P>
-///   and FIRST-PRIORITY decode of top-level "structured_output" before falling back to "response"!
-/// - codex: exec -s read-only --skip-git-repo-check --ephemeral --output-schema <S> -o <OutFile> -C <WorkDir> - (stdin prompt)
-/// - claude / gemini / opencode / kimi: safe non-interactive flags + single outer ```json fence stripping.
+/// Provider-specific CLI invocation vectors and output decoders hardened per #205:
+/// - UsesTransportSchema = false for all providers (eliminates agy num_turns:2 latency &amp; double-escape issues).
+/// - agy: --effort low --output-format json --disable-slash-commands --print-timeout 32s --settings {strict deny all tools} -p &lt;prompt&gt;
+/// - codex: exec -s read-only --skip-git-repo-check --ephemeral -c model_reasoning_effort="low" -c web_search="disabled" -c mcp_servers={} -c project_doc_max_bytes=0 --disable shell_tool/hooks/plugins/apps/skill_search --color never -o &lt;outFile&gt; -C &lt;workDir&gt; -
+/// - claude: -p --output-format json --permission-mode plan --tools "" --strict-mcp-config --mcp-config {"mcpServers":{}} --settings {"disableAllHooks":true} --max-turns 1 --effort low (stdin prompt)
+/// - kimi: --output-format text -p &lt;prompt&gt; (excluded from Auto chain; manual selection only when logged in).
 /// </summary>
 internal static class MagicProviderAdapters
 {
-    public static bool UsesTransportSchema(MagicProvider provider) =>
-        provider is MagicProvider.Agy or MagicProvider.Codex;
+    private const string AgyDenyToolsSettingsJson =
+        "{\"toolPermission\":\"strict\",\"enableTerminalSandbox\":false,\"permissions\":{\"deny\":[\"command(*)\",\"write_file(*)\",\"read_file(*)\",\"read_url(*)\",\"execute_url(*)\",\"download_url(*)\",\"mcp(*)\"]}}";
+
+    private static readonly string[] CodexAbortStderrTokens =
+    {
+        "web search:",
+        "PreToolUse",
+        "orchestrator_helper"
+    };
+
+    public static bool UsesTransportSchema(MagicProvider provider) => false;
 
     public static (MagicProcessSpec Spec, string? OutputFilePath) BuildProcessSpec(
         MagicCliExecutable cli,
         string prompt,
-        string attemptRootDir)
+        string attemptRootDir,
+        int timeoutMs = 38_000)
     {
         string workDir = Path.Combine(attemptRootDir, "work");
-        string schemaDir = Path.Combine(attemptRootDir, "schema");
         string outDir = Path.Combine(attemptRootDir, "out");
         Directory.CreateDirectory(workDir);
-        Directory.CreateDirectory(schemaDir);
         Directory.CreateDirectory(outDir);
 
-        string schemaFile = Path.Combine(schemaDir, "transport.json");
         string? outFile = null;
         string? stdin = null;
-        var cliArgs = new List<string>(16);
+        IReadOnlyList<string>? abortTokens = null;
+        var cliArgs = new List<string>(24);
 
         switch (cli.Provider)
         {
             case MagicProvider.Agy:
-                File.WriteAllText(schemaFile, MagicSchema.TransportSchemaJson, new UTF8Encoding(false));
+            {
+                int printTimeoutSec = Math.Clamp((timeoutMs - 6000) / 1000, 15, 32);
                 cliArgs.Add("--effort");
-                cliArgs.Add("medium");
+                cliArgs.Add("low");
                 cliArgs.Add("--output-format");
                 cliArgs.Add("json");
                 cliArgs.Add("--disable-slash-commands");
-                cliArgs.Add("--sandbox");
                 cliArgs.Add("--print-timeout");
-                cliArgs.Add("60s");
-                cliArgs.Add("--json-schema");
-                cliArgs.Add(schemaFile);
+                cliArgs.Add($"{printTimeoutSec}s");
+                cliArgs.Add("--settings");
+                cliArgs.Add(AgyDenyToolsSettingsJson);
                 cliArgs.Add("-p");
                 cliArgs.Add(prompt);
                 break;
+            }
 
             case MagicProvider.Codex:
-                File.WriteAllText(schemaFile, MagicSchema.TransportSchemaJson, new UTF8Encoding(false));
                 outFile = Path.Combine(outDir, "result.json");
                 cliArgs.Add("exec");
                 cliArgs.Add("-s");
                 cliArgs.Add("read-only");
                 cliArgs.Add("--skip-git-repo-check");
                 cliArgs.Add("--ephemeral");
-                cliArgs.Add("--output-schema");
-                cliArgs.Add(schemaFile);
+                cliArgs.Add("-c");
+                cliArgs.Add("model_reasoning_effort=\"low\"");
+                cliArgs.Add("-c");
+                cliArgs.Add("web_search=\"disabled\"");
+                cliArgs.Add("-c");
+                cliArgs.Add("mcp_servers={}");
+                cliArgs.Add("-c");
+                cliArgs.Add("project_doc_max_bytes=0");
+                cliArgs.Add("--disable");
+                cliArgs.Add("shell_tool");
+                cliArgs.Add("--disable");
+                cliArgs.Add("hooks");
+                cliArgs.Add("--disable");
+                cliArgs.Add("plugins");
+                cliArgs.Add("--disable");
+                cliArgs.Add("apps");
+                cliArgs.Add("--disable");
+                cliArgs.Add("skill_search");
+                cliArgs.Add("--color");
+                cliArgs.Add("never");
                 cliArgs.Add("-o");
                 cliArgs.Add(outFile);
                 cliArgs.Add("-C");
                 cliArgs.Add(workDir);
                 cliArgs.Add("-");
                 stdin = prompt;
+                abortTokens = CodexAbortStderrTokens;
                 break;
 
             case MagicProvider.Claude:
                 cliArgs.Add("-p");
-                cliArgs.Add(prompt);
                 cliArgs.Add("--output-format");
                 cliArgs.Add("json");
                 cliArgs.Add("--permission-mode");
                 cliArgs.Add("plan");
                 cliArgs.Add("--tools");
                 cliArgs.Add(string.Empty);
+                cliArgs.Add("--strict-mcp-config");
+                cliArgs.Add("--mcp-config");
+                cliArgs.Add("{\"mcpServers\":{}}");
+                cliArgs.Add("--settings");
+                cliArgs.Add("{\"disableAllHooks\":true}");
+                cliArgs.Add("--max-turns");
+                cliArgs.Add("1");
+                cliArgs.Add("--effort");
+                cliArgs.Add("low");
+                stdin = prompt;
                 break;
 
             case MagicProvider.Gemini:
@@ -96,7 +133,6 @@ internal static class MagicProviderAdapters
                 break;
 
             case MagicProvider.Kimi:
-                cliArgs.Add("--plan");
                 cliArgs.Add("--output-format");
                 cliArgs.Add("text");
                 cliArgs.Add("-p");
@@ -129,9 +165,10 @@ internal static class MagicProviderAdapters
             WorkingDirectory: workDir,
             TempRootDirectory: attemptRootDir,
             StdinUtf8: stdin,
-            TimeoutMs: 75_000,
+            TimeoutMs: Math.Max(5_000, timeoutMs),
             MaxStdoutBytes: 393_216,
-            MaxStderrBytes: 16_384);
+            MaxStderrBytes: 16_384,
+            AbortOnStderrTokens: abortTokens);
 
         return (spec, outFile);
     }
@@ -169,9 +206,10 @@ internal static class MagicProviderAdapters
         if (string.IsNullOrWhiteSpace(rawPayload))
             return (false, string.Empty, false, "CLI 返回内容为空");
 
+        string? envelopeError = null;
         string extracted = provider switch
         {
-            MagicProvider.Agy => DecodeAgyEnvelope(rawPayload),
+            MagicProvider.Agy => DecodeAgyEnvelope(rawPayload, out envelopeError),
             MagicProvider.Codex => DecodeTransportOrRaw(rawPayload),
             MagicProvider.Claude => DecodeClaudeEnvelope(rawPayload),
             MagicProvider.Gemini => DecodeGeminiEnvelope(rawPayload),
@@ -179,6 +217,9 @@ internal static class MagicProviderAdapters
             MagicProvider.Kimi => rawPayload.Trim(),
             _ => rawPayload.Trim()
         };
+
+        if (!string.IsNullOrWhiteSpace(envelopeError))
+            return (false, string.Empty, false, envelopeError);
 
         string cleaned = StripSingleOuterCodeFence(extracted);
         if (string.IsNullOrWhiteSpace(cleaned))
@@ -188,21 +229,45 @@ internal static class MagicProviderAdapters
         cleaned = UnwrapManifestJsonIfNeeded(cleaned);
         cleaned = StripSingleOuterCodeFence(cleaned);
 
+        // Balanced-brace scanner fallback if leading/trailing prose surrounds the JSON object
+        if (!TryParseJsonObject(cleaned, out _) && TryExtractFirstBalancedJsonObject(cleaned, out string balanced))
+        {
+            cleaned = UnwrapManifestJsonIfNeeded(balanced);
+            cleaned = StripSingleOuterCodeFence(cleaned);
+        }
+
+        if (string.IsNullOrWhiteSpace(cleaned) || !TryParseJsonObject(cleaned, out _))
+            return (false, string.Empty, false, "未提取到有效 JSON 对象");
+
         if (IsUnsupportedPayload(cleaned))
             return (false, cleaned, true, "该需求超出安全桌面小组件边界");
 
         return (true, cleaned, false, string.Empty);
     }
 
-    private static string DecodeAgyEnvelope(string stdout)
+    private static string DecodeAgyEnvelope(string stdout, out string? envelopeError)
     {
+        envelopeError = null;
         string trimmed = stdout.Trim();
         if (TryParseJsonObject(trimmed, out var doc))
         {
             using (doc)
             {
                 var root = doc.RootElement;
-                // #131 CRITICAL RULE: First priority = top-level structured_output!
+
+                // Check top-level agy envelope status first
+                if (root.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String)
+                {
+                    string statusVal = st.GetString() ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(statusVal) &&
+                        !statusVal.Equals("SUCCESS", StringComparison.OrdinalIgnoreCase))
+                    {
+                        envelopeError = ExtractEnvelopeError(root) ?? $"agy 返回状态 {statusVal}";
+                        return string.Empty;
+                    }
+                }
+
+                // Three-way extraction priority: structured_output -> response -> result -> manifestJson
                 if (root.TryGetProperty("structured_output", out var so))
                 {
                     if (so.ValueKind == JsonValueKind.Object)
@@ -218,7 +283,6 @@ internal static class MagicProviderAdapters
                     }
                 }
 
-                // Fallback to response field
                 if (root.TryGetProperty("response", out var resp) && resp.ValueKind == JsonValueKind.String)
                     return resp.GetString() ?? string.Empty;
                 if (root.TryGetProperty("result", out var res) && res.ValueKind == JsonValueKind.String)
@@ -228,6 +292,93 @@ internal static class MagicProviderAdapters
             }
         }
         return trimmed;
+    }
+
+    private static string? ExtractEnvelopeError(JsonElement root)
+    {
+        if (root.TryGetProperty("error", out var errEl))
+        {
+            if (errEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(errEl.GetString()))
+                return errEl.GetString();
+            if (errEl.ValueKind == JsonValueKind.Object &&
+                errEl.TryGetProperty("message", out var msgEl) &&
+                msgEl.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(msgEl.GetString()))
+                return msgEl.GetString();
+        }
+        if (root.TryGetProperty("message", out var mEl) && mEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(mEl.GetString()))
+            return mEl.GetString();
+        return null;
+    }
+
+    internal static bool TryExtractFirstBalancedJsonObject(string input, out string extracted)
+    {
+        extracted = string.Empty;
+        if (string.IsNullOrWhiteSpace(input)) return false;
+
+        int searchFrom = 0;
+        while (searchFrom < input.Length)
+        {
+            int start = input.IndexOf('{', searchFrom);
+            if (start < 0) return false;
+
+            int depth = 0;
+            bool inString = false;
+            bool escaped = false;
+            int end = -1;
+
+            for (int i = start; i < input.Length; i++)
+            {
+                char c = input[i];
+                if (inString)
+                {
+                    if (escaped)
+                    {
+                        escaped = false;
+                    }
+                    else if (c == '\\')
+                    {
+                        escaped = true;
+                    }
+                    else if (c == '"')
+                    {
+                        inString = false;
+                    }
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inString = true;
+                }
+                else if (c == '{')
+                {
+                    depth++;
+                }
+                else if (c == '}')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        end = i;
+                        break;
+                    }
+                }
+            }
+
+            if (end < 0) return false;
+
+            string candidate = input[start..(end + 1)];
+            if (TryParseJsonObject(candidate, out var parsedDoc))
+            {
+                parsedDoc.Dispose();
+                extracted = candidate;
+                return true;
+            }
+
+            searchFrom = start + 1;
+        }
+        return false;
     }
 
     private static string DecodeTransportOrRaw(string text)

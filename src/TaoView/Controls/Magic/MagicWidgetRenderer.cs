@@ -55,12 +55,16 @@ public sealed class MagicWidgetRenderer
     private readonly Dictionary<string, string> _inputDrafts;
     private readonly Dictionary<string, int> _listPages;
     private readonly MagicActionHandler _onAction;
+    private readonly Action<string, string, string> _onOpenFeedItem;
     private readonly Action _requestRerender;
     private readonly Action<string?, int> _onFocusChanged;
+    private readonly MagicSize _cardSize;
+    private readonly bool _isSourceLoading;
 
     public string? ActiveFocusedInputId { get; set; }
     public int ActiveFocusedCaretIndex { get; set; }
     public TextBox? RestoredFocusTextBox { get; private set; }
+    public List<MagicFeedControl> RenderedFeeds { get; } = new();
 
     public MagicWidgetRenderer(
         FrameworkElement resourceHost,
@@ -68,7 +72,10 @@ public sealed class MagicWidgetRenderer
         Dictionary<string, int> listPages,
         MagicActionHandler onAction,
         Action requestRerender,
-        Action<string?, int> onFocusChanged)
+        Action<string?, int> onFocusChanged,
+        Action<string, string, string>? onOpenFeedItem = null,
+        MagicSize cardSize = MagicSize.Wide17x8,
+        bool isSourceLoading = false)
     {
         _resourceHost = resourceHost;
         _inputDrafts = inputDrafts;
@@ -76,11 +83,15 @@ public sealed class MagicWidgetRenderer
         _onAction = onAction;
         _requestRerender = requestRerender;
         _onFocusChanged = onFocusChanged;
+        _onOpenFeedItem = onOpenFeedItem ?? ((_, _, _) => { });
+        _cardSize = cardSize;
+        _isSourceLoading = isSourceLoading;
     }
 
     public UIElement Render(MagicViewNode root, string accentHex)
     {
         RestoredFocusTextBox = null;
+        RenderedFeeds.Clear();
         Color accent = ParseHexColor(accentHex, DefaultAccentColor);
         return RenderNode(root, accent, depth: 0);
     }
@@ -107,6 +118,7 @@ public sealed class MagicWidgetRenderer
             MagicNodeKind.TextInput => RenderTextInput(node, accent),
             MagicNodeKind.Checklist => RenderChecklist(node, accent),
             MagicNodeKind.List => RenderList(node, accent),
+            MagicNodeKind.Feed => RenderFeed(node, accent),
             MagicNodeKind.Sparkline => RenderSparkline(node, accent),
             MagicNodeKind.Spacer => RenderSpacer(node),
             MagicNodeKind.Divider => RenderDivider(),
@@ -760,6 +772,25 @@ public sealed class MagicWidgetRenderer
 
     private UIElement RenderChecklist(MagicViewNode node, Color accent) => RenderPagedRows(node, isChecklist: true, accent);
     private UIElement RenderList(MagicViewNode node, Color accent) => RenderPagedRows(node, isChecklist: false, accent);
+
+    private UIElement RenderFeed(MagicViewNode node, Color accent)
+    {
+        string nodeId = node.Id;
+        int savedPage = _listPages.TryGetValue(nodeId, out var p) ? p : 0;
+        var feed = new MagicFeedControl(
+            nodeId: nodeId,
+            items: node.FeedItems,
+            rotateSeconds: node.RotateSeconds,
+            cardSize: _cardSize,
+            emptyLabel: node.Placeholder ?? "暂无资讯",
+            isLoading: _isSourceLoading,
+            accentColor: ResolveToneColor(node.Tone == MagicTone.Primary ? MagicTone.Accent : node.Tone, accent),
+            initialPage: savedPage,
+            onPageChanged: nextPage => _listPages[nodeId] = nextPage,
+            onOpenItem: _onOpenFeedItem);
+        RenderedFeeds.Add(feed);
+        return feed;
+    }
 
     private UIElement RenderPagedRows(MagicViewNode node, bool isChecklist, Color accent)
     {

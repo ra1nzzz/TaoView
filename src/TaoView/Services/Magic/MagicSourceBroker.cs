@@ -1,28 +1,46 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Xml;
 
 namespace TaoView.Services.Magic;
 
 /// <summary>
-/// SSRF-hardened HTTPS GET JSON broker for Magic Widgets:
+/// SSRF-hardened HTTPS GET JSON &amp; RSS/Atom streaming broker for Magic Widgets (#205):
 /// - Public HTTPS (port 443) GET only; blocks private/loopback/link-local/CGNAT/ULA/multicast/tunnel/IP-literal hosts.
 /// - Direct ConnectCallback pinned to verified public global unicast IPAddress (immune to DNS rebinding).
 /// - Optional proxy fallback ONLY if host is verified public via unpolluted DoH (with AllowAutoRedirect=false).
-/// - Decompressed response hard-capped at 64 KiB via BoundedReadStream; 5s timeout; max 2 concurrent requests app-wide.
+/// - At most 1 safe same-host (DnsSafeHost match) HTTPS:443 redirect, re-running full DNS/DoH validation.
+/// - BoundedReadStream hard-capped at 256 KiB (JSON) / 512 KiB (XML); RSS/Atom XmlReader streams &amp; stops at 20 items.
+/// - RequestTimeout = 8s, DirectAttemptTimeout = 3.5s, max 2 concurrent requests app-wide.
 /// </summary>
 internal sealed class MagicSourceBroker : IDisposable
 {
-    public const int MaxDecompressedBytes = 65_536;
-    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan DirectAttemptTimeout = TimeSpan.FromMilliseconds(2500);
+    public const int MaxJsonDecompressedBytes = 262_144;
+    public const int MaxXmlDecompressedBytes = 524_288;
+    public const int MaxDecompressedBytes = MaxJsonDecompressedBytes;
+    public const int MaxFeedItemsPerSource = 20;
+
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan DirectAttemptTimeout = TimeSpan.FromMilliseconds(3500);
     private const string UserAgent = "TaoView-MagicWidget/2.3";
 
     private readonly SemaphoreSlim _concurrencyGate = new(2, 2);
+
+    private sealed record HttpFetchResult(
+        bool Ok,
+        MagicSourceDataSnapshot? Snapshot,
+        bool IsRedirect,
+        HttpStatusCode StatusCode,
+        Uri? RedirectLocation,
+        string? Error);
 
     public static bool IsPublicHostname(string? host)
     {
@@ -87,12 +105,64 @@ internal sealed class MagicSourceBroker : IDisposable
         return false;
     }
 
+    internal static bool TryValidateSameHostRedirect(
+        Uri currentUri,
+        HttpStatusCode statusCode,
+        Uri? locationHeader,
+        out Uri nextUri,
+        out string error)
+    {
+        nextUri = null!;
+        error = string.Empty;
+
+        int code = (int)statusCode;
+        if (code is not (301 or 302 or 303 or 307 or 308))
+        {
+            error = $"HTTP {code}";
+            return false;
+        }
+
+        if (locationHeader is null)
+        {
+            error = "重定向缺少 Location 头";
+            return false;
+        }
+
+        Uri resolved;
+        try
+        {
+            resolved = locationHeader.IsAbsoluteUri
+                ? locationHeader
+                : new Uri(currentUri, locationHeader);
+        }
+        catch
+        {
+            error = "重定向目标地址非法";
+            return false;
+        }
+
+        if (!MagicValidator.TryValidatePublicHttpsUri(resolved.AbsoluteUri, out var validated, out var uriErr))
+        {
+            error = $"安全策略拦截重定向：{uriErr}";
+            return false;
+        }
+
+        if (!string.Equals(validated.DnsSafeHost, currentUri.DnsSafeHost, StringComparison.OrdinalIgnoreCase))
+        {
+            error = $"安全策略拦截跨域名重定向：{currentUri.DnsSafeHost} -> {validated.DnsSafeHost}";
+            return false;
+        }
+
+        nextUri = validated;
+        return true;
+    }
+
     public async Task<MagicSourceDataSnapshot> FetchAsync(
         MagicDataSourceSpec spec,
         MagicSourceDataSnapshot? previous,
         CancellationToken ct = default)
     {
-        if (!MagicValidator.TryValidatePublicHttpsUri(spec.Url.AbsoluteUri, out var uri, out var uriErr))
+        if (!MagicValidator.TryValidatePublicHttpsUri(spec.Url.AbsoluteUri, out var initialUri, out var uriErr))
         {
             return BuildFailureSnapshot(spec, previous, uriErr);
         }
@@ -103,71 +173,29 @@ internal sealed class MagicSourceBroker : IDisposable
             using var totalCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             totalCts.CancelAfter(RequestTimeout);
 
-            string? jsonBody = null;
-            string? fetchError = null;
+            Uri currentUri = initialUri;
+            for (int hop = 0; hop <= 1; hop++)
+            {
+                var hopRes = await FetchSingleHopAsync(spec, currentUri, previous, totalCts.Token).ConfigureAwait(false);
+                if (hopRes.Ok && hopRes.Snapshot is not null)
+                    return hopRes.Snapshot;
 
-            // 1. Resolve public IP via local DNS first
-            IPAddress[] localIps = Array.Empty<IPAddress>();
-            try
-            {
-                localIps = await Dns.GetHostAddressesAsync(uri.DnsSafeHost, totalCts.Token).ConfigureAwait(false);
-            }
-            catch { }
+                if (hopRes.IsRedirect)
+                {
+                    if (!TryValidateSameHostRedirect(currentUri, hopRes.StatusCode, hopRes.RedirectLocation, out var nextUri, out var redirErr))
+                        return BuildFailureSnapshot(spec, previous, redirErr);
 
-            bool localDnsAllPublic = localIps.Length > 0 && localIps.All(IsPublicGlobalUnicast);
-            if (localDnsAllPublic)
-            {
-                var directAttempt = await TryFetchDirectPinnedAsync(uri, localIps[0], totalCts.Token).ConfigureAwait(false);
-                if (directAttempt.Ok)
-                {
-                    jsonBody = directAttempt.Body;
+                    if (hop >= 1)
+                        return BuildFailureSnapshot(spec, previous, "安全策略拦截多跳重定向");
+
+                    currentUri = nextUri;
+                    continue;
                 }
-                else
-                {
-                    fetchError = directAttempt.Error;
-                }
-            }
-            else if (localIps.Length > 0)
-            {
-                // Could be SSRF private IP OR local TUN fake-ip (198.18.0.0/15); double-check via unpolluted DoH!
-                bool hasHardPrivate = localIps.Any(ip => !IsPublicGlobalUnicast(ip) && !IsFakeIpBenchmarkRange(ip));
-                if (hasHardPrivate)
-                {
-                    return BuildFailureSnapshot(spec, previous, $"安全策略拦截非公网解析结果：{uri.DnsSafeHost}");
-                }
+
+                return BuildFailureSnapshot(spec, previous, hopRes.Error ?? "数据源请求失败");
             }
 
-            // 2. If direct failed/timed out or host used TUN fake-ip, verify true public IP via DoH (A + AAAA)
-            if (jsonBody is null && !totalCts.IsCancellationRequested)
-            {
-                var dohIp = await ResolvePublicIpViaDohAsync(uri.DnsSafeHost, totalCts.Token).ConfigureAwait(false);
-                if (dohIp is null || !IsPublicGlobalUnicast(dohIp))
-                {
-                    return BuildFailureSnapshot(spec, previous, fetchError ?? $"域名 {uri.DnsSafeHost} 未通过公网安全校验");
-                }
-
-                // Try pinned direct to DoH IP first; only allow system-proxy fallback when an active OS proxy is actually configured!
-                var dohDirect = await TryFetchDirectPinnedAsync(uri, dohIp, totalCts.Token).ConfigureAwait(false);
-                if (dohDirect.Ok)
-                {
-                    jsonBody = dohDirect.Body;
-                }
-                else if (HasActiveSystemProxy(uri))
-                {
-                    var proxyAttempt = await TryFetchViaSystemProxyAsync(uri, totalCts.Token).ConfigureAwait(false);
-                    if (proxyAttempt.Ok) jsonBody = proxyAttempt.Body;
-                    else fetchError = proxyAttempt.Error;
-                }
-                else
-                {
-                    fetchError = dohDirect.Error ?? fetchError;
-                }
-            }
-
-            if (jsonBody is null)
-                return BuildFailureSnapshot(spec, previous, fetchError ?? "数据源请求失败");
-
-            return ParseSourceResponse(spec, jsonBody, previous);
+            return BuildFailureSnapshot(spec, previous, "数据源请求失败");
         }
         catch (Exception ex)
         {
@@ -179,9 +207,71 @@ internal sealed class MagicSourceBroker : IDisposable
         }
     }
 
-    private static async Task<(bool Ok, string? Body, string? Error)> TryFetchDirectPinnedAsync(
+    private static async Task<HttpFetchResult> FetchSingleHopAsync(
+        MagicDataSourceSpec spec,
+        Uri uri,
+        MagicSourceDataSnapshot? previous,
+        CancellationToken ct)
+    {
+        string? fetchError = null;
+
+        // 1. Resolve public IP via local DNS first
+        IPAddress[] localIps = Array.Empty<IPAddress>();
+        try
+        {
+            localIps = await Dns.GetHostAddressesAsync(uri.DnsSafeHost, ct).ConfigureAwait(false);
+        }
+        catch { }
+
+        bool localDnsAllPublic = localIps.Length > 0 && localIps.All(IsPublicGlobalUnicast);
+        if (localDnsAllPublic)
+        {
+            var directAttempt = await TryFetchDirectPinnedAsync(spec, uri, localIps[0], previous, ct).ConfigureAwait(false);
+            if (directAttempt.Ok || directAttempt.IsRedirect)
+                return directAttempt;
+
+            fetchError = directAttempt.Error;
+        }
+        else if (localIps.Length > 0)
+        {
+            // Could be SSRF private IP OR local TUN fake-ip (198.18.0.0/15); double-check via unpolluted DoH!
+            bool hasHardPrivate = localIps.Any(ip => !IsPublicGlobalUnicast(ip) && !IsFakeIpBenchmarkRange(ip));
+            if (hasHardPrivate)
+            {
+                return new HttpFetchResult(false, null, false, default, null, $"安全策略拦截非公网解析结果：{uri.DnsSafeHost}");
+            }
+        }
+
+        // 2. If direct failed/timed out or host used TUN fake-ip, verify true public IP via DoH (A + AAAA)
+        if (!ct.IsCancellationRequested)
+        {
+            var dohIp = await ResolvePublicIpViaDohAsync(uri.DnsSafeHost, ct).ConfigureAwait(false);
+            if (dohIp is null || !IsPublicGlobalUnicast(dohIp))
+            {
+                return new HttpFetchResult(false, null, false, default, null, fetchError ?? $"域名 {uri.DnsSafeHost} 未通过公网安全校验");
+            }
+
+            // Try pinned direct to DoH IP first; only allow system-proxy fallback when an active OS proxy is actually configured!
+            var dohDirect = await TryFetchDirectPinnedAsync(spec, uri, dohIp, previous, ct).ConfigureAwait(false);
+            if (dohDirect.Ok || dohDirect.IsRedirect)
+                return dohDirect;
+
+            if (HasActiveSystemProxy(uri))
+            {
+                return await TryFetchViaSystemProxyAsync(spec, uri, previous, ct).ConfigureAwait(false);
+            }
+
+            fetchError = dohDirect.Error ?? fetchError;
+        }
+
+        return new HttpFetchResult(false, null, false, default, null, fetchError ?? "数据源请求失败");
+    }
+
+    private static async Task<HttpFetchResult> TryFetchDirectPinnedAsync(
+        MagicDataSourceSpec spec,
         Uri uri,
         IPAddress verifiedIp,
+        MagicSourceDataSnapshot? previous,
         CancellationToken ct)
     {
         using var directCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -213,10 +303,14 @@ internal sealed class MagicSourceBroker : IDisposable
             }
         };
 
-        return await SendBoundedGetAsync(handler, uri, directCts.Token).ConfigureAwait(false);
+        return await SendBoundedGetAsync(handler, spec, uri, previous, directCts.Token).ConfigureAwait(false);
     }
 
-    private static async Task<(bool Ok, string? Body, string? Error)> TryFetchViaSystemProxyAsync(Uri uri, CancellationToken ct)
+    private static async Task<HttpFetchResult> TryFetchViaSystemProxyAsync(
+        MagicDataSourceSpec spec,
+        Uri uri,
+        MagicSourceDataSnapshot? previous,
+        CancellationToken ct)
     {
         using var handler = new SocketsHttpHandler
         {
@@ -229,12 +323,14 @@ internal sealed class MagicSourceBroker : IDisposable
             MaxResponseHeadersLength = 8,
             ConnectTimeout = DirectAttemptTimeout
         };
-        return await SendBoundedGetAsync(handler, uri, ct).ConfigureAwait(false);
+        return await SendBoundedGetAsync(handler, spec, uri, previous, ct).ConfigureAwait(false);
     }
 
-    private static async Task<(bool Ok, string? Body, string? Error)> SendBoundedGetAsync(
+    private static async Task<HttpFetchResult> SendBoundedGetAsync(
         SocketsHttpHandler handler,
+        MagicDataSourceSpec spec,
         Uri uri,
+        MagicSourceDataSnapshot? previous,
         CancellationToken ct)
     {
         try
@@ -242,25 +338,52 @@ internal sealed class MagicSourceBroker : IDisposable
             using var client = new HttpClient(handler) { Timeout = RequestTimeout };
             using var req = new HttpRequestMessage(HttpMethod.Get, uri);
             req.Headers.UserAgent.ParseAdd(UserAgent);
-            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            if (spec.Format == MagicDataSourceFormat.Rss)
+            {
+                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/rss+xml"));
+                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/atom+xml"));
+                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/xml", 0.9));
+                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/xml", 0.9));
+            }
+            else
+            {
+                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            }
 
             using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            int code = (int)resp.StatusCode;
+            if (code is 301 or 302 or 303 or 307 or 308)
+            {
+                return new HttpFetchResult(false, null, true, resp.StatusCode, resp.Headers.Location, $"HTTP {code}");
+            }
+
             if (!resp.IsSuccessStatusCode)
-                return (false, null, $"HTTP {(int)resp.StatusCode}");
+                return new HttpFetchResult(false, null, false, resp.StatusCode, null, $"HTTP {code}");
 
             await using var rawStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            using var bounded = new BoundedReadStream(rawStream, MaxDecompressedBytes);
-            using var reader = new StreamReader(bounded, System.Text.Encoding.UTF8);
-            string text = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
-            return (true, text, null);
+
+            if (spec.Format == MagicDataSourceFormat.Rss)
+            {
+                using var bounded = new BoundedReadStream(rawStream, MaxXmlDecompressedBytes);
+                var snap = await ParseRssOrAtomStreamAsync(spec, bounded, previous, ct).ConfigureAwait(false);
+                return new HttpFetchResult(true, snap, false, resp.StatusCode, null, null);
+            }
+            else
+            {
+                using var bounded = new BoundedReadStream(rawStream, MaxJsonDecompressedBytes);
+                using var reader = new StreamReader(bounded, Encoding.UTF8);
+                string text = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+                var snap = ParseSourceResponse(spec, text, previous);
+                return new HttpFetchResult(true, snap, false, resp.StatusCode, null, null);
+            }
         }
         catch (InvalidDataException ex)
         {
-            return (false, null, ex.Message);
+            return new HttpFetchResult(false, null, false, default, null, ex.Message);
         }
         catch (Exception ex)
         {
-            return (false, null, ex.Message);
+            return new HttpFetchResult(false, null, false, default, null, ex.Message);
         }
     }
 
@@ -367,6 +490,232 @@ internal sealed class MagicSourceBroker : IDisposable
         return b[0] == 198 && (b[1] == 18 || b[1] == 19);
     }
 
+    internal static Task<MagicSourceDataSnapshot> ParseRssOrAtomStreamAsync(
+        MagicDataSourceSpec spec,
+        Stream xmlStream,
+        MagicSourceDataSnapshot? previous,
+        CancellationToken ct = default)
+    {
+        return Task.Run(() => ParseRssOrAtomXml(spec, xmlStream, previous), ct);
+    }
+
+    /// <summary>
+    /// Streaming RSS 2.0 / Atom 1.0 XML parser with XXE prohibition (DtdProcessing.Prohibit, XmlResolver=null)
+    /// that stops reading immediately after collecting MaxFeedItemsPerSource (20) items.
+    /// </summary>
+    internal static MagicSourceDataSnapshot ParseRssOrAtomXml(
+        MagicDataSourceSpec spec,
+        Stream xmlStream,
+        MagicSourceDataSnapshot? previous)
+    {
+        try
+        {
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersFromEntities = 1024,
+                MaxCharactersInDocument = MaxXmlDecompressedBytes,
+                IgnoreComments = true,
+                IgnoreProcessingInstructions = true,
+                IgnoreWhitespace = true
+            };
+
+            using var reader = XmlReader.Create(xmlStream, settings);
+            var items = ImmutableArray.CreateBuilder<MagicFeedItemRecord>();
+            var usedKeys = new HashSet<string>(StringComparer.Ordinal);
+            string? channelTitle = null;
+
+            bool hasNode = reader.Read();
+            while (hasNode)
+            {
+                if (reader.NodeType == XmlNodeType.Element)
+                {
+                    string local = reader.LocalName;
+                    if (channelTitle is null &&
+                        local.Equals("title", StringComparison.OrdinalIgnoreCase) &&
+                        reader.Depth <= 2)
+                    {
+                        string rawCh = reader.ReadElementContentAsString();
+                        string cleanCh = SanitizeFeedText(rawCh, 48);
+                        if (cleanCh.Length > 0) channelTitle = cleanCh;
+                        hasNode = !reader.EOF;
+                        continue;
+                    }
+
+                    bool isRssItem = local.Equals("item", StringComparison.OrdinalIgnoreCase);
+                    bool isAtomEntry = local.Equals("entry", StringComparison.OrdinalIgnoreCase);
+                    if (isRssItem || isAtomEntry)
+                    {
+                        using var sub = reader.ReadSubtree();
+                        var parsed = isRssItem
+                            ? ReadRssItemSubtree(sub, spec.Id, channelTitle, usedKeys)
+                            : ReadAtomEntrySubtree(sub, spec.Id, channelTitle, usedKeys);
+
+                        if (parsed is not null)
+                        {
+                            items.Add(parsed);
+                            if (items.Count >= MaxFeedItemsPerSource)
+                                break;
+                        }
+                    }
+                }
+                hasNode = reader.Read();
+            }
+
+            var fields = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (var f in spec.Fields) fields[f.FieldKey] = f.DefaultValue;
+
+            return new MagicSourceDataSnapshot
+            {
+                SourceId = spec.Id,
+                Fields = fields,
+                Series = ImmutableArray<double>.Empty,
+                Items = items.ToImmutable(),
+                IsLoading = false,
+                IsStale = false,
+                LastSuccessUtc = DateTimeOffset.UtcNow,
+                LastError = null,
+                ConsecutiveFailures = 0
+            };
+        }
+        catch (Exception ex)
+        {
+            return BuildFailureSnapshot(spec, previous, $"RSS/Atom 解析失败：{ex.Message}");
+        }
+    }
+
+    private static MagicFeedItemRecord? ReadRssItemSubtree(
+        XmlReader sub,
+        string sourceId,
+        string? channelTitle,
+        HashSet<string> usedKeys)
+    {
+        string? rawTitle = null;
+        string? rawLink = null;
+        string? rawDate = null;
+        string? rawSource = null;
+
+        sub.Read(); // Move onto <item>
+        bool hasNode = sub.Read();
+        while (hasNode)
+        {
+            if (sub.NodeType == XmlNodeType.Element)
+            {
+                string name = sub.LocalName;
+                if (rawTitle is null && name.Equals("title", StringComparison.OrdinalIgnoreCase))
+                {
+                    rawTitle = sub.ReadElementContentAsString();
+                    hasNode = !sub.EOF;
+                    continue;
+                }
+                if (rawLink is null && name.Equals("link", StringComparison.OrdinalIgnoreCase))
+                {
+                    rawLink = sub.ReadElementContentAsString();
+                    hasNode = !sub.EOF;
+                    continue;
+                }
+                if (rawDate is null && (name.Equals("pubDate", StringComparison.OrdinalIgnoreCase) || name.Equals("date", StringComparison.OrdinalIgnoreCase)))
+                {
+                    rawDate = sub.ReadElementContentAsString();
+                    hasNode = !sub.EOF;
+                    continue;
+                }
+                if (rawSource is null && name.Equals("source", StringComparison.OrdinalIgnoreCase))
+                {
+                    rawSource = sub.ReadElementContentAsString();
+                    hasNode = !sub.EOF;
+                    continue;
+                }
+            }
+            hasNode = sub.Read();
+        }
+
+        return BuildFeedItemRecord(sourceId, rawTitle, rawLink, rawDate, rawSource ?? channelTitle, usedKeys);
+    }
+
+    private static MagicFeedItemRecord? ReadAtomEntrySubtree(
+        XmlReader sub,
+        string sourceId,
+        string? feedTitle,
+        HashSet<string> usedKeys)
+    {
+        string? rawTitle = null;
+        string? preferredLink = null;
+        string? fallbackLink = null;
+        string? rawPublished = null;
+        string? rawUpdated = null;
+        string? rawAuthor = null;
+
+        sub.Read(); // Move onto <entry>
+        bool hasNode = sub.Read();
+        while (hasNode)
+        {
+            if (sub.NodeType == XmlNodeType.Element)
+            {
+                string name = sub.LocalName;
+                if (rawTitle is null && name.Equals("title", StringComparison.OrdinalIgnoreCase))
+                {
+                    rawTitle = sub.ReadElementContentAsString();
+                    hasNode = !sub.EOF;
+                    continue;
+                }
+                if (name.Equals("link", StringComparison.OrdinalIgnoreCase))
+                {
+                    string? href = sub.GetAttribute("href");
+                    string? rel = sub.GetAttribute("rel");
+                    bool consumedElement = false;
+                    if (string.IsNullOrWhiteSpace(href) && !sub.IsEmptyElement)
+                    {
+                        href = sub.ReadElementContentAsString();
+                        consumedElement = true;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(href))
+                    {
+                        if (string.IsNullOrWhiteSpace(rel) || rel.Equals("alternate", StringComparison.OrdinalIgnoreCase))
+                            preferredLink ??= href;
+                        else
+                            fallbackLink ??= href;
+                    }
+
+                    if (consumedElement)
+                    {
+                        hasNode = !sub.EOF;
+                        continue;
+                    }
+                }
+                else if (rawPublished is null && name.Equals("published", StringComparison.OrdinalIgnoreCase))
+                {
+                    rawPublished = sub.ReadElementContentAsString();
+                    hasNode = !sub.EOF;
+                    continue;
+                }
+                else if (rawUpdated is null && name.Equals("updated", StringComparison.OrdinalIgnoreCase))
+                {
+                    rawUpdated = sub.ReadElementContentAsString();
+                    hasNode = !sub.EOF;
+                    continue;
+                }
+                else if (rawAuthor is null && name.Equals("name", StringComparison.OrdinalIgnoreCase))
+                {
+                    rawAuthor = sub.ReadElementContentAsString();
+                    hasNode = !sub.EOF;
+                    continue;
+                }
+            }
+            hasNode = sub.Read();
+        }
+
+        return BuildFeedItemRecord(
+            sourceId,
+            rawTitle,
+            preferredLink ?? fallbackLink,
+            rawPublished ?? rawUpdated,
+            rawAuthor ?? feedTitle,
+            usedKeys);
+    }
+
     internal static MagicSourceDataSnapshot ParseSourceResponse(
         MagicDataSourceSpec spec,
         string jsonBody,
@@ -398,7 +747,6 @@ internal sealed class MagicSourceBroker : IDisposable
                     }
                     else if (item.ValueKind == JsonValueKind.Array)
                     {
-                        // 2D points like CoinGecko [[timestamp, price], ...] -> take last number
                         double? last = null;
                         foreach (var sub in item.EnumerateArray())
                         {
@@ -411,11 +759,22 @@ internal sealed class MagicSourceBroker : IDisposable
                 series = DownsampleSeries(rawNums, 64);
             }
 
+            var items = ImmutableArray<MagicFeedItemRecord>.Empty;
+            if (!string.IsNullOrEmpty(spec.RawItemsPath))
+            {
+                var segs = spec.ItemsSegments.IsDefault ? ImmutableArray<MagicJsonPathSegment>.Empty : spec.ItemsSegments;
+                if (TryResolveJsonPath(doc.RootElement, segs, out var arrEl) && arrEl.ValueKind == JsonValueKind.Array)
+                {
+                    items = ParseJsonFeedItems(spec, arrEl);
+                }
+            }
+
             return new MagicSourceDataSnapshot
             {
                 SourceId = spec.Id,
                 Fields = fields,
                 Series = series,
+                Items = items,
                 IsLoading = false,
                 IsStale = false,
                 LastSuccessUtc = DateTimeOffset.UtcNow,
@@ -427,6 +786,248 @@ internal sealed class MagicSourceBroker : IDisposable
         {
             return BuildFailureSnapshot(spec, previous, $"JSON 解析失败：{ex.Message}");
         }
+    }
+
+    private static ImmutableArray<MagicFeedItemRecord> ParseJsonFeedItems(MagicDataSourceSpec spec, JsonElement arrEl)
+    {
+        var list = ImmutableArray.CreateBuilder<MagicFeedItemRecord>();
+        var usedKeys = new HashSet<string>(StringComparer.Ordinal);
+        var map = spec.ItemFieldSegments;
+
+        foreach (var el in arrEl.EnumerateArray())
+        {
+            if (list.Count >= MaxFeedItemsPerSource) break;
+            if (el.ValueKind != JsonValueKind.Object) continue;
+
+            string? rawTitle = ExtractItemFieldString(el, map, "title", "title", "name", "headline");
+            string? rawUrl = ExtractItemFieldString(el, map, "url", "url", "link", "mobileUrl", "href");
+            string? rawSource = ExtractItemFieldString(el, map, "source", "source", "siteName", "author");
+            DateTimeOffset? pubUtc = ExtractItemFieldTimestamp(el, map, "time", "publishDate", "publishedAt", "createdAt", "pubDate", "updatedAt", "time");
+
+            var rec = BuildFeedItemRecord(spec.Id, rawTitle, rawUrl, pubUtc, rawSource, usedKeys);
+            if (rec is not null) list.Add(rec);
+        }
+
+        return list.ToImmutable();
+    }
+
+    private static string? ExtractItemFieldString(
+        JsonElement itemEl,
+        ImmutableDictionary<string, ImmutableArray<MagicJsonPathSegment>>? map,
+        string key,
+        params string[] fallbackProps)
+    {
+        if (map is not null && map.TryGetValue(key, out var segs) && TryResolveJsonPath(itemEl, segs, out var resolved))
+        {
+            return JsonElementToText(resolved);
+        }
+        foreach (string prop in fallbackProps)
+        {
+            if (itemEl.TryGetProperty(prop, out var pEl))
+            {
+                string? s = JsonElementToText(pEl);
+                if (!string.IsNullOrWhiteSpace(s)) return s;
+            }
+        }
+        return null;
+    }
+
+    private static DateTimeOffset? ExtractItemFieldTimestamp(
+        JsonElement itemEl,
+        ImmutableDictionary<string, ImmutableArray<MagicJsonPathSegment>>? map,
+        string key,
+        params string[] fallbackProps)
+    {
+        if (map is not null && map.TryGetValue(key, out var segs) && TryResolveJsonPath(itemEl, segs, out var resolved))
+        {
+            if (TryParseJsonTimestamp(resolved, out var dt)) return dt;
+        }
+        foreach (string prop in fallbackProps)
+        {
+            if (itemEl.TryGetProperty(prop, out var pEl) && TryParseJsonTimestamp(pEl, out var dt))
+                return dt;
+        }
+        return null;
+    }
+
+    private static bool TryParseJsonTimestamp(JsonElement el, out DateTimeOffset utc)
+    {
+        utc = default;
+        if (el.ValueKind == JsonValueKind.String)
+            return TryParseFeedTimestamp(el.GetString(), out utc);
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out long num))
+        {
+            try
+            {
+                if (num > 1_000_000_000_000L) // epoch ms
+                {
+                    utc = DateTimeOffset.FromUnixTimeMilliseconds(num);
+                    return true;
+                }
+                if (num > 1_000_000_000L) // epoch sec
+                {
+                    utc = DateTimeOffset.FromUnixTimeSeconds(num);
+                    return true;
+                }
+            }
+            catch { }
+        }
+        return false;
+    }
+
+    private static string? JsonElementToText(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.String => el.GetString(),
+        JsonValueKind.Number => el.GetRawText(),
+        _ => null
+    };
+
+    private static MagicFeedItemRecord? BuildFeedItemRecord(
+        string sourceId,
+        string? rawTitle,
+        string? rawUrl,
+        string? rawTime,
+        string? rawSource,
+        HashSet<string> usedKeys)
+    {
+        DateTimeOffset? pubUtc = TryParseFeedTimestamp(rawTime, out var parsedDt) ? parsedDt : null;
+        return BuildFeedItemRecord(sourceId, rawTitle, rawUrl, pubUtc, rawSource, usedKeys);
+    }
+
+    private static MagicFeedItemRecord? BuildFeedItemRecord(
+        string sourceId,
+        string? rawTitle,
+        string? rawUrl,
+        DateTimeOffset? publishedUtc,
+        string? rawSource,
+        HashSet<string> usedKeys)
+    {
+        string title = SanitizeFeedText(rawTitle, maxLen: 140);
+        if (title.Length == 0) return null;
+
+        Uri? validatedUrl = null;
+        if (!string.IsNullOrWhiteSpace(rawUrl) &&
+            MagicValidator.TryValidatePublicHttpsUri(rawUrl.Trim(), out var okUri, out _))
+        {
+            validatedUrl = okUri;
+        }
+
+        string? cleanSource = SanitizeFeedText(rawSource, maxLen: 32);
+        if (cleanSource.Length == 0) cleanSource = null;
+
+        string keyBase = ComputeShortKey($"{sourceId}|{title}|{validatedUrl?.AbsoluteUri ?? string.Empty}");
+        string key = keyBase;
+        int suffix = 1;
+        while (!usedKeys.Add(key))
+        {
+            key = $"{keyBase}_{suffix++}";
+        }
+
+        return new MagicFeedItemRecord(
+            SourceId: sourceId,
+            ItemKey: key,
+            Title: title,
+            ValidatedUrl: validatedUrl,
+            PublishedUtc: publishedUtc,
+            SourceName: cleanSource);
+    }
+
+    internal static string SanitizeFeedText(string? raw, int maxLen = 140)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+
+        string decoded = WebUtility.HtmlDecode(raw);
+        string stripped = StripHtmlTagsLinear(decoded);
+        decoded = WebUtility.HtmlDecode(stripped);
+
+        var sb = new StringBuilder(Math.Min(decoded.Length, maxLen + 8));
+        bool prevSpace = true;
+        foreach (char c in decoded)
+        {
+            if (IsBidiOrDangerousControl(c)) continue;
+
+            if (char.IsWhiteSpace(c))
+            {
+                if (!prevSpace)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+                continue;
+            }
+
+            if (char.IsControl(c)) continue;
+
+            sb.Append(c);
+            prevSpace = false;
+            if (sb.Length >= maxLen) break;
+        }
+
+        return sb.ToString().Trim();
+    }
+
+    private static string StripHtmlTagsLinear(string input)
+    {
+        if (input.IndexOf('<') < 0) return input;
+        var sb = new StringBuilder(input.Length);
+        int i = 0;
+        while (i < input.Length)
+        {
+            if (input[i] == '<' && i + 1 < input.Length && (char.IsLetter(input[i + 1]) || input[i + 1] == '/' || input[i + 1] == '!'))
+            {
+                int close = input.IndexOf('>', i + 1);
+                if (close > i)
+                {
+                    sb.Append(' ');
+                    i = close + 1;
+                    continue;
+                }
+            }
+            sb.Append(input[i++]);
+        }
+        return sb.ToString();
+    }
+
+    private static bool IsBidiOrDangerousControl(char c) =>
+        (c >= '\u202A' && c <= '\u202E') ||
+        (c >= '\u2066' && c <= '\u2069') ||
+        c is '\u200E' or '\u200F' or '\u061C' or '\uFEFF';
+
+    internal static bool TryParseFeedTimestamp(string? raw, out DateTimeOffset utc)
+    {
+        utc = default;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string s = raw.Trim();
+
+        if (DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces | DateTimeStyles.AssumeUniversal, out var parsed))
+        {
+            utc = parsed.ToUniversalTime();
+            return true;
+        }
+
+        // Normalize common timezone abbreviations (GMT/UTC/PDT/PST/EDT/EST/CST)
+        string[] tzAbbrs = { " GMT", " UTC", " PDT", " PST", " EDT", " EST", " CST" };
+        string[] tzOffsets = { " +0000", " +0000", " -0700", " -0800", " -0400", " -0500", " +0800" };
+        for (int i = 0; i < tzAbbrs.Length; i++)
+        {
+            if (s.EndsWith(tzAbbrs[i], StringComparison.OrdinalIgnoreCase))
+            {
+                string replaced = s[..^tzAbbrs[i].Length] + tzOffsets[i];
+                if (DateTimeOffset.TryParse(replaced, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out parsed))
+                {
+                    utc = parsed.ToUniversalTime();
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string ComputeShortKey(string text)
+    {
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(text));
+        return Convert.ToHexString(hash, 0, 6).ToLowerInvariant();
     }
 
     private static ImmutableArray<double> DownsampleSeries(List<double> raw, int maxPoints)
@@ -483,6 +1084,7 @@ internal sealed class MagicSourceBroker : IDisposable
             SourceId = spec.Id,
             Fields = fields,
             Series = ImmutableArray<double>.Empty,
+            Items = ImmutableArray<MagicFeedItemRecord>.Empty,
             IsLoading = isLoading,
             IsStale = false
         };
@@ -499,6 +1101,7 @@ internal sealed class MagicSourceBroker : IDisposable
             SourceId = spec.Id,
             Fields = baseSnap.Fields,
             Series = baseSnap.Series,
+            Items = baseSnap.Items,
             IsLoading = false,
             IsStale = true,
             LastSuccessUtc = baseSnap.LastSuccessUtc,
@@ -507,7 +1110,7 @@ internal sealed class MagicSourceBroker : IDisposable
         };
     }
 
-    private sealed class BoundedReadStream : Stream
+    internal sealed class BoundedReadStream : Stream
     {
         private readonly Stream _inner;
         private readonly int _maxBytes;
@@ -519,6 +1122,7 @@ internal sealed class MagicSourceBroker : IDisposable
             _maxBytes = maxBytes;
         }
 
+        public int TotalBytesRead => _totalRead;
         public override bool CanRead => true;
         public override bool CanSeek => false;
         public override bool CanWrite => false;

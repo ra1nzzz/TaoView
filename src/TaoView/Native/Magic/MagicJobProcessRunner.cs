@@ -167,11 +167,12 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
         using var timeoutCts = new CancellationTokenSource(Math.Max(1000, spec.TimeoutMs));
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
         using var overflowCts = new CancellationTokenSource();
-        using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCts.Token, overflowCts.Token);
+        using var abortTokenCts = new CancellationTokenSource();
+        using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCts.Token, overflowCts.Token, abortTokenCts.Token);
 
         // Start stdout/stderr drain tasks BEFORE writing stdin to eliminate any pipe-buffer deadlock!
-        var stdoutTask = ReadBoundedUtf8Async(proc.StandardOutput.BaseStream, spec.MaxStdoutBytes, overflowCts, ioCts.Token);
-        var stderrTask = ReadBoundedUtf8Async(proc.StandardError.BaseStream, spec.MaxStderrBytes, overflowCts, ioCts.Token);
+        var stdoutTask = ReadBoundedUtf8Async(proc.StandardOutput.BaseStream, spec.MaxStdoutBytes, overflowCts, null, null, ioCts.Token);
+        var stderrTask = ReadBoundedUtf8Async(proc.StandardError.BaseStream, spec.MaxStderrBytes, overflowCts, spec.AbortOnStderrTokens, abortTokenCts, ioCts.Token);
 
         // Write optional UTF-8 stdin and close immediately so CLIs never hang waiting for EOF
         try
@@ -192,6 +193,7 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
         bool timedOut = false;
         bool cancelled = false;
         bool overflowed = false;
+        bool abortedByToken = false;
 
         try
         {
@@ -199,21 +201,24 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
         }
         catch (OperationCanceledException)
         {
-            if (overflowCts.IsCancellationRequested)
+            if (abortTokenCts.IsCancellationRequested)
+                abortedByToken = true;
+            else if (overflowCts.IsCancellationRequested)
                 overflowed = true;
             else if (ct.IsCancellationRequested)
                 cancelled = true;
             else
                 timedOut = true;
 
-            KillTreeSafe(proc);
+            await KillTreeAndWaitAsync(proc).ConfigureAwait(false);
         }
 
         string stdout = string.Empty;
         string stderr = string.Empty;
+        string? matchedAbortToken = null;
         try
         {
-            var (outText, outOver) = await stdoutTask.ConfigureAwait(false);
+            var (outText, outOver, _) = await stdoutTask.ConfigureAwait(false);
             stdout = outText;
             if (outOver) overflowed = true;
         }
@@ -221,9 +226,14 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
 
         try
         {
-            var (errText, errOver) = await stderrTask.ConfigureAwait(false);
+            var (errText, errOver, errAbortTok) = await stderrTask.ConfigureAwait(false);
             stderr = errText;
-            if (errOver && !timedOut && !cancelled) overflowed = true;
+            if (errAbortTok is not null)
+            {
+                abortedByToken = true;
+                matchedAbortToken = errAbortTok;
+            }
+            if (errOver && !timedOut && !cancelled && !abortedByToken) overflowed = true;
         }
         catch { }
 
@@ -243,7 +253,10 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
             ExitCode: exitCode,
             Stdout: stdout,
             Stderr: stderr,
-            ElapsedMs: sw.ElapsedMilliseconds);
+            ElapsedMs: sw.ElapsedMilliseconds,
+            StartError: null,
+            AbortedByStderrToken: abortedByToken,
+            MatchedAbortToken: matchedAbortToken);
     }
 
     private static SafeFileHandle CreateKillOnCloseJob()
@@ -273,6 +286,20 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
         }
     }
 
+    private static async Task KillTreeAndWaitAsync(Process proc)
+    {
+        KillTreeSafe(proc);
+        try
+        {
+            if (!proc.HasExited)
+            {
+                using var waitCts = new CancellationTokenSource(150);
+                await proc.WaitForExitAsync(waitCts.Token).ConfigureAwait(false);
+            }
+        }
+        catch { }
+    }
+
     private static void KillTreeSafe(Process proc)
     {
         try
@@ -283,15 +310,19 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
         catch { }
     }
 
-    private static async Task<(string Text, bool Overflowed)> ReadBoundedUtf8Async(
+    private static async Task<(string Text, bool Overflowed, string? MatchedAbortToken)> ReadBoundedUtf8Async(
         Stream stream,
         int maxBytes,
         CancellationTokenSource overflowCts,
+        IReadOnlyList<string>? abortTokens,
+        CancellationTokenSource? abortTokenCts,
         CancellationToken ct)
     {
         using var ms = new MemoryStream(Math.Min(maxBytes, 16384));
         byte[] buffer = new byte[4096];
         bool overflowed = false;
+        string? matchedAbortToken = null;
+        bool checkTokens = abortTokens is { Count: > 0 } && abortTokenCts is not null;
 
         try
         {
@@ -309,12 +340,27 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
                     break;
                 }
                 ms.Write(buffer, 0, read);
+
+                if (checkTokens)
+                {
+                    string current = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                    foreach (string tok in abortTokens!)
+                    {
+                        if (!string.IsNullOrEmpty(tok) && current.Contains(tok, StringComparison.OrdinalIgnoreCase))
+                        {
+                            matchedAbortToken = tok;
+                            abortTokenCts!.Cancel();
+                            break;
+                        }
+                    }
+                    if (matchedAbortToken is not null) break;
+                }
             }
         }
         catch (OperationCanceledException) { }
         catch (IOException) { }
 
         string text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-        return (text, overflowed);
+        return (text, overflowed, matchedAbortToken);
     }
 }

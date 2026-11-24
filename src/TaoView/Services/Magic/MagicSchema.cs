@@ -1,14 +1,20 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using TaoView.Models;
 
 namespace TaoView.Services.Magic;
 
 /// <summary>
-/// Transport schema &amp; ultra-concise system/repair prompts for magic-widget-v1 generation.
-/// Strictly follows #135: data/interaction first, minimalist short labels, zero Emoji, zero filler text.
+/// Ultra-concise system/repair prompts for magic-widget-v1 generation (#205):
+/// - Hard single-turn raw-JSON no-tool rule on line 1.
+/// - Base prompt &lt;= 4.2 KB; conditionally appends feed DSL &amp; curated fast public AI/news sources only when relevant.
 /// </summary>
 internal static class MagicSchema
 {
+    private static readonly Regex NewsFeedIntentRegex = new(
+        @"资讯|新闻|热榜|快讯|日报|头条|rss|feed|news|论文|paper|24小时",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public const string TransportSchemaJson = """
     {
       "type": "object",
@@ -20,69 +26,69 @@ internal static class MagicSchema
     }
     """;
 
+    public static bool IsNewsOrFeedRequirement(string? userRequirement) =>
+        !string.IsNullOrWhiteSpace(userRequirement) && NewsFeedIntentRegex.IsMatch(userRequirement);
+
     public static string BuildGenerationPrompt(
         string userRequirement,
         MagicSize? requestedSize,
         string? existingManifestJson,
         bool wrapInTransportObject)
     {
-        var sb = new StringBuilder(3200);
-        sb.AppendLine("You are TaoView Magic Widget generator. Output ONLY valid JSON — no prose, no explanations.");
-        if (wrapInTransportObject)
+        var sb = new StringBuilder(3400);
+        sb.AppendLine("CRITICAL: Output ONLY raw JSON in a single turn. NEVER call tools, shell commands, file reads, or web searches.");
+        sb.AppendLine("Return one valid JSON object for schemaVersion \"magic-widget-v1\" (or {\"unsupported\":true} only if OS/shell/file access is required). No markdown fences, no prose.");
+
+        sb.AppendLine();
+        sb.AppendLine("UX & VISUAL RULES:");
+        sb.AppendLine("- Win11 dark frosted desktop card. Data/interaction first, ultra-concise Chinese labels (2-6 chars), ZERO Emoji, ZERO filler.");
+        sb.AppendLine("- Icons: Sparkles, rss, globe, newspaper, timer, clock, flame, droplet, heart, star, bell, trendingup, trendingdown, coins, copy, rotateccw, listtodo, plus, play, pause, check, refreshcw, calendar, sun.");
+        sb.AppendLine("- sizePreset: 8x8 (139x139), 17x8 (295x139), 17x17 (295x295), 8x17 (139x295).");
+        if (requestedSize.HasValue)
+            sb.AppendLine($"- MUST use sizePreset: \"{requestedSize.Value.ToPresetString()}\".");
+
+        sb.AppendLine();
+        sb.AppendLine("DSL (magic-widget-v1):");
+        sb.AppendLine("- Top: schemaVersion:\"magic-widget-v1\", title(1..48), subtitle?, icon, sizePreset, accentColor(\"#RRGGBB\"), capabilities?([\"clock\"|\"network\"|\"clipboardWrite\"|\"openHttps\"]), state?, dataSources?, root.");
+        sb.AppendLine("- state (<=24 keys): string/number/boolean {\"type\":\"...\",\"default\":...} | object {\"type\":\"object\",\"default\":{...}} | list {\"type\":\"list\",\"of\":{...},\"default\":[]} | timer {\"type\":\"timer\",\"mode\":\"countdown\"|\"stopwatch\",\"durationSeconds\":1500}.");
+        sb.AppendLine("- dataSources (<=2, public https://, refreshSeconds 30..86400):");
+        sb.AppendLine("  JSON scalar: {\"id\":\"s\",\"url\":\"https://...\",\"refreshSeconds\":120,\"fields\":{\"v\":{\"path\":\"$.a\",\"type\":\"number\",\"default\":0}},\"seriesPath\"?:\"$.p\"}");
+        sb.AppendLine("- Nodes (<=80, depth <=8, unique id on interactive nodes, optional grow:0|1):");
+        sb.AppendLine("  vstack/hstack(gap,padding,align:start|center|end|stretch|spaceBetween,children) | grid(columns,gap,children) | card(padding,child) | spacer(size?,grow?) | divider");
+        sb.AppendLine("  icon(icon,size,tone) | text(text,role:caption|body|heading|title,tone,lines:1..4,align) | badge(text,tone,icon?) | metric(label,value,unit?,subtext?,tone)");
+        sb.AppendLine("  progressBar(value,max,tone) | progressRing(value,max,size,tone,centerText?,subtext?) | sparkline(values,height,tone)");
+        sb.AppendLine("  button(id,label,icon?,variant:glass|primary|subtle|danger,onClick) | iconButton(id,icon,label,variant?,onClick) | toggle(id,label,checked,onChange)");
+        sb.AppendLine("  textInput(id,placeholder?,value?,clearOnSubmit?,onSubmit) | checklist(id,items,emptyText?,onToggle,onRemove?) | list(id,items,rowText,rightText?,emptyText?,onRemove?)");
+        sb.AppendLine("- tones: primary|muted|accent|success|warning|danger. Expr {\"expr\":\"...\"}: ?:, ||, &&, == != < <= > >=, + - * / %, !, state.<k>, source.<id>.<f>, item.<f>, event.text, event.checked.");
+        sb.AppendLine("- Funcs: now(), formatTime(fmt,tz?), formatDuration(s), daysUntil(yyyy-MM-dd), daysSince(yyyy-MM-dd), elapsed/remaining/duration/isRunning(state.t), formatNumber(n,d?), fixed(n,d?), clamp/round/abs/min/max/length/string/countWhere.");
+        sb.AppendLine("- Actions: set, increment, toggle, cycleChoice, randomPick, appendItem, toggleItem, removeItem, clearCompleted, timerStart/Pause/Toggle/Reset/Set, refreshSource(source), copyText(text), openUrl(url).");
+
+        if (IsNewsOrFeedRequirement(userRequirement))
         {
-            sb.AppendLine("Return JSON matching {\"manifestJson\":\"<escaped-magic-widget-v1-json>\"}.");
+            sb.AppendLine();
+            sb.AppendLine("FEED & NEWS SPEC (USE THIS FOR NEWS/RSS/24H FEED):");
+            sb.AppendLine("- dataSources supports RSS/Atom (no scalar fields needed): {\"id\":\"ai1\",\"url\":\"https://www.qbitai.com/feed\",\"format\":\"rss\",\"refreshSeconds\":10800}");
+            sb.AppendLine("  OR JSON list: {\"id\":\"ai2\",\"url\":\"https://api.readhub.cn/news/list?size=12&type=1\",\"itemsPath\":\"$.data.items\",\"itemFields\":{\"title\":\"$.title\",\"url\":\"$.url\",\"time\":\"$.publishDate\"},\"refreshSeconds\":10800}");
+            sb.AppendLine("- Verified fast public no-auth AI feeds (use 2 sources for resilience; 3h=10800s):");
+            sb.AppendLine("  CN AI RSS: https://www.qbitai.com/feed (format:\"rss\")");
+            sb.AppendLine("  CN Tech JSON: https://api.readhub.cn/news/list?size=12&type=1 (itemsPath:\"$.data.items\", itemFields:{\"title\":\"$.title\",\"url\":\"$.url\",\"time\":\"$.publishDate\"})");
+            sb.AppendLine("  Global AI RSS: https://techcrunch.com/category/artificial-intelligence/feed/ (format:\"rss\")");
+            sb.AppendLine("  Global Papers JSON: https://huggingface.co/api/daily_papers?limit=12 (itemsPath:\"$\", itemFields:{\"title\":\"$.title\",\"time\":\"$.publishedAt\"})");
+            sb.AppendLine("- Node: {\"id\":\"newsFeed\",\"type\":\"feed\",\"grow\":1,\"sources\":[\"ai1\",\"ai2\"],\"rotateSeconds\":8,\"withinHours\":24,\"emptyText\":\"暂无资讯\"} (auto-rotates pages, click opens https safely).");
+            sb.AppendLine("FEED EXAMPLE (17x8):");
+            sb.AppendLine("""{"schemaVersion":"magic-widget-v1","title":"AI 资讯","icon":"rss","sizePreset":"17x8","accentColor":"#3D7FFF","capabilities":["network","openHttps"],"dataSources":[{"id":"qbit","url":"https://www.qbitai.com/feed","format":"rss","refreshSeconds":10800},{"id":"readhub","url":"https://api.readhub.cn/news/list?size=12&type=1","itemsPath":"$.data.items","itemFields":{"title":"$.title","url":"$.url","time":"$.publishDate"},"refreshSeconds":10800}],"root":{"type":"vstack","gap":4,"align":"stretch","children":[{"type":"hstack","align":"spaceBetween","children":[{"type":"hstack","gap":5,"align":"center","children":[{"type":"icon","icon":"rss","size":13,"tone":"accent"},{"type":"text","text":"24h AI 资讯","role":"caption","tone":"primary"}]},{"id":"btnRef","type":"iconButton","icon":"refreshcw","label":"刷新","variant":"subtle","onClick":[{"op":"refreshSource","source":"qbit"},{"op":"refreshSource","source":"readhub"}]}]},{"id":"aiFeed","type":"feed","grow":1,"sources":["qbit","readhub"],"rotateSeconds":8,"withinHours":24,"emptyText":"暂无 AI 资讯"}]}}""");
         }
         else
         {
-            sb.AppendLine("Return a single raw JSON object for schemaVersion \"magic-widget-v1\" (or {\"unsupported\":true} if request requires OS/shell/file/script access).");
+            sb.AppendLine();
+            sb.AppendLine("EXAMPLE (8x8 Pomodoro):");
+            sb.AppendLine("""{"schemaVersion":"magic-widget-v1","title":"番茄专注","icon":"timer","sizePreset":"8x8","accentColor":"#3D7FFF","capabilities":["clock"],"state":{"pomo":{"type":"timer","mode":"countdown","durationSeconds":1500},"done":{"type":"number","default":0}},"root":{"type":"vstack","gap":6,"align":"stretch","children":[{"type":"hstack","align":"spaceBetween","children":[{"type":"text","text":"番茄钟","role":"caption","tone":"muted"},{"type":"badge","text":{"expr":"state.done + \" 轮\""},"tone":"accent"}]},{"type":"vstack","grow":1,"align":"center","children":[{"type":"progressRing","size":64,"value":{"expr":"duration(state.pomo) - remaining(state.pomo)"},"max":{"expr":"duration(state.pomo)"},"tone":{"expr":"remaining(state.pomo) == 0 ? \"success\" : \"accent\""},"centerText":{"expr":"formatDuration(remaining(state.pomo))"}}]},{"type":"hstack","gap":6,"align":"center","children":[{"id":"btnToggle","type":"button","variant":"primary","label":{"expr":"isRunning(state.pomo) ? \"暂停\" : (remaining(state.pomo) == 0 ? \"再来一轮\" : \"开始\")"},"onClick":[{"op":"timerToggle","target":"pomo"}]},{"id":"btnReset","type":"iconButton","icon":"rotateccw","label":"重置","onClick":[{"op":"increment","target":"done","by":{"expr":"remaining(state.pomo) == 0 ? 1 : 0"}},{"op":"timerReset","target":"pomo"}]}]}]}}""");
         }
-
-        sb.AppendLine();
-        sb.AppendLine("AESTHETIC & UX RULES (STRICT):");
-        sb.AppendLine("- Native Windows 11 dark frosted glass desktop card. Data & interaction first.");
-        sb.AppendLine("- ULTRA-CONCISE Chinese labels (2-6 chars). ZERO filler sentences, ZERO verbose descriptions, ZERO Emoji.");
-        sb.AppendLine("- Use MorphIcon names only (e.g. timer, clock, flame, droplet, heart, star, bell, trendingup, trendingdown, coins, copy, rotateccw, listtodo, plus, play, pause, check, refreshcw, Sparkles, calendar, sun).");
-        sb.AppendLine("- Keep layout tight for chosen sizePreset: 8x8 (139x139 DIP), 17x8 (295x139 DIP), 17x17 (295x295 DIP), 8x17 (139x295 DIP).");
-        if (requestedSize.HasValue)
-        {
-            sb.AppendLine($"- MUST use sizePreset: \"{requestedSize.Value.ToPresetString()}\".");
-        }
-
-        sb.AppendLine();
-        sb.AppendLine("DSL SPEC (magic-widget-v1):");
-        sb.AppendLine("- Top-level: schemaVersion:\"magic-widget-v1\", title(1..48), subtitle?(0..96), icon, sizePreset(\"8x8\"|\"17x8\"|\"17x17\"|\"8x17\"), accentColor(\"#RRGGBB\"), capabilities?([\"clock\"|\"network\"|\"clipboardWrite\"|\"openHttps\"]), state?, dataSources?, root.");
-        sb.AppendLine("- state (<=24 keys, ^[A-Za-z][A-Za-z0-9_]{0,23}$):");
-        sb.AppendLine("  string: {\"type\":\"string\",\"default\":\"\"} | number: {\"type\":\"number\",\"default\":0} | boolean: {\"type\":\"boolean\",\"default\":false}");
-        sb.AppendLine("  object: {\"type\":\"object\",\"default\":{\"k\":0}} (1..8 scalar fields)");
-        sb.AppendLine("  list: {\"type\":\"list\",\"of\":{\"label\":\"\",\"done\":false},\"default\":[]} (scalar or record <=8 fields, <=100 items)");
-        sb.AppendLine("  timer: {\"type\":\"timer\",\"mode\":\"countdown\"|\"stopwatch\",\"durationSeconds\":1500}");
-        sb.AppendLine("- dataSources (<=2, literal https:// public API JSON only, refreshSeconds 30..86400):");
-        sb.AppendLine("  {\"id\":\"src\",\"url\":\"https://...\",\"refreshSeconds\":120,\"fields\":{\"price\":{\"path\":\"$.bitcoin.usd\",\"type\":\"number\",\"default\":0}},\"seriesPath\"?:\"$.prices\"}");
-        sb.AppendLine("  Read in expr via source.<id>.<field> or source.<id>.series.");
-        sb.AppendLine("- Nodes (<=80 nodes, depth <=8; interactive nodes MUST have unique id; optional grow:0|1):");
-        sb.AppendLine("  vstack/hstack: gap(0..16), padding(0..16), align(\"start\"|\"center\"|\"end\"|\"stretch\"|\"spaceBetween\"), children(1..16)");
-        sb.AppendLine("  grid: columns(1..4), gap, children | card: padding, child | spacer(size?,grow?) | divider");
-        sb.AppendLine("  icon: icon, size(10..36), tone | text: text, role(\"caption\"|\"body\"|\"heading\"|\"title\"), tone, lines(1..4), align");
-        sb.AppendLine("  badge: text, tone, icon? | metric: label, value, unit?, subtext?, tone");
-        sb.AppendLine("  progressBar: value, max, tone | progressRing: value, max, size(36..108), tone, centerText?, subtext?");
-        sb.AppendLine("  button: id, label, icon?, variant(\"glass\"|\"primary\"|\"subtle\"|\"danger\"), onClick:[actions]");
-        sb.AppendLine("  iconButton: id, icon, label, variant?, onClick:[actions] | toggle: id, label, checked, onChange:[actions]");
-        sb.AppendLine("  textInput: id, placeholder?, value?, clearOnSubmit?, onSubmit:[actions] (uses event.text)");
-        sb.AppendLine("  checklist: id, items:\"<stateListKey>\", emptyText?, onToggle:[actions], onRemove?:[actions]");
-        sb.AppendLine("  list: id, items:\"<stateListKey>\", rowText, rightText?, emptyText?, onRemove?:[actions] (uses item / item.<field>)");
-        sb.AppendLine("  sparkline: values:{\"expr\":\"source.src.series\"}, height(24..80), tone");
-        sb.AppendLine("- tones: primary|muted|accent|success|warning|danger (supports literal or {\"expr\":\"...\"}).");
-        sb.AppendLine("- Expressions {\"expr\":\"...\"}: ?:, ||, &&, == != < <= > >=, + - * / %, !, state.<k>, source.<id>.<f>, item.<f>, event.text, event.checked.");
-        sb.AppendLine("- Functions: now(), formatTime(pattern,tzOffset?), formatDuration(sec), daysUntil(yyyy-MM-dd), daysSince(yyyy-MM-dd), elapsed(state.t), remaining(state.t), duration(state.t), isRunning(state.t), formatNumber(n,dec?), fixed(n,dec?), clamp(n,lo,hi), round(n), abs(n), min(a,b), max(a,b), length(x), string(x), countWhere(state.list,\"field\",val).");
-        sb.AppendLine("- Actions (1..6/trigger): set(target,value), increment(target,by), toggle(target), cycleChoice(target,choices), randomPick(target,choices), appendItem(target,fields|value), toggleItem(target), removeItem(target), clearCompleted(target), timerStart(target), timerPause(target), timerToggle(target), timerReset(target), timerSet(target,seconds), refreshSource(source), copyText(text), openUrl(url).");
-        sb.AppendLine();
-        sb.AppendLine("EXAMPLE (8x8 Pomodoro):");
-        sb.AppendLine("""{"schemaVersion":"magic-widget-v1","title":"番茄专注","icon":"timer","sizePreset":"8x8","accentColor":"#3D7FFF","capabilities":["clock"],"state":{"pomo":{"type":"timer","mode":"countdown","durationSeconds":1500},"done":{"type":"number","default":0}},"root":{"type":"vstack","gap":6,"align":"stretch","children":[{"type":"hstack","align":"spaceBetween","children":[{"type":"text","text":"番茄钟","role":"caption","tone":"muted"},{"type":"badge","text":{"expr":"state.done + \" 轮\""},"tone":"accent"}]},{"type":"vstack","grow":1,"align":"center","children":[{"type":"progressRing","size":64,"value":{"expr":"duration(state.pomo) - remaining(state.pomo)"},"max":{"expr":"duration(state.pomo)"},"tone":{"expr":"remaining(state.pomo) == 0 ? \"success\" : \"accent\""},"centerText":{"expr":"formatDuration(remaining(state.pomo))"}}]},{"type":"hstack","gap":6,"align":"center","children":[{"id":"btnToggle","type":"button","variant":"primary","label":{"expr":"isRunning(state.pomo) ? \"暂停\" : (remaining(state.pomo) == 0 ? \"再来一轮\" : \"开始\")"},"onClick":[{"op":"timerToggle","target":"pomo"}]},{"id":"btnReset","type":"iconButton","icon":"rotateccw","label":"重置","onClick":[{"op":"increment","target":"done","by":{"expr":"remaining(state.pomo) == 0 ? 1 : 0"}},{"op":"timerReset","target":"pomo"}]}]}]}}""");
 
         if (!string.IsNullOrWhiteSpace(existingManifestJson))
         {
             sb.AppendLine();
-            sb.AppendLine("EXISTING WIDGET MANIFEST TO REFINE (preserve compatible state keys whenever possible):");
+            sb.AppendLine("EXISTING MANIFEST TO REFINE (preserve compatible state keys):");
             sb.AppendLine(existingManifestJson.Length > 8000 ? existingManifestJson[..8000] : existingManifestJson);
         }
 
@@ -100,9 +106,8 @@ internal static class MagicSchema
         bool wrapInTransportObject)
     {
         var sb = new StringBuilder(3000);
-        sb.AppendLine("Fix the magic-widget-v1 JSON below to resolve ALL validation errors. Output ONLY valid JSON.");
-        if (wrapInTransportObject)
-            sb.AppendLine("Return {\"manifestJson\":\"<escaped-fixed-json>\"}.");
+        sb.AppendLine("CRITICAL: Output ONLY raw JSON in a single turn. NEVER call tools, shell commands, file reads, or web searches.");
+        sb.AppendLine("Fix the magic-widget-v1 JSON below to resolve ALL validation errors. Output ONLY valid JSON without markdown fences.");
         if (requestedSize.HasValue)
             sb.AppendLine($"MUST keep sizePreset: \"{requestedSize.Value.ToPresetString()}\".");
 

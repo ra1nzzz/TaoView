@@ -128,18 +128,14 @@ internal static class MagicValidator
             string icon = "Sparkles";
             if (rootEl.TryGetProperty("icon", out var iconEl) && iconEl.ValueKind != JsonValueKind.Null)
             {
-                if (iconEl.ValueKind != JsonValueKind.String)
-                    issues.Add(new("INVALID_ICON", "$.icon", "icon 必须为字符串"));
-                else
+                if (iconEl.ValueKind == JsonValueKind.String)
                 {
                     string rawIcon = (iconEl.GetString() ?? string.Empty).Trim();
-                    if (rawIcon.Length > 0)
+                    if (rawIcon.Length > 0 && MagicIconCatalog.Supported.Contains(rawIcon))
                     {
-                        if (!MagicIconCatalog.Supported.Contains(rawIcon))
-                            issues.Add(new("UNKNOWN_ICON", "$.icon", $"不支持的矢量图标 '{rawIcon}'，请从 MorphIcon 允许词表选择"));
-                        else
-                            icon = rawIcon;
+                        icon = rawIcon;
                     }
+                    // #205 zero-ms normalization: unknown icon silently falls back to "Sparkles"
                 }
             }
 
@@ -221,8 +217,8 @@ internal static class MagicValidator
             if (issues.Count > 0 || rootNode is null)
                 return Fail(issues);
 
-            // Rewrite top-level JSON with host-assigned WidgetId and normalized sizePreset
-            string canonicalJson = BuildNormalizedManifestJson(rootEl, assignedWidgetId, size, out string formattedJson);
+            // Rewrite top-level JSON with host-assigned WidgetId, normalized icon, and normalized sizePreset
+            string canonicalJson = BuildNormalizedManifestJson(rootEl, assignedWidgetId, size, icon, out string formattedJson);
             string digest = ComputeSha256Hex(canonicalJson);
 
             var perms = new MagicPermissions(
@@ -599,8 +595,58 @@ internal static class MagicValidator
             if (item.TryGetProperty("refreshSeconds", out var rfEl) && TryGetFiniteNumber(rfEl, out var rfNum))
                 refresh = Math.Clamp((int)Math.Round(rfNum), 30, 86_400);
 
+            string rawFormat = GetString(item, "format").Trim().ToLowerInvariant();
+            MagicDataSourceFormat format = rawFormat switch
+            {
+                "rss" or "atom" or "xml" => MagicDataSourceFormat.Rss,
+                _ => MagicDataSourceFormat.Json
+            };
+
+            string? rawItemsPath = null;
+            var itemsSegs = ImmutableArray<MagicJsonPathSegment>.Empty;
+            if (item.TryGetProperty("itemsPath", out var ipEl) && ipEl.ValueKind == JsonValueKind.String)
+            {
+                rawItemsPath = ipEl.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(rawItemsPath))
+                {
+                    if (!TryParseJsonPath(rawItemsPath, out itemsSegs, out var ipErr))
+                    {
+                        issues.Add(new("INVALID_ITEMS_PATH", $"{ptr}.itemsPath", ipErr));
+                        continue;
+                    }
+                }
+            }
+
+            ImmutableDictionary<string, ImmutableArray<MagicJsonPathSegment>>? itemFieldSegments = null;
+            if (item.TryGetProperty("itemFields", out var ifEl) && ifEl.ValueKind == JsonValueKind.Object)
+            {
+                var ifBuilder = ImmutableDictionary.CreateBuilder<string, ImmutableArray<MagicJsonPathSegment>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var fp in ifEl.EnumerateObject())
+                {
+                    if (fp.Value.ValueKind != JsonValueKind.String) continue;
+                    string pathStr = (fp.Value.GetString() ?? string.Empty).Trim();
+                    if (pathStr.Length == 0) continue;
+                    if (pathStr[0] != '$') pathStr = "$." + pathStr;
+                    if (!TryParseJsonPath(pathStr, out var fSegs, out var fErr))
+                    {
+                        issues.Add(new("INVALID_ITEM_FIELD_PATH", $"{ptr}.itemFields.{fp.Name}", fErr));
+                        continue;
+                    }
+                    string normKey = fp.Name.Trim().ToLowerInvariant() switch
+                    {
+                        "link" or "href" => "url",
+                        "publishdate" or "publishedat" or "pubdate" or "date" or "updated" => "time",
+                        "sitename" or "author" or "publisher" => "source",
+                        var other => other
+                    };
+                    ifBuilder[normKey] = fSegs;
+                }
+                itemFieldSegments = ifBuilder.ToImmutable();
+            }
+
+            bool hasFieldsObj = item.TryGetProperty("fields", out var fieldsEl) && fieldsEl.ValueKind == JsonValueKind.Object;
             var fieldSpecs = ImmutableArray.CreateBuilder<MagicSourceFieldSpec>();
-            if (item.TryGetProperty("fields", out var fieldsEl) && fieldsEl.ValueKind == JsonValueKind.Object)
+            if (hasFieldsObj)
             {
                 int fc = 0;
                 foreach (var fp in fieldsEl.EnumerateObject())
@@ -633,11 +679,6 @@ internal static class MagicValidator
                     fieldSpecs.Add(new MagicSourceFieldSpec(fp.Name, rawPath, segs, fKind, defVal));
                 }
             }
-            else
-            {
-                issues.Add(new("MISSING_SOURCE_FIELDS", $"{ptr}.fields", "数据源必须声明 fields 映射表"));
-                continue;
-            }
 
             string? rawSeriesPath = null;
             var seriesSegs = ImmutableArray<MagicJsonPathSegment>.Empty;
@@ -654,11 +695,39 @@ internal static class MagicValidator
                 }
             }
 
+            // Auto-infer RSS format when format/fields/itemsPath omitted on obvious feed URL
+            if (format == MagicDataSourceFormat.Json && !hasFieldsObj && string.IsNullOrEmpty(rawItemsPath) && string.IsNullOrEmpty(rawSeriesPath))
+            {
+                string pathLower = uri.AbsolutePath.ToLowerInvariant();
+                if (pathLower.EndsWith("/feed") || pathLower.EndsWith("/feed/") ||
+                    pathLower.EndsWith(".xml") || pathLower.EndsWith(".rss") || pathLower.EndsWith(".atom"))
+                {
+                    format = MagicDataSourceFormat.Rss;
+                }
+            }
+
+            // #205: allow omitting scalar fields when format == rss or itemsPath is declared
+            if (!hasFieldsObj && format != MagicDataSourceFormat.Rss && string.IsNullOrEmpty(rawItemsPath) && string.IsNullOrEmpty(rawSeriesPath))
+            {
+                issues.Add(new("MISSING_SOURCE_FIELDS", $"{ptr}.fields", "数据源必须声明 fields 映射表、format:\"rss\" 或 itemsPath"));
+                continue;
+            }
+
             derivedCaps.Add("network");
             if (approvedUrlStrings.Add(uri.AbsoluteUri))
                 approvedUrls.Add(uri);
 
-            dataSources[id] = new MagicDataSourceSpec(id, uri, refresh, fieldSpecs.ToImmutable(), rawSeriesPath, seriesSegs);
+            dataSources[id] = new MagicDataSourceSpec(
+                Id: id,
+                Url: uri,
+                RefreshSeconds: refresh,
+                Fields: fieldSpecs.ToImmutable(),
+                RawSeriesPath: rawSeriesPath,
+                SeriesSegments: seriesSegs,
+                Format: format,
+                RawItemsPath: rawItemsPath,
+                ItemsSegments: itemsSegs,
+                ItemFieldSegments: itemFieldSegments);
         }
     }
 
@@ -687,8 +756,16 @@ internal static class MagicValidator
             return null;
         }
 
+        // #205 normalization: list bound to source.<id>.items (or a declared dataSource id) auto-normalizes to feed!
+        string? normalizedFeedSourceId = null;
+        if (kind == MagicNodeKind.List && TryExtractSourceFeedBinding(el, ctx.DataSources, ctx.StateSpecs, out string boundSrcId))
+        {
+            kind = MagicNodeKind.Feed;
+            normalizedFeedSourceId = boundSrcId;
+        }
+
         bool isInteractive = kind is MagicNodeKind.Button or MagicNodeKind.IconButton or MagicNodeKind.Toggle
-            or MagicNodeKind.TextInput or MagicNodeKind.Checklist or MagicNodeKind.List;
+            or MagicNodeKind.TextInput or MagicNodeKind.Checklist or MagicNodeKind.List or MagicNodeKind.Feed;
 
         string id = GetString(el, "id").Trim();
         if (string.IsNullOrEmpty(id))
@@ -735,6 +812,9 @@ internal static class MagicValidator
         bool clearOnSubmit = true;
         string? itemsKey = null;
         string? emptyText = null;
+        var feedSources = ImmutableArray<string>.Empty;
+        int rotateSeconds = 8;
+        int withinHours = 0;
 
         var onClick = ImmutableArray<MagicActionSpec>.Empty;
         var onChange = ImmutableArray<MagicActionSpec>.Empty;
@@ -898,6 +978,83 @@ internal static class MagicValidator
                     onRemove = CompileActions(el, "onRemove", ptr, allowItem: true, allowEventText: false, allowEventChecked: false, allowClipboardAndUrl: false, ctx);
                 break;
 
+            case MagicNodeKind.Feed:
+            {
+                var srcList = ImmutableArray.CreateBuilder<string>();
+                if (!string.IsNullOrEmpty(normalizedFeedSourceId))
+                {
+                    srcList.Add(normalizedFeedSourceId);
+                }
+                else if (el.TryGetProperty("sources", out var srcsEl))
+                {
+                    if (srcsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var sItem in srcsEl.EnumerateArray())
+                        {
+                            if (sItem.ValueKind != JsonValueKind.String) continue;
+                            string sid = (sItem.GetString() ?? string.Empty).Trim();
+                            if (sid.Length > 0 && !srcList.Contains(sid)) srcList.Add(sid);
+                        }
+                    }
+                    else if (srcsEl.ValueKind == JsonValueKind.String)
+                    {
+                        string sid = (srcsEl.GetString() ?? string.Empty).Trim();
+                        if (sid.Length > 0) srcList.Add(sid);
+                    }
+                }
+                else if (el.TryGetProperty("source", out var singleSrcEl) && singleSrcEl.ValueKind == JsonValueKind.String)
+                {
+                    string sid = (singleSrcEl.GetString() ?? string.Empty).Trim();
+                    if (sid.Length > 0) srcList.Add(sid);
+                }
+                else if (ctx.DataSources.Count > 0)
+                {
+                    // Auto-bind declared feed-capable sources (or all declared sources) when omitted
+                    var feedCapable = ctx.DataSources.Values
+                        .Where(s => s.Format == MagicDataSourceFormat.Rss || !string.IsNullOrEmpty(s.RawItemsPath))
+                        .Select(s => s.Id)
+                        .ToList();
+                    foreach (string sid in (feedCapable.Count > 0 ? feedCapable : ctx.DataSources.Keys.ToList()).Take(MaxDataSources))
+                    {
+                        srcList.Add(sid);
+                    }
+                }
+
+                if (srcList.Count == 0)
+                {
+                    ctx.Issues.Add(new("MISSING_FEED_SOURCES", $"{ptr}.sources", "feed 节点必须绑定至少一个 dataSources 数据源"));
+                }
+                else
+                {
+                    foreach (string sid in srcList)
+                    {
+                        if (!ctx.DataSources.ContainsKey(sid))
+                            ctx.Issues.Add(new("UNKNOWN_FEED_SOURCE", $"{ptr}.sources", $"未知 feed 数据源 '{sid}'"));
+                    }
+                }
+
+                feedSources = srcList.ToImmutable();
+
+                if (TryGetNumericProperty(el, out double rotVal, "rotateSeconds", "intervalSeconds", "scrollSeconds"))
+                {
+                    int rounded = (int)Math.Round(rotVal);
+                    rotateSeconds = rounded <= 0 ? 0 : Math.Clamp(rounded, 4, 30);
+                }
+
+                if (el.TryGetProperty("withinHours", out var whEl) && TryGetFiniteNumber(whEl, out double whVal))
+                {
+                    withinHours = Math.Clamp((int)Math.Round(whVal), 0, 168);
+                }
+
+                emptyText = el.TryGetProperty("emptyText", out var fetEl) && fetEl.ValueKind == JsonValueKind.String
+                    ? StripControlChars(fetEl.GetString() ?? "暂无资讯")
+                    : "暂无资讯";
+
+                ctx.DerivedCaps.Add("network");
+                ctx.DerivedCaps.Add("openHttps");
+                break;
+            }
+
             case MagicNodeKind.Sparkline:
                 sparkVal = CompileRequiredDynamic(el, "values", ptr, false, false, false, ctx);
                 sizeNum = el.TryGetProperty("height", out var shEl) && TryGetFiniteNumber(shEl, out var shv) ? Math.Clamp(shv, 24, 80) : 40;
@@ -944,7 +1101,10 @@ internal static class MagicValidator
             OnSubmit: onSubmit,
             OnToggle: onToggle,
             OnRemove: onRemove,
-            Children: children);
+            Children: children,
+            FeedSources: feedSources,
+            RotateSeconds: rotateSeconds,
+            WithinHours: withinHours);
 
         ctx.NodesById[id] = plan;
         return plan;
@@ -1308,13 +1468,13 @@ internal static class MagicValidator
         JsonElement rootEl,
         Guid assignedWidgetId,
         MagicSize size,
+        string normalizedIcon,
         out string formattedJson)
     {
         var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
         foreach (var prop in rootEl.EnumerateObject())
         {
-            if (prop.Name == "id") continue;
-            if (prop.Name == "sizePreset") continue;
+            if (prop.Name is "id" or "sizePreset" or "icon") continue;
             dict[prop.Name] = prop.Value;
         }
 
@@ -1322,16 +1482,68 @@ internal static class MagicValidator
         {
             ["schemaVersion"] = "magic-widget-v1",
             ["id"] = assignedWidgetId.ToString("N"),
-            ["sizePreset"] = size.ToPresetString()
+            ["sizePreset"] = size.ToPresetString(),
+            ["icon"] = normalizedIcon
         };
         foreach (var (k, v) in dict)
         {
-            if (k is "schemaVersion" or "id" or "sizePreset") continue;
+            if (k is "schemaVersion" or "id" or "sizePreset" or "icon") continue;
             ordered[k] = v;
         }
 
         formattedJson = JsonSerializer.Serialize(ordered, PrettyOptions);
         return JsonSerializer.Serialize(ordered);
+    }
+
+    private static bool TryExtractSourceFeedBinding(
+        JsonElement el,
+        ImmutableDictionary<string, MagicDataSourceSpec> dataSources,
+        ImmutableDictionary<string, MagicStateKeySpec> stateSpecs,
+        out string sourceId)
+    {
+        sourceId = string.Empty;
+        if (!el.TryGetProperty("items", out var itemsEl)) return false;
+
+        string raw = string.Empty;
+        if (itemsEl.ValueKind == JsonValueKind.String)
+            raw = (itemsEl.GetString() ?? string.Empty).Trim();
+        else if (itemsEl.ValueKind == JsonValueKind.Object &&
+                 itemsEl.TryGetProperty("expr", out var exprEl) &&
+                 exprEl.ValueKind == JsonValueKind.String)
+            raw = (exprEl.GetString() ?? string.Empty).Trim();
+
+        if (raw.Length == 0) return false;
+
+        // Pattern 1: "source.<id>.items" or "source.<id>"
+        if (raw.StartsWith("source.", StringComparison.Ordinal))
+        {
+            var parts = raw.Split('.', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2 && dataSources.ContainsKey(parts[1]))
+            {
+                sourceId = parts[1];
+                return true;
+            }
+        }
+
+        // Pattern 2: direct dataSource id when not a state list key
+        if (!stateSpecs.ContainsKey(raw) && dataSources.ContainsKey(raw))
+        {
+            sourceId = raw;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryGetNumericProperty(JsonElement el, out double val, params string[] names)
+    {
+        foreach (string n in names)
+        {
+            if (el.TryGetProperty(n, out var prop) && TryGetFiniteNumber(prop, out val))
+                return true;
+        }
+        val = 0;
+        return false;
     }
 
     private static string ComputeSha256Hex(string text)
@@ -1367,6 +1579,11 @@ internal static class MagicValidator
             case "textInput": kind = MagicNodeKind.TextInput; return true;
             case "checklist": kind = MagicNodeKind.Checklist; return true;
             case "list": kind = MagicNodeKind.List; return true;
+            case "feed":
+            case "ticker":
+            case "feedList":
+            case "feedlist":
+                kind = MagicNodeKind.Feed; return true;
             case "sparkline": kind = MagicNodeKind.Sparkline; return true;
             case "spacer": kind = MagicNodeKind.Spacer; return true;
             case "divider": kind = MagicNodeKind.Divider; return true;

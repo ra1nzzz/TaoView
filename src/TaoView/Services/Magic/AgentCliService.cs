@@ -103,8 +103,10 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
 
     private ImmutableArray<AgentCliInfo> _current = ImmutableArray<AgentCliInfo>.Empty;
     private DateTimeOffset _lastDetectUtc = DateTimeOffset.MinValue;
-    private string _lastDisabledSignature = string.Empty;
+    private string _lastCacheSignature = string.Empty;
     private bool _disposed;
+
+    internal enum MagicAuthState { Present, Absent, Unknown }
 
     public ImmutableArray<AgentCliInfo> Current => _current;
     public event Action<ImmutableArray<AgentCliInfo>>? Changed;
@@ -130,11 +132,11 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
 
     public async Task<ImmutableArray<AgentCliInfo>> DetectAsync(bool forceRefresh = false, CancellationToken ct = default)
     {
-        string currentDisabledSig = BuildDisabledSignature();
+        string currentSig = BuildCacheSignature();
         if (!forceRefresh &&
             _lastDetectUtc != DateTimeOffset.MinValue &&
             DateTimeOffset.UtcNow - _lastDetectUtc < CacheTtl &&
-            string.Equals(currentDisabledSig, _lastDisabledSignature, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(currentSig, _lastCacheSignature, StringComparison.Ordinal) &&
             _current.Length == Specs.Length &&
             _current.All(c => c.Availability != MagicAvailability.Probing))
         {
@@ -144,11 +146,11 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
         await _detectGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            currentDisabledSig = BuildDisabledSignature();
+            currentSig = BuildCacheSignature();
             if (!forceRefresh &&
                 _lastDetectUtc != DateTimeOffset.MinValue &&
                 DateTimeOffset.UtcNow - _lastDetectUtc < CacheTtl &&
-                string.Equals(currentDisabledSig, _lastDisabledSignature, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(currentSig, _lastCacheSignature, StringComparison.Ordinal) &&
                 _current.Length == Specs.Length &&
                 _current.All(c => c.Availability != MagicAvailability.Probing))
             {
@@ -180,7 +182,7 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
 
             var result = infos.ToImmutable();
             _current = result;
-            _lastDisabledSignature = currentDisabledSig;
+            _lastCacheSignature = currentSig;
             _lastDetectUtc = DateTimeOffset.UtcNow;
             DispatchUi(() => Changed?.Invoke(result));
             return result;
@@ -189,6 +191,229 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
         {
             _detectGate.Release();
         }
+    }
+
+    private string BuildCacheSignature()
+    {
+        string disabled = BuildDisabledSignature();
+        string creds = BuildCredentialStamp(UserProfile(), Environment.GetEnvironmentVariable);
+        return $"{disabled}|{creds}";
+    }
+
+    internal static string BuildCredentialStamp(string userProfile, Func<string, string?> getEnv)
+    {
+        string[] files =
+        {
+            Path.Combine(userProfile, @".gemini\antigravity-cli\jetski_state.pbtxt"),
+            Path.Combine(userProfile, @".codex\auth.json"),
+            Path.Combine(userProfile, @".codex\config.toml"),
+            Path.Combine(userProfile, @".claude\.credentials.json"),
+            Path.Combine(userProfile, @".claude\settings.json"),
+            Path.Combine(userProfile, @".claude.json"),
+            Path.Combine(userProfile, @".gemini\oauth_creds.json"),
+            Path.Combine(userProfile, @".kimi\config.toml"),
+            Path.Combine(userProfile, @".kimi\auth.json"),
+            Path.Combine(userProfile, @".kimi\token.json")
+        };
+
+        var parts = new List<string>(files.Length + 8);
+        foreach (string path in files)
+        {
+            try
+            {
+                var fi = new FileInfo(path);
+                parts.Add(fi.Exists ? $"{fi.LastWriteTimeUtc.Ticks}:{fi.Length}" : "0");
+            }
+            catch
+            {
+                parts.Add("0");
+            }
+        }
+
+        // Also stamp .kimi\credentials directory mtime if present
+        try
+        {
+            string kimiCredDir = Path.Combine(userProfile, @".kimi\credentials");
+            if (Directory.Exists(kimiCredDir))
+            {
+                var di = new DirectoryInfo(kimiCredDir);
+                int count = Directory.EnumerateFiles(kimiCredDir, "*.json").Count();
+                parts.Add($"{di.LastWriteTimeUtc.Ticks}:{count}");
+            }
+            else
+            {
+                parts.Add("0");
+            }
+        }
+        catch { parts.Add("0"); }
+
+        string[] envKeys = { "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "KIMI_API_KEY", "MOONSHOT_API_KEY" };
+        int envMask = 0;
+        for (int i = 0; i < envKeys.Length; i++)
+        {
+            if (!string.IsNullOrWhiteSpace(getEnv(envKeys[i]))) envMask |= (1 << i);
+        }
+        parts.Add(envMask.ToString());
+        return string.Join(";", parts);
+    }
+
+    internal static MagicAuthState CheckLocalCredentials(
+        MagicProvider provider,
+        string userProfile,
+        Func<string, string?> getEnv)
+    {
+        try
+        {
+            switch (provider)
+            {
+                case MagicProvider.Agy:
+                {
+                    if (!string.IsNullOrWhiteSpace(getEnv("GEMINI_API_KEY")))
+                        return MagicAuthState.Present;
+                    string pbtxt = Path.Combine(userProfile, @".gemini\antigravity-cli\jetski_state.pbtxt");
+                    return HasNonEmptyFile(pbtxt, minBytes: 4) ? MagicAuthState.Present : MagicAuthState.Absent;
+                }
+
+                case MagicProvider.Codex:
+                {
+                    if (!string.IsNullOrWhiteSpace(getEnv("OPENAI_API_KEY")))
+                        return MagicAuthState.Present;
+                    string authJson = Path.Combine(userProfile, @".codex\auth.json");
+                    if (HasNonEmptyFile(authJson, minBytes: 4))
+                        return MagicAuthState.Present;
+                    string configToml = Path.Combine(userProfile, @".codex\config.toml");
+                    string? tomlText = ReadSmallFilePrefix(configToml, 8192);
+                    if (!string.IsNullOrEmpty(tomlText) &&
+                        (tomlText.Contains("model_provider", StringComparison.OrdinalIgnoreCase) ||
+                         tomlText.Contains("base_url", StringComparison.OrdinalIgnoreCase) ||
+                         tomlText.Contains("keyring", StringComparison.OrdinalIgnoreCase) ||
+                         tomlText.Contains("env_key", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return MagicAuthState.Unknown;
+                    }
+                    return MagicAuthState.Absent;
+                }
+
+                case MagicProvider.Claude:
+                {
+                    if (!string.IsNullOrWhiteSpace(getEnv("ANTHROPIC_API_KEY")) ||
+                        !string.IsNullOrWhiteSpace(getEnv("ANTHROPIC_AUTH_TOKEN")))
+                        return MagicAuthState.Present;
+                    string creds = Path.Combine(userProfile, @".claude\.credentials.json");
+                    if (HasNonEmptyFile(creds, minBytes: 4))
+                        return MagicAuthState.Present;
+                    string settings = Path.Combine(userProfile, @".claude\settings.json");
+                    string? settingsText = ReadSmallFilePrefix(settings, 8192);
+                    if (!string.IsNullOrEmpty(settingsText) &&
+                        (settingsText.Contains("apiKeyHelper", StringComparison.OrdinalIgnoreCase) ||
+                         settingsText.Contains("ANTHROPIC_API_KEY", StringComparison.OrdinalIgnoreCase) ||
+                         settingsText.Contains("ANTHROPIC_AUTH_TOKEN", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return MagicAuthState.Unknown;
+                    }
+                    string claudeJson = Path.Combine(userProfile, @".claude.json");
+                    string? cjText = ReadSmallFilePrefix(claudeJson, 16_384);
+                    if (!string.IsNullOrEmpty(cjText) &&
+                        (cjText.Contains("\"oauthAccount\"", StringComparison.OrdinalIgnoreCase) ||
+                         cjText.Contains("\"primaryApiKey\"", StringComparison.OrdinalIgnoreCase) ||
+                         cjText.Contains("\"apiKeyHelper\"", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return MagicAuthState.Present;
+                    }
+                    return MagicAuthState.Absent;
+                }
+
+                case MagicProvider.Gemini:
+                {
+                    if (!string.IsNullOrWhiteSpace(getEnv("GEMINI_API_KEY")) ||
+                        !string.IsNullOrWhiteSpace(getEnv("GOOGLE_API_KEY")))
+                        return MagicAuthState.Present;
+                    string oauth = Path.Combine(userProfile, @".gemini\oauth_creds.json");
+                    return HasNonEmptyFile(oauth, minBytes: 4) ? MagicAuthState.Present : MagicAuthState.Absent;
+                }
+
+                case MagicProvider.Kimi:
+                {
+                    // #206 CRITICAL: NEVER treat %USERPROFILE%\.kimi-code\server.token as logged-in!
+                    if (!string.IsNullOrWhiteSpace(getEnv("KIMI_API_KEY")) ||
+                        !string.IsNullOrWhiteSpace(getEnv("MOONSHOT_API_KEY")))
+                        return MagicAuthState.Present;
+
+                    string kimiDir = Path.Combine(userProfile, ".kimi");
+                    if (Directory.Exists(kimiDir))
+                    {
+                        if (HasNonEmptyFile(Path.Combine(kimiDir, "auth.json"), 4) ||
+                            HasNonEmptyFile(Path.Combine(kimiDir, "token.json"), 4))
+                            return MagicAuthState.Present;
+
+                        string credDir = Path.Combine(kimiDir, "credentials");
+                        if (Directory.Exists(credDir))
+                        {
+                            foreach (string f in Directory.EnumerateFiles(credDir, "*.json"))
+                            {
+                                if (HasNonEmptyFile(f, 4)) return MagicAuthState.Present;
+                            }
+                        }
+
+                        string? cfgText = ReadSmallFilePrefix(Path.Combine(kimiDir, "config.toml"), 8192);
+                        if (!string.IsNullOrEmpty(cfgText) && HasNonEmptyKimiTomlCredential(cfgText))
+                            return MagicAuthState.Present;
+                    }
+                    return MagicAuthState.Absent;
+                }
+
+                default:
+                    return MagicAuthState.Unknown;
+            }
+        }
+        catch
+        {
+            return MagicAuthState.Unknown;
+        }
+    }
+
+    private static bool HasNonEmptyFile(string path, int minBytes)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            return fi.Exists && fi.Length >= minBytes;
+        }
+        catch { return false; }
+    }
+
+    private static string? ReadSmallFilePrefix(string path, int maxChars)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            using var sr = new StreamReader(path);
+            char[] buf = new char[maxChars];
+            int n = sr.Read(buf, 0, maxChars);
+            return n > 0 ? new string(buf, 0, n) : null;
+        }
+        catch { return null; }
+    }
+
+    private static bool HasNonEmptyKimiTomlCredential(string toml)
+    {
+        foreach (string rawLine in toml.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0 || line[0] == '#') continue;
+            int eq = line.IndexOf('=');
+            if (eq <= 0) continue;
+            string key = line[..eq].Trim();
+            string val = line[(eq + 1)..].Trim().Trim('"', '\'');
+            if (val.Length >= 8 &&
+                (key.Equals("api_key", StringComparison.OrdinalIgnoreCase) ||
+                 key.Equals("access_token", StringComparison.OrdinalIgnoreCase) ||
+                 key.Equals("refresh_token", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private string BuildDisabledSignature()
@@ -293,6 +518,19 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
             if (res.Started && !res.TimedOut && !res.Cancelled && res.ExitCode == 0)
             {
                 string version = ExtractVersionLine(res.Stdout, res.Stderr);
+                var authState = CheckLocalCredentials(spec.Provider, UserProfile(), Environment.GetEnvironmentVariable);
+                if (authState == MagicAuthState.Absent)
+                {
+                    return (new AgentCliInfo(
+                        spec.Provider,
+                        spec.DisplayName,
+                        MagicAvailability.NeedsAuth,
+                        version,
+                        candidate.ExecutablePath,
+                        spec.InstallUri,
+                        "未登录"), null);
+                }
+
                 string status = string.IsNullOrEmpty(version) ? "就绪" : $"{version} · 就绪";
                 return (new AgentCliInfo(
                     spec.Provider,

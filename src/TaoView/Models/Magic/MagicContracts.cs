@@ -35,7 +35,7 @@ public enum MagicPhase
 }
 
 public enum MagicHealth { Healthy, Degraded, Tripped }
-public enum MagicTrigger { Click, Change, Submit, ToggleRow, RemoveRow }
+public enum MagicTrigger { Click, Change, Submit, ToggleRow, RemoveRow, OpenFeedItem }
 public enum MagicEdit { Hide, Show, Delete, ResetState, Retry, Resize, RefreshSources }
 
 public enum MagicOutcome
@@ -58,7 +58,7 @@ public enum MagicNodeKind
     Icon, Text, Badge, Metric,
     ProgressBar, ProgressRing,
     Button, IconButton, Toggle, TextInput,
-    Checklist, List, Sparkline,
+    Checklist, List, Feed, Sparkline,
     Spacer, Divider
 }
 
@@ -79,7 +79,9 @@ public static class MagicIconCatalog
         "trash2", "volume1", "volume2", "volumex", "windowsstart", "x",
         // New v2.3 everyday DIY vector icons
         "clock", "timer", "flame", "droplet", "heart", "star", "bell",
-        "trendingup", "trendingdown", "coins", "copy", "rotateccw", "listtodo");
+        "trendingup", "trendingdown", "coins", "copy", "rotateccw", "listtodo",
+        // News / feed icons (#205)
+        "rss", "globe", "newspaper");
 }
 
 public static class MagicSizeExtensions
@@ -233,6 +235,15 @@ public sealed record MagicRowView(
     string? RightText,
     bool Checked);
 
+public sealed record MagicFeedItemView(
+    string SourceId,
+    string ItemKey,
+    string Title,
+    string? TimeText,
+    string? SourceName,
+    string? UrlHost,
+    bool CanOpen);
+
 public sealed record MagicViewNode(
     string Id,
     MagicNodeKind Kind,
@@ -264,7 +275,9 @@ public sealed record MagicViewNode(
     bool CanToggleRow = false,
     bool CanRemoveRow = false,
     string? ActionHint = null,
-    ImmutableArray<MagicViewNode> Children = default);
+    ImmutableArray<MagicViewNode> Children = default,
+    ImmutableArray<MagicFeedItemView> FeedItems = default,
+    int RotateSeconds = 8);
 
 public sealed record MagicSnapshot(
     Guid WidgetId,
@@ -278,7 +291,8 @@ public sealed record MagicSnapshot(
     bool IsSourceStale,
     string? BannerNotice,
     MagicViewNode? Root,
-    ImmutableArray<MagicIssue> Issues);
+    ImmutableArray<MagicIssue> Issues,
+    MagicSize Size = MagicSize.Wide17x8);
 
 public sealed record MagicInput(
     long Revision,
@@ -287,6 +301,8 @@ public sealed record MagicInput(
     MagicTrigger Trigger,
     string? Text = null,
     bool? Checked = null,
-    Guid? RowId = null);
+    Guid? RowId = null,
+    string? SourceId = null,
+    string? ItemKey = null);
 
 public sealed record MagicActivity(bool Visible, bool PausedByFullscreen);

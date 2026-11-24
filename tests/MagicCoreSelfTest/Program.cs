@@ -104,8 +104,9 @@ Console.WriteLine("=== TaoView Magic Widget Core Automated Self-Tests ===");
         MagicValidator.ValidateAndCompile(dupKey, Guid.NewGuid()).Outcome == MagicOutcome.Invalid);
 
     string badIcon = """{"schemaVersion":"magic-widget-v1","title":"A","icon":"not_a_real_icon","root":{"type":"text","text":"x"}}""";
-    Check("Validator rejects non-allowlisted icon",
-        MagicValidator.ValidateAndCompile(badIcon, Guid.NewGuid()).Outcome == MagicOutcome.Invalid);
+    var normIconRes = MagicValidator.ValidateAndCompile(badIcon, Guid.NewGuid());
+    Check("Validator normalizes unknown icon to Sparkles (#205)",
+        normIconRes.Outcome == MagicOutcome.Ok && normIconRes.Value?.Icon == "Sparkles");
 
     var manyChildren = string.Join(",", Enumerable.Range(0, 17).Select(i => $"{{\"type\":\"text\",\"text\":\"n{i}\"}}"));
     string tooMany = "{\"schemaVersion\":\"magic-widget-v1\",\"title\":\"Over\",\"root\":{\"type\":\"vstack\",\"children\":[" + manyChildren + "]}}";
@@ -476,6 +477,293 @@ try
             }
             return false;
         }));
+    }
+
+    // 8. #205 Feed / RSS / Atom / JSON itemsPath / XXE / 300KB Streaming / Redirect / WithinHours / Auth / ToolLoop tests
+    {
+        // 8a. RSS 2.0 (QbitAI template) + HTML/Bidi sanitize + malicious item.url blocked
+        var rssSpec = new MagicDataSourceSpec(
+            Id: "qbit",
+            Url: new Uri("https://www.qbitai.com/feed"),
+            RefreshSeconds: 10800,
+            Fields: ImmutableArray<MagicSourceFieldSpec>.Empty,
+            RawSeriesPath: null,
+            SeriesSegments: ImmutableArray<MagicJsonPathSegment>.Empty,
+            Format: MagicDataSourceFormat.Rss);
+
+        string rssSample = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0">
+          <channel>
+            <title>量子位</title>
+            <item>
+              <title><![CDATA[<b>OpenAI</b> &amp; 开源模型突破&#8238;测试]]></title>
+              <link>https://www.qbitai.com/2026/11/ai-breakthrough.html</link>
+              <pubDate>Tue, 24 Nov 2026 02:10:00 +0000</pubDate>
+            </item>
+            <item>
+              <title>恶意脚本外链</title>
+              <link>javascript:alert(1)</link>
+              <pubDate>Tue, 24 Nov 2026 01:00:00 +0000</pubDate>
+            </item>
+            <item>
+              <title>内网地址外链</title>
+              <link>https://192.168.1.10/admin</link>
+              <pubDate>Tue, 24 Nov 2026 00:30:00 +0000</pubDate>
+            </item>
+            <item>
+              <title>明文HTTP外链</title>
+              <link>http://www.qbitai.com/plain</link>
+              <pubDate>Tue, 24 Nov 2026 00:10:00 +0000</pubDate>
+            </item>
+          </channel>
+        </rss>
+        """;
+        using (var rssMs = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(rssSample)))
+        {
+            var rssSnap = MagicSourceBroker.ParseRssOrAtomXml(rssSpec, rssMs, null);
+            Check("RSS 2.0 parses QbitAI, sanitizes HTML/Bidi & blocks bad item.url",
+                !rssSnap.IsStale &&
+                rssSnap.Items.Length == 4 &&
+                rssSnap.Items[0].Title == "OpenAI & 开源模型突破测试" &&
+                rssSnap.Items[0].ValidatedUrl?.AbsoluteUri == "https://www.qbitai.com/2026/11/ai-breakthrough.html" &&
+                rssSnap.Items[0].SourceName == "量子位" &&
+                rssSnap.Items[1].ValidatedUrl is null &&
+                rssSnap.Items[2].ValidatedUrl is null &&
+                rssSnap.Items[3].ValidatedUrl is null);
+        }
+
+        // 8b. Atom 1.0 parsing
+        string atomSample = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>AI Research Feed</title>
+          <entry>
+            <title>Gemini 4 Carbon Benchmarks</title>
+            <link rel="alternate" href="https://deepmind.google/discover/blog/carbon"/>
+            <updated>2026-11-24T01:45:00Z</updated>
+          </entry>
+        </feed>
+        """;
+        using (var atomMs = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(atomSample)))
+        {
+            var atomSnap = MagicSourceBroker.ParseRssOrAtomXml(rssSpec, atomMs, null);
+            Check("Atom 1.0 parses entry title, alternate link & updated timestamp",
+                !atomSnap.IsStale &&
+                atomSnap.Items.Length == 1 &&
+                atomSnap.Items[0].Title == "Gemini 4 Carbon Benchmarks" &&
+                atomSnap.Items[0].ValidatedUrl?.IdnHost == "deepmind.google" &&
+                atomSnap.Items[0].PublishedUtc.HasValue);
+        }
+
+        // 8c. XXE <!DOCTYPE> strictly prohibited
+        string xxeSample = """
+        <?xml version="1.0"?>
+        <!DOCTYPE rss [<!ENTITY xxe SYSTEM "file:///c:/windows/win.ini">]>
+        <rss version="2.0"><channel><item><title>&xxe;</title></item></channel></rss>
+        """;
+        using (var xxeMs = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xxeSample)))
+        {
+            var xxeSnap = MagicSourceBroker.ParseRssOrAtomXml(rssSpec, xxeMs, null);
+            Check("RSS/Atom parser rejects XXE <!DOCTYPE> safely",
+                xxeSnap.IsStale && xxeSnap.Items.IsEmpty && !string.IsNullOrEmpty(xxeSnap.LastError));
+        }
+
+        // 8d. 300KB+ large RSS streaming stops at 20 items without reading entire payload
+        {
+            var bigSb = new System.Text.StringBuilder(360_000);
+            bigSb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>BigFeed</title>");
+            string padDesc = new string('A', 2000);
+            for (int i = 0; i < 160; i++)
+            {
+                bigSb.Append($"<item><title>AI快讯 #{i}</title><link>https://www.qbitai.com/p/{i}</link><description>{padDesc}</description><pubDate>Tue, 24 Nov 2026 01:00:00 +0000</pubDate></item>");
+            }
+            bigSb.Append("</channel></rss>");
+            byte[] bigBytes = System.Text.Encoding.UTF8.GetBytes(bigSb.ToString());
+            using var bigMs = new MemoryStream(bigBytes);
+            using var bounded = new MagicSourceBroker.BoundedReadStream(bigMs, MagicSourceBroker.MaxXmlDecompressedBytes);
+            var bigSnap = MagicSourceBroker.ParseRssOrAtomXml(rssSpec, bounded, null);
+            Check("300KB+ RSS streaming stops immediately after 20 items",
+                bigBytes.Length > 300_000 &&
+                !bigSnap.IsStale &&
+                bigSnap.Items.Length == 20 &&
+                bounded.TotalBytesRead < bigBytes.Length / 2);
+        }
+
+        // 8e. Readhub JSON itemsPath + itemFields parsing
+        {
+            string readhubJson = """
+            {"data":{"items":[
+              {"title":"大模型推理提速3倍","url":"https://readhub.cn/topic/123","publishDate":"2026-11-24T01:30:00.000Z","siteName":"Readhub"},
+              {"title":"非法外链过滤","url":"javascript:void(0)","publishDate":"2026-11-24T01:00:00.000Z"}
+            ]}}
+            """;
+            MagicValidator.TryParseJsonPath("$.data.items", out var itemsSegs, out _);
+            MagicValidator.TryParseJsonPath("$.title", out var tSegs, out _);
+            MagicValidator.TryParseJsonPath("$.url", out var uSegs, out _);
+            MagicValidator.TryParseJsonPath("$.publishDate", out var pSegs, out _);
+            var map = ImmutableDictionary.CreateBuilder<string, ImmutableArray<MagicJsonPathSegment>>(StringComparer.OrdinalIgnoreCase);
+            map["title"] = tSegs; map["url"] = uSegs; map["time"] = pSegs;
+            var jsonFeedSpec = new MagicDataSourceSpec(
+                Id: "readhub",
+                Url: new Uri("https://api.readhub.cn/news/list?size=12&type=1"),
+                RefreshSeconds: 10800,
+                Fields: ImmutableArray<MagicSourceFieldSpec>.Empty,
+                RawSeriesPath: null,
+                SeriesSegments: ImmutableArray<MagicJsonPathSegment>.Empty,
+                Format: MagicDataSourceFormat.Json,
+                RawItemsPath: "$.data.items",
+                ItemsSegments: itemsSegs,
+                ItemFieldSegments: map.ToImmutable());
+
+            var rhSnap = MagicSourceBroker.ParseSourceResponse(jsonFeedSpec, readhubJson, null);
+            Check("Readhub JSON itemsPath parses items & filters javascript: URL",
+                !rhSnap.IsStale &&
+                rhSnap.Items.Length == 2 &&
+                rhSnap.Items[0].Title == "大模型推理提速3倍" &&
+                rhSnap.Items[0].ValidatedUrl?.IdnHost == "readhub.cn" &&
+                rhSnap.Items[1].ValidatedUrl is null);
+        }
+
+        // 8f. Safe 1-hop same-host redirect vs cross-host/http/private block
+        {
+            var cur = new Uri("https://www.qbitai.com/feed");
+            bool sameHostOk = MagicSourceBroker.TryValidateSameHostRedirect(cur, HttpStatusCode.MovedPermanently, new Uri("/feed/", UriKind.Relative), out var next1, out _);
+            bool crossHostBlocked = !MagicSourceBroker.TryValidateSameHostRedirect(cur, HttpStatusCode.Found, new Uri("https://evil.example.com/feed"), out _, out _);
+            bool httpBlocked = !MagicSourceBroker.TryValidateSameHostRedirect(cur, HttpStatusCode.MovedPermanently, new Uri("http://www.qbitai.com/feed/"), out _, out _);
+            bool privateBlocked = !MagicSourceBroker.TryValidateSameHostRedirect(cur, HttpStatusCode.Found, new Uri("https://192.168.1.1/feed"), out _, out _);
+            Check("Redirect guard allows same-host HTTPS 301 & blocks cross-host/http/private 302",
+                sameHostOk && next1.AbsoluteUri == "https://www.qbitai.com/feed/" && crossHostBlocked && httpBlocked && privateBlocked);
+        }
+
+        // 8g. withinHours: 24 filtering & <3 non-empty fallback + dual-source dedup
+        {
+            var now = new DateTimeOffset(2026, 11, 24, 10, 0, 0, TimeSpan.Zero);
+            var s1Items = ImmutableArray.Create(
+                new MagicFeedItemRecord("s1", "k1", "AI 突破 1", new Uri("https://www.qbitai.com/1"), now.AddHours(-2), "量子位"),
+                new MagicFeedItemRecord("s1", "k2", "AI 突破 2", new Uri("https://www.qbitai.com/2"), now.AddHours(-5), "量子位"),
+                new MagicFeedItemRecord("s1", "k3", "旧新闻 A", new Uri("https://www.qbitai.com/3"), now.AddHours(-48), "量子位"));
+            var s2Items = ImmutableArray.Create(
+                new MagicFeedItemRecord("s2", "k4", "AI 突破 1！", new Uri("https://readhub.cn/1"), now.AddHours(-1), "Readhub"),
+                new MagicFeedItemRecord("s2", "k5", "AI 突破 3", new Uri("https://readhub.cn/3"), now.AddHours(-3), "Readhub"));
+            var srcDict = new Dictionary<string, MagicSourceDataSnapshot>
+            {
+                ["s1"] = new MagicSourceDataSnapshot { SourceId = "s1", Items = s1Items },
+                ["s2"] = new MagicSourceDataSnapshot { SourceId = "s2", Items = s2Items }
+            };
+            var mergedRecent = MagicReducer.BuildMergedFeedItems(ImmutableArray.Create("s1", "s2"), srcDict, withinHours: 24, now);
+            Check("withinHours=24 merges dual sources, dedups titles & keeps >=3 recent items",
+                mergedRecent.Length == 3 && mergedRecent[0].Title.Contains("AI 突破 1") && mergedRecent.All(i => i.Title != "旧新闻 A"));
+
+            // Fallback when <3 items within 24h -> keep latest 8 instead of blank card!
+            var oldItems = Enumerable.Range(0, 10)
+                .Select(i => new MagicFeedItemRecord("s1", $"old{i}", $"历史AI资讯 {i}", new Uri($"https://www.qbitai.com/old/{i}"), now.AddHours(-30 - i), "量子位"))
+                .ToImmutableArray();
+            var fallbackDict = new Dictionary<string, MagicSourceDataSnapshot>
+            {
+                ["s1"] = new MagicSourceDataSnapshot { SourceId = "s1", Items = oldItems }
+            };
+            var fallbackMerged = MagicReducer.BuildMergedFeedItems(ImmutableArray.Create("s1"), fallbackDict, withinHours: 24, now);
+            Check("withinHours=24 falls back to latest 8 items when <3 recent items",
+                fallbackMerged.Length == 8 && fallbackMerged[0].Title == "历史AI资讯 0");
+        }
+
+        // 8h. Validator list->feed & ticker normalization + Prompt size & conditional feed spec + Adapter checks
+        {
+            string listBoundToSource = """
+            {
+              "schemaVersion": "magic-widget-v1",
+              "title": "AI 资讯",
+              "icon": "rss",
+              "sizePreset": "17x8",
+              "dataSources": [{"id": "qbit", "url": "https://www.qbitai.com/feed", "format": "rss", "refreshSeconds": 999999}],
+              "root": {"type": "list", "items": "source.qbit.items", "rotateSeconds": 99}
+            }
+            """;
+            var normFeed = MagicValidator.ValidateAndCompile(listBoundToSource, Guid.NewGuid());
+            Check("Validator normalizes list(source.<id>.items) -> feed, clamps refresh/rotate & derives openHttps",
+                normFeed.Outcome == MagicOutcome.Ok &&
+                normFeed.Value is not null &&
+                normFeed.Value.Root.Kind == MagicNodeKind.Feed &&
+                normFeed.Value.Root.RotateSeconds == 30 &&
+                normFeed.Value.DataSources["qbit"].RefreshSeconds == 86_400 &&
+                normFeed.Value.Permissions.Capabilities.Contains("openHttps"));
+
+            string basePrompt = MagicSchema.BuildGenerationPrompt("做一个简洁番茄钟", MagicSize.Square8, null, false);
+            string newsPrompt = MagicSchema.BuildGenerationPrompt("帮我做一个滚动的24小时AI资讯小组件，每3小时自动更新。", MagicSize.Wide17x8, null, false);
+            int baseBytes = System.Text.Encoding.UTF8.GetByteCount(basePrompt);
+            Check("Base prompt <=4.2KB & conditional news prompt injects verified AI feeds",
+                baseBytes <= 4300 &&
+                basePrompt.StartsWith("CRITICAL: Output ONLY raw JSON", StringComparison.Ordinal) &&
+                !basePrompt.Contains("qbitai.com", StringComparison.Ordinal) &&
+                newsPrompt.Contains("https://www.qbitai.com/feed", StringComparison.Ordinal) &&
+                newsPrompt.Contains("https://api.readhub.cn/news/list?size=12&type=1", StringComparison.Ordinal));
+
+            // Provider adapter assertions
+            var fakeAgy = new MagicCliExecutable(MagicProvider.Agy, "agy", "agy.exe", null, null, new Uri("https://example.com"), true, true);
+            var fakeCodex = new MagicCliExecutable(MagicProvider.Codex, "codex", "codex.exe", null, null, new Uri("https://example.com"), true, true);
+            var fakeKimi = new MagicCliExecutable(MagicProvider.Kimi, "kimi", "kimi.exe", null, null, new Uri("https://example.com"), true, true);
+            string tmpAdapterDir = Path.Combine(tempDataDir, "adapter-check");
+            var (agySpec, _) = MagicProviderAdapters.BuildProcessSpec(fakeAgy, "p", Path.Combine(tmpAdapterDir, "agy"));
+            var (codexSpec, _) = MagicProviderAdapters.BuildProcessSpec(fakeCodex, "p", Path.Combine(tmpAdapterDir, "codex"));
+            var (kimiSpec, _) = MagicProviderAdapters.BuildProcessSpec(fakeKimi, "p", Path.Combine(tmpAdapterDir, "kimi"));
+            var agyFailEnv = MagicProviderAdapters.ExtractCandidateJson(MagicProvider.Agy, """{"status":"ERROR","error":"quota exceeded"}""", null);
+            var proseExtract = MagicProviderAdapters.ExtractCandidateJson(MagicProvider.Kimi, "Sure! Here is JSON:\n{\"schemaVersion\":\"magic-widget-v1\",\"title\":\"OK\"}\nHope it helps!", null);
+            Check("Provider adapters: no transport schema, hardened args, status error & balanced-brace extraction",
+                !MagicProviderAdapters.UsesTransportSchema(MagicProvider.Agy) &&
+                !MagicProviderAdapters.UsesTransportSchema(MagicProvider.Codex) &&
+                !agySpec.Arguments.Contains("--sandbox") && !agySpec.Arguments.Contains("--json-schema") && agySpec.Arguments.Contains("--settings") &&
+                !codexSpec.Arguments.Contains("--output-schema") && codexSpec.Arguments.Contains("web_search=\"disabled\"") && (codexSpec.AbortOnStderrTokens?.Contains("web search:") ?? false) &&
+                !kimiSpec.Arguments.Contains("--plan") &&
+                !agyFailEnv.Ok && agyFailEnv.Error.Contains("quota") &&
+                proseExtract.Ok && proseExtract.CandidateJson.Contains("\"OK\""));
+        }
+
+        // 8i. NeedsAuth 3-state pre-check (CRITICAL #206: Kimi ignores .kimi-code\server.token!) + Secret redaction
+        {
+            string fakeHome = Path.Combine(tempDataDir, "fake-home");
+            Directory.CreateDirectory(Path.Combine(fakeHome, ".kimi-code"));
+            File.WriteAllText(Path.Combine(fakeHome, ".kimi-code", "server.token"), "local-daemon-token-not-login");
+            string? NoEnv(string _) => null;
+
+            var kimiAbsent = AgentCliService.CheckLocalCredentials(MagicProvider.Kimi, fakeHome, NoEnv);
+            var kimiEnvPresent = AgentCliService.CheckLocalCredentials(MagicProvider.Kimi, fakeHome, k => k == "KIMI_API_KEY" ? "sk-test" : null);
+            var codexAbsent = AgentCliService.CheckLocalCredentials(MagicProvider.Codex, fakeHome, NoEnv);
+            Directory.CreateDirectory(Path.Combine(fakeHome, ".codex"));
+            File.WriteAllText(Path.Combine(fakeHome, ".codex", "config.toml"), "model_provider = \"custom_gw\"\n");
+            var codexUnknown = AgentCliService.CheckLocalCredentials(MagicProvider.Codex, fakeHome, NoEnv);
+            var agyAbsent = AgentCliService.CheckLocalCredentials(MagicProvider.Agy, fakeHome, NoEnv);
+
+            string? redacted = MagicWidgetService.RedactTail("err Bearer eyJhbGciOiJIUzI1NiJ9.aaaa.bbbb sk-abcdef123456", 200);
+            Check("NeedsAuth 3-state check (Kimi ignores server.token, Codex custom gateway=Unknown) & secret redaction",
+                kimiAbsent == AgentCliService.MagicAuthState.Absent &&
+                kimiEnvPresent == AgentCliService.MagicAuthState.Present &&
+                codexAbsent == AgentCliService.MagicAuthState.Absent &&
+                codexUnknown == AgentCliService.MagicAuthState.Unknown &&
+                agyAbsent == AgentCliService.MagicAuthState.Absent &&
+                redacted is not null && !redacted.Contains("sk-abcdef") && !redacted.Contains("eyJhbG"));
+        }
+
+        // 8j. Real MagicJobProcessRunner ToolLoop stderr abort kills process tree immediately (<3s)
+        await CheckAsync("MagicJobProcessRunner kills process tree immediately on AbortOnStderrTokens match", async () =>
+        {
+            string toolLoopDir = Path.Combine(tempDataDir, "tool-loop");
+            var realRunner = new TaoView.Native.Magic.MagicJobProcessRunner();
+            var spec = new MagicProcessSpec(
+                FileName: "cmd.exe",
+                Arguments: new[] { "/c", "echo web search: GDELT 1>&2 & ping -n 10 127.0.0.1 >nul" },
+                WorkingDirectory: Path.Combine(toolLoopDir, "work"),
+                TempRootDirectory: toolLoopDir,
+                StdinUtf8: null,
+                TimeoutMs: 12_000,
+                AbortOnStderrTokens: new[] { "web search:", "PreToolUse" });
+            var res = await realRunner.RunAsync(spec);
+            return res.Started &&
+                   res.AbortedByStderrToken &&
+                   string.Equals(res.MatchedAbortToken, "web search:", StringComparison.OrdinalIgnoreCase) &&
+                   !res.TimedOut &&
+                   res.ElapsedMs < 4_000;
+        });
     }
 
     widgetService.Dispose();

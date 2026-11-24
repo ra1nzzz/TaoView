@@ -1,7 +1,10 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using TaoView.Models;
 using TaoView.Native.Magic;
 using TaoView.Services.Magic;
@@ -20,11 +23,44 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
 {
     public const int MaxInstalledWidgets = 64;
     public const int MaxEnabledWidgets = 12;
-    private const int TotalRequestTimeoutMs = 180_000;
+    private const int PrimaryAttemptTimeoutMs = 38_000;
+    private const int RepairAttemptTimeoutMs = 25_000;
+    private const int TotalRequestTimeoutMs = 80_000;
+    private const int MinRemainingBudgetMs = 20_000;
+    private const int MaxFirstAttemptMsForRepair = 20_000;
+    private const int MaxIssuesForRepair = 6;
+    private const int MinRemainingBudgetForRepairMs = 25_000;
     private const int CircuitFaultThreshold = 3;
     private static readonly TimeSpan CircuitFaultWindow = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan DraftTtl = TimeSpan.FromMinutes(20);
     private static readonly TimeSpan MinSourceRefreshInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan TimeoutDemoteDuration = TimeSpan.FromMinutes(15);
+
+    private static readonly Regex AuthFailRegex = new(
+        @"authentication required|not logged in|unauthorized|\b401\b|credits_required|quota|login required|invalid api key",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex IncompatibleCliRegex = new(
+        @"unknown option|cannot combine|unrecognized option|unexpected argument",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex RedactSecretRegex = new(
+        @"(sk-[A-Za-z0-9_\-]{8,}|Bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9_.\-]{16,}|gh[pousr]_[A-Za-z0-9_]{10,})",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private enum AttemptFailureKind { None, AuthFail, IncompatibleCli, ToolLoop, Timeout, ExtractFail, ValidationFail, Other }
+
+    private sealed record AttemptDiagRecord(
+        string Provider,
+        string? Version,
+        int AttemptNumber,
+        bool IsRepair,
+        long ElapsedMs,
+        int? ExitCode,
+        string OutcomeCode,
+        int IssuesCount,
+        string Summary,
+        string? StderrTail);
 
     private sealed class DraftEntry
     {
@@ -63,6 +99,9 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
     private readonly Dictionary<Guid, InstalledRecord> _records = new();
     private readonly Dictionary<Guid, DraftEntry> _drafts = new();
     private readonly List<MagicSessionImpl> _activeSessions = new();
+    private readonly HashSet<MagicProvider> _sessionUnavailableProviders = new();
+    private readonly Dictionary<MagicProvider, int> _consecutiveTimeouts = new();
+    private readonly Dictionary<MagicProvider, DateTimeOffset> _demotedUntilUtc = new();
     private readonly System.Threading.Timer _coordinatorTimer;
     private readonly System.Threading.Timer _stateFlushTimer;
 
@@ -105,6 +144,15 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         MagicJobProcessRunner.SweepStaleTempDirectoriesAsync();
         LoadInstalledFromDisk();
         _config.ConfigChanged += OnConfigChanged;
+        _agentClis.Changed += OnAgentClisChanged;
+    }
+
+    private void OnAgentClisChanged(ImmutableArray<AgentCliInfo> _)
+    {
+        lock (_lock)
+        {
+            _sessionUnavailableProviders.Clear();
+        }
     }
 
     public async Task<MagicGenerationResult> GenerateAsync(
@@ -130,6 +178,9 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         var totalSw = Stopwatch.StartNew();
         long progressSeq = 0;
         var attempts = ImmutableArray.CreateBuilder<MagicAttempt>();
+        var diagAttempts = new List<AttemptDiagRecord>();
+        string trimmedReq = request.Requirement.Trim();
+        MagicOutcome finalOutcome = MagicOutcome.Invalid;
 
         void Report(MagicProvider? provider, int attemptNum, MagicPhase phase, bool isRepair, string msg)
         {
@@ -156,14 +207,24 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             List<AgentCliInfo> candidates;
             if (request.Provider == MagicProvider.Auto)
             {
-                candidates = clis
-                    .Where(c => c.Availability == MagicAvailability.Ready && c.Provider != MagicProvider.OpenCode)
-                    .ToList();
+                var nowUtc = DateTimeOffset.UtcNow;
+                lock (_lock)
+                {
+                    // #205: Exclude OpenCode, Kimi, and session-unavailable providers from Auto chain; demote timed-out providers to tail
+                    candidates = clis
+                        .Where(c => c.Availability == MagicAvailability.Ready &&
+                                    c.Provider != MagicProvider.OpenCode &&
+                                    c.Provider != MagicProvider.Kimi &&
+                                    !_sessionUnavailableProviders.Contains(c.Provider))
+                        .OrderBy(c => _demotedUntilUtc.TryGetValue(c.Provider, out var until) && until > nowUtc ? 1 : 0)
+                        .ToList();
+                }
             }
             else if (request.Provider == MagicProvider.OpenCode)
             {
                 const string opencodeMsg = "OpenCode 暂不支持无工具只读沙箱，请使用 agy / codex / claude";
                 Report(request.Provider, 0, MagicPhase.Failed, false, opencodeMsg);
+                finalOutcome = MagicOutcome.Unavailable;
                 return new MagicGenerationResult(MagicOutcome.Unavailable, null, opencodeMsg, ImmutableArray<MagicAttempt>.Empty, ImmutableArray<MagicIssue>.Empty);
             }
             else
@@ -173,6 +234,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 {
                     string reason = explicitCli is null ? "未找到指定 CLI" : $"{explicitCli.DisplayName} 当前不可用（{explicitCli.StatusText}）";
                     Report(request.Provider, 0, MagicPhase.Failed, false, reason);
+                    finalOutcome = MagicOutcome.Unavailable;
                     return new MagicGenerationResult(MagicOutcome.Unavailable, null, reason, ImmutableArray<MagicAttempt>.Empty, ImmutableArray<MagicIssue>.Empty);
                 }
                 candidates = new List<AgentCliInfo> { explicitCli };
@@ -180,8 +242,9 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
 
             if (candidates.Count == 0)
             {
-                const string zeroMsg = "未检测到可用的本地 Agent CLI，请至少安装一个（如 agy / codex / claude）";
+                const string zeroMsg = "未检测到可用的本地 Agent CLI，请至少安装并登录一个（如 agy / codex / claude）";
                 Report(null, 0, MagicPhase.Failed, false, zeroMsg);
+                finalOutcome = MagicOutcome.Unavailable;
                 return new MagicGenerationResult(MagicOutcome.Unavailable, null, zeroMsg, ImmutableArray<MagicAttempt>.Empty, ImmutableArray<MagicIssue>.Empty);
             }
 
@@ -200,20 +263,28 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 }
             }
 
-            string requirement = request.Requirement.Trim();
+            string requirement = trimmedReq;
             if (requirement.Length > 2000) requirement = requirement[..2000];
 
             bool repairUsedGlobally = false;
             int attemptCounter = 0;
             ImmutableArray<MagicIssue> lastIssues = ImmutableArray<MagicIssue>.Empty;
             string lastFailureMsg = "生成失败";
+            bool anyTimedOut = false;
 
             for (int ci = 0; ci < candidates.Count; ci++)
             {
                 if (ct.IsCancellationRequested)
                 {
                     Report(null, attemptCounter, MagicPhase.Cancelled, false, "已取消生成");
+                    finalOutcome = MagicOutcome.Cancelled;
                     return new MagicGenerationResult(MagicOutcome.Cancelled, null, "已取消生成", attempts.ToImmutable(), lastIssues);
+                }
+
+                long remainingBudget = TotalRequestTimeoutMs - totalSw.ElapsedMilliseconds;
+                if (ci > 0 && remainingBudget < MinRemainingBudgetMs)
+                {
+                    break;
                 }
 
                 var cliInfo = candidates[ci];
@@ -223,52 +294,88 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 attemptCounter++;
                 bool useTransport = MagicProviderAdapters.UsesTransportSchema(cliInfo.Provider);
                 string prompt = MagicSchema.BuildGenerationPrompt(requirement, request.RequestedSize, existingManifestJson, useTransport);
+                int primaryTimeout = (int)Math.Min(PrimaryAttemptTimeoutMs, Math.Max(5_000, remainingBudget));
 
-                var (success, plan, unsupported, repairCandidateJson, issues, errMsg, isTimedOut) =
-                    await ExecuteSingleAttemptAsync(
-                        cliInfo, cliExec, prompt, targetWidgetId, request.RequestedSize,
-                        attemptCounter, isRepair: false, attempts, Report, token).ConfigureAwait(false);
+                var attemptRes = await ExecuteSingleAttemptAsync(
+                    cliInfo, cliExec, prompt, targetWidgetId, request.RequestedSize,
+                    attemptCounter, isRepair: false, primaryTimeout, attempts, diagAttempts, Report, token).ConfigureAwait(false);
 
                 if (ct.IsCancellationRequested)
                 {
                     Report(cliInfo.Provider, attemptCounter, MagicPhase.Cancelled, false, "已取消生成");
+                    finalOutcome = MagicOutcome.Cancelled;
                     return new MagicGenerationResult(MagicOutcome.Cancelled, null, "已取消生成", attempts.ToImmutable(), lastIssues);
                 }
 
-                if (unsupported)
+                if (attemptRes.Unsupported)
                 {
                     const string unsupMsg = "该需求超出安全桌面小组件边界";
                     Report(cliInfo.Provider, attemptCounter, MagicPhase.Failed, false, unsupMsg);
-                    return new MagicGenerationResult(MagicOutcome.UnsupportedRequest, null, unsupMsg, attempts.ToImmutable(), issues);
+                    finalOutcome = MagicOutcome.UnsupportedRequest;
+                    return new MagicGenerationResult(MagicOutcome.UnsupportedRequest, null, unsupMsg, attempts.ToImmutable(), attemptRes.Issues);
                 }
 
-                // Max-1 repair retry on schema/validation error for the same CLI
-                if (!success && !repairUsedGlobally && !string.IsNullOrEmpty(repairCandidateJson) && !issues.IsDefaultOrEmpty && !token.IsCancellationRequested)
+                // Update provider health counters on failure/success
+                if (attemptRes.Ok)
+                {
+                    lock (_lock)
+                    {
+                        _consecutiveTimeouts[cliInfo.Provider] = 0;
+                        _demotedUntilUtc.Remove(cliInfo.Provider);
+                    }
+                }
+                else
+                {
+                    HandleProviderFailureTracking(cliInfo.Provider, attemptRes.FailureKind);
+                    if (attemptRes.FailureKind == AttemptFailureKind.Timeout) anyTimedOut = true;
+                }
+
+                // #205 strict repair gate: ONLY ValidationFail AND firstAttempt < 20s AND issues <= 6 AND remainingBudget >= 25s
+                long remainingAfterPrimary = TotalRequestTimeoutMs - totalSw.ElapsedMilliseconds;
+                bool allowRepair = !attemptRes.Ok &&
+                                   attemptRes.FailureKind == AttemptFailureKind.ValidationFail &&
+                                   !repairUsedGlobally &&
+                                   !string.IsNullOrEmpty(attemptRes.CandidateJson) &&
+                                   !attemptRes.Issues.IsDefaultOrEmpty &&
+                                   attemptRes.Issues.Length <= MaxIssuesForRepair &&
+                                   attemptRes.ElapsedMs < MaxFirstAttemptMsForRepair &&
+                                   remainingAfterPrimary >= MinRemainingBudgetForRepairMs &&
+                                   !token.IsCancellationRequested;
+
+                if (allowRepair)
                 {
                     repairUsedGlobally = true;
                     attemptCounter++;
-                    string repairPrompt = MagicSchema.BuildRepairPrompt(requirement, request.RequestedSize, repairCandidateJson, issues, useTransport);
+                    string repairPrompt = MagicSchema.BuildRepairPrompt(requirement, request.RequestedSize, attemptRes.CandidateJson!, attemptRes.Issues, useTransport);
+                    int repairTimeout = (int)Math.Min(RepairAttemptTimeoutMs, Math.Max(5_000, remainingAfterPrimary));
 
-                    (success, plan, unsupported, _, issues, errMsg, isTimedOut) =
-                        await ExecuteSingleAttemptAsync(
-                            cliInfo, cliExec, repairPrompt, targetWidgetId, request.RequestedSize,
-                            attemptCounter, isRepair: true, attempts, Report, token).ConfigureAwait(false);
+                    attemptRes = await ExecuteSingleAttemptAsync(
+                        cliInfo, cliExec, repairPrompt, targetWidgetId, request.RequestedSize,
+                        attemptCounter, isRepair: true, repairTimeout, attempts, diagAttempts, Report, token).ConfigureAwait(false);
 
                     if (ct.IsCancellationRequested)
                     {
                         Report(cliInfo.Provider, attemptCounter, MagicPhase.Cancelled, true, "已取消生成");
+                        finalOutcome = MagicOutcome.Cancelled;
                         return new MagicGenerationResult(MagicOutcome.Cancelled, null, "已取消生成", attempts.ToImmutable(), lastIssues);
                     }
-                    if (unsupported)
+                    if (attemptRes.Unsupported)
                     {
                         const string unsupMsg = "该需求超出安全桌面小组件边界";
                         Report(cliInfo.Provider, attemptCounter, MagicPhase.Failed, true, unsupMsg);
-                        return new MagicGenerationResult(MagicOutcome.UnsupportedRequest, null, unsupMsg, attempts.ToImmutable(), issues);
+                        finalOutcome = MagicOutcome.UnsupportedRequest;
+                        return new MagicGenerationResult(MagicOutcome.UnsupportedRequest, null, unsupMsg, attempts.ToImmutable(), attemptRes.Issues);
+                    }
+                    if (!attemptRes.Ok)
+                    {
+                        HandleProviderFailureTracking(cliInfo.Provider, attemptRes.FailureKind);
+                        if (attemptRes.FailureKind == AttemptFailureKind.Timeout) anyTimedOut = true;
                     }
                 }
 
-                if (success && plan is not null)
+                if (attemptRes.Ok && attemptRes.Plan is not null)
                 {
+                    var plan = attemptRes.Plan;
                     var nowUtc = DateTimeOffset.UtcNow;
                     var (initialState, resetKeys) = MagicReducer.MigrateState(plan, existingState, nowUtc);
                     var ticket = Guid.NewGuid();
@@ -300,55 +407,112 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                     }
 
                     Report(cliInfo.Provider, attemptCounter, MagicPhase.PreviewReady, false, $"已由 {cliInfo.Provider} 生成就绪");
+                    finalOutcome = MagicOutcome.Ok;
                     return new MagicGenerationResult(MagicOutcome.Ok, draft, null, attempts.ToImmutable(), ImmutableArray<MagicIssue>.Empty);
                 }
 
-                lastIssues = issues;
-                lastFailureMsg = errMsg;
+                lastIssues = attemptRes.Issues;
+                lastFailureMsg = attemptRes.Error;
 
-                if (ci + 1 < candidates.Count && request.Provider == MagicProvider.Auto && !token.IsCancellationRequested)
+                long remForNext = TotalRequestTimeoutMs - totalSw.ElapsedMilliseconds;
+                if (ci + 1 < candidates.Count &&
+                    request.Provider == MagicProvider.Auto &&
+                    !token.IsCancellationRequested &&
+                    remForNext >= MinRemainingBudgetMs)
                 {
                     var nextCli = candidates[ci + 1];
                     Report(nextCli.Provider, attemptCounter, MagicPhase.FallingBack, false, $"{cliInfo.Provider} 失败，切换至 {nextCli.Provider}…");
                 }
-                else if (isTimedOut && totalCts.IsCancellationRequested && !ct.IsCancellationRequested)
+                else if ((attemptRes.FailureKind == AttemptFailureKind.Timeout || anyTimedOut) &&
+                         (totalCts.IsCancellationRequested || remForNext < MinRemainingBudgetMs) &&
+                         !ct.IsCancellationRequested)
                 {
                     Report(cliInfo.Provider, attemptCounter, MagicPhase.Failed, false, "生成超时");
+                    finalOutcome = MagicOutcome.TimedOut;
                     return new MagicGenerationResult(MagicOutcome.TimedOut, null, "生成超时，请稍后重试", attempts.ToImmutable(), lastIssues);
                 }
             }
 
+            if (anyTimedOut && lastIssues.IsDefaultOrEmpty)
+            {
+                Report(null, attemptCounter, MagicPhase.Failed, false, "生成超时");
+                finalOutcome = MagicOutcome.TimedOut;
+                return new MagicGenerationResult(MagicOutcome.TimedOut, null, "生成超时，请稍后重试", attempts.ToImmutable(), lastIssues);
+            }
+
             Report(null, attemptCounter, MagicPhase.Failed, false, lastFailureMsg);
+            finalOutcome = MagicOutcome.Invalid;
             return new MagicGenerationResult(MagicOutcome.Invalid, null, lastFailureMsg, attempts.ToImmutable(), lastIssues);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             Report(null, 0, MagicPhase.Cancelled, false, "已取消生成");
+            finalOutcome = MagicOutcome.Cancelled;
             return new MagicGenerationResult(MagicOutcome.Cancelled, null, "已取消生成", attempts.ToImmutable(), ImmutableArray<MagicIssue>.Empty);
         }
         catch (OperationCanceledException)
         {
             Report(null, 0, MagicPhase.Failed, false, "生成超时");
+            finalOutcome = MagicOutcome.TimedOut;
             return new MagicGenerationResult(MagicOutcome.TimedOut, null, "生成超时", attempts.ToImmutable(), ImmutableArray<MagicIssue>.Empty);
         }
         finally
         {
+            totalSw.Stop();
+            WriteLastGenerationDiagnosticsSafe(
+                trimmedReq,
+                request.Provider,
+                request.RequestedSize,
+                finalOutcome,
+                totalSw.ElapsedMilliseconds,
+                diagAttempts);
             Interlocked.Exchange(ref _generating, 0);
         }
     }
 
-    private async Task<(bool Ok, MagicCompiledPlan? Plan, bool Unsupported, string? CandidateJson, ImmutableArray<MagicIssue> Issues, string Error, bool TimedOut)>
-        ExecuteSingleAttemptAsync(
-            AgentCliInfo cliInfo,
-            MagicCliExecutable cliExec,
-            string prompt,
-            Guid widgetId,
-            MagicSize? requestedSize,
-            int attemptNum,
-            bool isRepair,
-            ImmutableArray<MagicAttempt>.Builder attempts,
-            Action<MagicProvider?, int, MagicPhase, bool, string> report,
-            CancellationToken ct)
+    private void HandleProviderFailureTracking(MagicProvider provider, AttemptFailureKind kind)
+    {
+        lock (_lock)
+        {
+            if (kind is AttemptFailureKind.AuthFail or AttemptFailureKind.IncompatibleCli)
+            {
+                _sessionUnavailableProviders.Add(provider);
+            }
+            else if (kind == AttemptFailureKind.Timeout)
+            {
+                int count = _consecutiveTimeouts.TryGetValue(provider, out var prev) ? prev + 1 : 1;
+                _consecutiveTimeouts[provider] = count;
+                if (count >= 2)
+                {
+                    _demotedUntilUtc[provider] = DateTimeOffset.UtcNow.Add(TimeoutDemoteDuration);
+                }
+            }
+        }
+    }
+
+    private sealed record SingleAttemptResult(
+        bool Ok,
+        MagicCompiledPlan? Plan,
+        bool Unsupported,
+        string? CandidateJson,
+        ImmutableArray<MagicIssue> Issues,
+        string Error,
+        AttemptFailureKind FailureKind,
+        long ElapsedMs);
+
+    private async Task<SingleAttemptResult> ExecuteSingleAttemptAsync(
+        AgentCliInfo cliInfo,
+        MagicCliExecutable cliExec,
+        string prompt,
+        Guid widgetId,
+        MagicSize? requestedSize,
+        int attemptNum,
+        bool isRepair,
+        int timeoutMs,
+        ImmutableArray<MagicAttempt>.Builder attempts,
+        List<AttemptDiagRecord> diagAttempts,
+        Action<MagicProvider?, int, MagicPhase, bool, string> report,
+        CancellationToken ct)
     {
         string attemptDir = Path.Combine(MagicJobProcessRunner.GetTempBaseRoot(), Guid.NewGuid().ToString("N"));
         try
@@ -356,37 +520,58 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             report(cliInfo.Provider, attemptNum, isRepair ? MagicPhase.Repairing : MagicPhase.Starting, isRepair,
                 isRepair ? $"正在用 {cliInfo.Provider} 修复结构…" : $"正在用 {cliInfo.Provider} 生成…");
 
-            var (spec, outFile) = MagicProviderAdapters.BuildProcessSpec(cliExec, prompt, attemptDir);
+            var (spec, outFile) = MagicProviderAdapters.BuildProcessSpec(cliExec, prompt, attemptDir, timeoutMs);
             report(cliInfo.Provider, attemptNum, isRepair ? MagicPhase.Repairing : MagicPhase.Generating, isRepair,
                 isRepair ? $"{cliInfo.Provider} 修复中…" : $"{cliInfo.Provider} 生成中…");
 
             var procRes = await _runner.RunAsync(spec, ct).ConfigureAwait(false);
+            string? redactedStderrTail = RedactTail(procRes.Stderr, 512);
+
             if (!procRes.Started)
             {
                 string err = procRes.StartError ?? "启动失败";
-                attempts.Add(new MagicAttempt(cliInfo.Provider, cliInfo.Version, attemptNum, isRepair, "START_FAILED", null, procRes.ElapsedMs, err));
-                return (false, null, false, null, ImmutableArray<MagicIssue>.Empty, err, false);
+                RecordAttempt(cliInfo, attemptNum, isRepair, "START_FAILED", null, procRes.ElapsedMs, 0, err, redactedStderrTail, attempts, diagAttempts);
+                return new SingleAttemptResult(false, null, false, null, ImmutableArray<MagicIssue>.Empty, err, AttemptFailureKind.Other, procRes.ElapsedMs);
             }
             if (procRes.Cancelled)
             {
-                attempts.Add(new MagicAttempt(cliInfo.Provider, cliInfo.Version, attemptNum, isRepair, "CANCELLED", procRes.ExitCode, procRes.ElapsedMs, "已取消"));
-                return (false, null, false, null, ImmutableArray<MagicIssue>.Empty, "已取消", false);
+                RecordAttempt(cliInfo, attemptNum, isRepair, "CANCELLED", procRes.ExitCode, procRes.ElapsedMs, 0, "已取消", redactedStderrTail, attempts, diagAttempts);
+                return new SingleAttemptResult(false, null, false, null, ImmutableArray<MagicIssue>.Empty, "已取消", AttemptFailureKind.Other, procRes.ElapsedMs);
+            }
+            if (procRes.AbortedByStderrToken)
+            {
+                string reason = $"检测到工具调用循环（{procRes.MatchedAbortToken ?? "ToolLoop"}），已中止";
+                RecordAttempt(cliInfo, attemptNum, isRepair, "TOOL_LOOP", procRes.ExitCode, procRes.ElapsedMs, 0, reason, redactedStderrTail, attempts, diagAttempts);
+                return new SingleAttemptResult(false, null, false, null, ImmutableArray<MagicIssue>.Empty, $"{cliInfo.Provider} 触发工具循环", AttemptFailureKind.ToolLoop, procRes.ElapsedMs);
             }
             if (procRes.TimedOut)
             {
-                attempts.Add(new MagicAttempt(cliInfo.Provider, cliInfo.Version, attemptNum, isRepair, "TIMED_OUT", procRes.ExitCode, procRes.ElapsedMs, "响应超时"));
-                return (false, null, false, null, ImmutableArray<MagicIssue>.Empty, $"{cliInfo.Provider} 响应超时", true);
+                RecordAttempt(cliInfo, attemptNum, isRepair, "TIMED_OUT", procRes.ExitCode, procRes.ElapsedMs, 0, "响应超时", redactedStderrTail, attempts, diagAttempts);
+                return new SingleAttemptResult(false, null, false, null, ImmutableArray<MagicIssue>.Empty, $"{cliInfo.Provider} 响应超时", AttemptFailureKind.Timeout, procRes.ElapsedMs);
             }
             if (procRes.OutputLimitExceeded)
             {
-                attempts.Add(new MagicAttempt(cliInfo.Provider, cliInfo.Version, attemptNum, isRepair, "OUTPUT_LIMIT", procRes.ExitCode, procRes.ElapsedMs, "输出超限"));
-                return (false, null, false, null, ImmutableArray<MagicIssue>.Empty, "CLI 输出超出安全上限", false);
+                RecordAttempt(cliInfo, attemptNum, isRepair, "OUTPUT_LIMIT", procRes.ExitCode, procRes.ElapsedMs, 0, "输出超限", redactedStderrTail, attempts, diagAttempts);
+                return new SingleAttemptResult(false, null, false, null, ImmutableArray<MagicIssue>.Empty, "CLI 输出超出安全上限", AttemptFailureKind.Other, procRes.ElapsedMs);
             }
+
             if (procRes.ExitCode != 0)
             {
+                string combined = $"{procRes.Stderr}\n{procRes.Stdout}";
                 string errSnippet = FirstLine(procRes.Stderr, procRes.Stdout, $"退出码 {procRes.ExitCode}");
-                attempts.Add(new MagicAttempt(cliInfo.Provider, cliInfo.Version, attemptNum, isRepair, "NON_ZERO_EXIT", procRes.ExitCode, procRes.ElapsedMs, errSnippet));
-                return (false, null, false, null, ImmutableArray<MagicIssue>.Empty, $"{cliInfo.Provider} 调用失败：{errSnippet}", false);
+                if (AuthFailRegex.IsMatch(combined))
+                {
+                    RecordAttempt(cliInfo, attemptNum, isRepair, "AUTH_FAILED", procRes.ExitCode, procRes.ElapsedMs, 0, errSnippet, redactedStderrTail, attempts, diagAttempts);
+                    return new SingleAttemptResult(false, null, false, null, ImmutableArray<MagicIssue>.Empty, $"{cliInfo.Provider} 未登录或凭据无效", AttemptFailureKind.AuthFail, procRes.ElapsedMs);
+                }
+                if (procRes.ElapsedMs < 3_000 && IncompatibleCliRegex.IsMatch(combined))
+                {
+                    RecordAttempt(cliInfo, attemptNum, isRepair, "INCOMPATIBLE_CLI", procRes.ExitCode, procRes.ElapsedMs, 0, errSnippet, redactedStderrTail, attempts, diagAttempts);
+                    return new SingleAttemptResult(false, null, false, null, ImmutableArray<MagicIssue>.Empty, $"{cliInfo.Provider} 参数不兼容", AttemptFailureKind.IncompatibleCli, procRes.ElapsedMs);
+                }
+
+                RecordAttempt(cliInfo, attemptNum, isRepair, "NON_ZERO_EXIT", procRes.ExitCode, procRes.ElapsedMs, 0, errSnippet, redactedStderrTail, attempts, diagAttempts);
+                return new SingleAttemptResult(false, null, false, null, ImmutableArray<MagicIssue>.Empty, $"{cliInfo.Provider} 调用失败：{errSnippet}", AttemptFailureKind.Other, procRes.ElapsedMs);
             }
 
             report(cliInfo.Provider, attemptNum, MagicPhase.Extracting, isRepair, "解析生成结果…");
@@ -395,13 +580,18 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
 
             if (isUnsupported)
             {
-                attempts.Add(new MagicAttempt(cliInfo.Provider, cliInfo.Version, attemptNum, isRepair, "UNSUPPORTED", 0, procRes.ElapsedMs, "需求超出安全边界"));
-                return (false, null, true, candidateJson, ImmutableArray<MagicIssue>.Empty, "该需求超出安全桌面小组件边界", false);
+                RecordAttempt(cliInfo, attemptNum, isRepair, "UNSUPPORTED", 0, procRes.ElapsedMs, 0, "需求超出安全边界", redactedStderrTail, attempts, diagAttempts);
+                return new SingleAttemptResult(false, null, true, candidateJson, ImmutableArray<MagicIssue>.Empty, "该需求超出安全桌面小组件边界", AttemptFailureKind.Other, procRes.ElapsedMs);
             }
             if (!extractedOk)
             {
-                attempts.Add(new MagicAttempt(cliInfo.Provider, cliInfo.Version, attemptNum, isRepair, "EXTRACT_FAILED", 0, procRes.ElapsedMs, extractErr));
-                return (false, null, false, null, ImmutableArray<MagicIssue>.Empty, extractErr, false);
+                if (AuthFailRegex.IsMatch(extractErr))
+                {
+                    RecordAttempt(cliInfo, attemptNum, isRepair, "AUTH_FAILED", 0, procRes.ElapsedMs, 0, extractErr, redactedStderrTail, attempts, diagAttempts);
+                    return new SingleAttemptResult(false, null, false, null, ImmutableArray<MagicIssue>.Empty, $"{cliInfo.Provider} 未登录或额度不足", AttemptFailureKind.AuthFail, procRes.ElapsedMs);
+                }
+                RecordAttempt(cliInfo, attemptNum, isRepair, "EXTRACT_FAILED", 0, procRes.ElapsedMs, 0, extractErr, redactedStderrTail, attempts, diagAttempts);
+                return new SingleAttemptResult(false, null, false, null, ImmutableArray<MagicIssue>.Empty, extractErr, AttemptFailureKind.ExtractFail, procRes.ElapsedMs);
             }
 
             report(cliInfo.Provider, attemptNum, MagicPhase.Validating, isRepair, "校验安全边界…");
@@ -409,17 +599,104 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             if (validated.Outcome != MagicOutcome.Ok || validated.Value is null)
             {
                 string vErr = validated.ErrorMessage ?? "结构校验失败";
-                attempts.Add(new MagicAttempt(cliInfo.Provider, cliInfo.Version, attemptNum, isRepair, "VALIDATION_FAILED", 0, procRes.ElapsedMs, vErr));
-                return (false, null, false, candidateJson, validated.Issues, vErr, false);
+                RecordAttempt(cliInfo, attemptNum, isRepair, "VALIDATION_FAILED", 0, procRes.ElapsedMs, validated.Issues.Length, vErr, redactedStderrTail, attempts, diagAttempts);
+                return new SingleAttemptResult(false, null, false, candidateJson, validated.Issues, vErr, AttemptFailureKind.ValidationFail, procRes.ElapsedMs);
             }
 
-            attempts.Add(new MagicAttempt(cliInfo.Provider, cliInfo.Version, attemptNum, isRepair, "OK", 0, procRes.ElapsedMs, "生成成功"));
-            return (true, validated.Value, false, candidateJson, ImmutableArray<MagicIssue>.Empty, string.Empty, false);
+            RecordAttempt(cliInfo, attemptNum, isRepair, "OK", 0, procRes.ElapsedMs, 0, "生成成功", redactedStderrTail, attempts, diagAttempts);
+            return new SingleAttemptResult(true, validated.Value, false, candidateJson, ImmutableArray<MagicIssue>.Empty, string.Empty, AttemptFailureKind.None, procRes.ElapsedMs);
         }
         finally
         {
             TryDeleteDir(attemptDir);
         }
+    }
+
+    private static void RecordAttempt(
+        AgentCliInfo cliInfo,
+        int attemptNum,
+        bool isRepair,
+        string outcomeCode,
+        int? exitCode,
+        long elapsedMs,
+        int issuesCount,
+        string summary,
+        string? stderrTail,
+        ImmutableArray<MagicAttempt>.Builder attempts,
+        List<AttemptDiagRecord> diagAttempts)
+    {
+        attempts.Add(new MagicAttempt(cliInfo.Provider, cliInfo.Version, attemptNum, isRepair, outcomeCode, exitCode, elapsedMs, summary));
+        diagAttempts.Add(new AttemptDiagRecord(
+            cliInfo.Provider.ToString(),
+            cliInfo.Version,
+            attemptNum,
+            isRepair,
+            elapsedMs,
+            exitCode,
+            outcomeCode,
+            issuesCount,
+            summary.Length > 120 ? summary[..120] : summary,
+            stderrTail));
+    }
+
+    private void WriteLastGenerationDiagnosticsSafe(
+        string requirement,
+        MagicProvider requestedProvider,
+        MagicSize? requestedSize,
+        MagicOutcome outcome,
+        long totalElapsedMs,
+        List<AttemptDiagRecord> attempts)
+    {
+        try
+        {
+            string dir = Path.Combine(_config.DataDirectory, "magic-widgets");
+            Directory.CreateDirectory(dir);
+            string targetPath = Path.Combine(dir, "last-generation.json");
+            string tmpPath = targetPath + ".tmp";
+
+            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(requirement));
+            string sha8 = Convert.ToHexString(hash, 0, 4).ToLowerInvariant();
+
+            var payload = new
+            {
+                timestampUtc = DateTimeOffset.UtcNow,
+                outcome = outcome.ToString(),
+                requestedProvider = requestedProvider.ToString(),
+                requestedSize = requestedSize?.ToPresetString(),
+                promptLen = requirement.Length,
+                promptSha8 = sha8,
+                totalElapsedMs,
+                attempts
+            };
+
+            string json = JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
+            if (Encoding.UTF8.GetByteCount(json) > 16_384)
+            {
+                var trimmedPayload = new
+                {
+                    timestampUtc = DateTimeOffset.UtcNow,
+                    outcome = outcome.ToString(),
+                    requestedProvider = requestedProvider.ToString(),
+                    requestedSize = requestedSize?.ToPresetString(),
+                    promptLen = requirement.Length,
+                    promptSha8 = sha8,
+                    totalElapsedMs,
+                    attempts = attempts.Select(a => a with { StderrTail = null }).ToList()
+                };
+                json = JsonSerializer.Serialize(trimmedPayload);
+            }
+
+            File.WriteAllText(tmpPath, json, new UTF8Encoding(false));
+            File.Move(tmpPath, targetPath, overwrite: true);
+        }
+        catch { }
+    }
+
+    internal static string? RedactTail(string? text, int maxChars)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        string tail = text.Length > maxChars ? text[^maxChars..] : text;
+        return RedactSecretRegex.Replace(tail, "***").Trim();
     }
 
     public void DiscardDraft(Guid ticket)
@@ -817,6 +1094,10 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         }
 
         session.RefreshAndBroadcast();
+        if (previewRec.Plan.DataSources.Count > 0)
+        {
+            _ = RefreshSourcesForRecordAsync(previewRec, force: true, ct);
+        }
         RecomputeCoordinatorSchedule();
         return Task.FromResult(new MagicResult<IMagicSession>(MagicOutcome.Ok, session));
     }
@@ -1033,6 +1314,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                         SourceId = id,
                         Fields = prev?.Fields ?? MagicSourceBroker.CreateDefaultSnapshot(spec, true).Fields,
                         Series = prev?.Series ?? ImmutableArray<double>.Empty,
+                        Items = prev?.Items ?? ImmutableArray<MagicFeedItemRecord>.Empty,
                         IsLoading = true,
                         IsStale = prev?.IsStale ?? false,
                         LastSuccessUtc = prev?.LastSuccessUtc,
@@ -1163,6 +1445,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         if (_disposed) return;
         _disposed = true;
         _config.ConfigChanged -= OnConfigChanged;
+        _agentClis.Changed -= OnAgentClisChanged;
         _coordinatorTimer.Dispose();
         _stateFlushTimer.Dispose();
         FlushDirtyStates();
@@ -1204,6 +1487,59 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         {
             if (_disposed)
                 return new MagicResult<MagicSnapshot>(MagicOutcome.NotFound, null, "会话已释放");
+
+            // #205: Dynamic feed item link opening — server-side lookup by (sourceId, itemKey) + double TryValidatePublicHttpsUri!
+            if (input.Trigger == MagicTrigger.OpenFeedItem)
+            {
+                string? sourceId = input.SourceId;
+                string? itemKey = input.ItemKey;
+                if ((string.IsNullOrEmpty(sourceId) || string.IsNullOrEmpty(itemKey)) &&
+                    !string.IsNullOrWhiteSpace(input.Text))
+                {
+                    var parts = input.Text.Split('|', 2);
+                    if (parts.Length == 2)
+                    {
+                        sourceId = parts[0];
+                        itemKey = parts[1];
+                    }
+                }
+
+                Uri? validatedUri = null;
+                lock (_owner._lock)
+                {
+                    if (_record.Health == MagicHealth.Tripped)
+                        return new MagicResult<MagicSnapshot>(MagicOutcome.Invalid, _current, "小组件已安全隔离");
+
+                    if (!string.IsNullOrEmpty(sourceId) &&
+                        !string.IsNullOrEmpty(itemKey) &&
+                        _record.Sources.TryGetValue(sourceId, out var srcSnap) &&
+                        !srcSnap.Items.IsDefaultOrEmpty)
+                    {
+                        var found = srcSnap.Items.FirstOrDefault(i => string.Equals(i.ItemKey, itemKey, StringComparison.Ordinal));
+                        if (found?.ValidatedUrl is not null &&
+                            MagicValidator.TryValidatePublicHttpsUri(found.ValidatedUrl.AbsoluteUri, out var rechecked, out _))
+                        {
+                            validatedUri = rechecked;
+                        }
+                    }
+                }
+
+                string? feedBanner = null;
+                if (validatedUri is not null)
+                {
+                    if (_isPreview)
+                    {
+                        feedBanner = $"预览态链接：{validatedUri.IdnHost}";
+                    }
+                    else
+                    {
+                        try { Process.Start(new ProcessStartInfo(validatedUri.AbsoluteUri) { UseShellExecute = true }); } catch { }
+                    }
+                }
+
+                var feedSnap = feedBanner is not null ? RefreshAndBroadcast(feedBanner) : _current;
+                return new MagicResult<MagicSnapshot>(MagicOutcome.Ok, feedSnap);
+            }
 
             MagicReduceEffects effects;
             lock (_owner._lock)
@@ -1333,7 +1669,8 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                         IsSourceStale: false,
                         BannerNotice: _record.Meta.TrippedReason ?? "小组件已安全隔离",
                         Root: null,
-                        Issues: _record.RecentIssues.TakeLast(6).ToImmutableArray());
+                        Issues: _record.RecentIssues.TakeLast(6).ToImmutableArray(),
+                        Size: _record.Plan.Size);
                 }
 
                 var (root, issues) = MagicReducer.ProjectViewTree(_record.Plan, _record.State, _record.Sources, nowUtc);
@@ -1354,7 +1691,8 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                             IsSourceStale: false,
                             BannerNotice: issues[0].Message,
                             Root: null,
-                            Issues: issues);
+                            Issues: issues,
+                            Size: _record.Plan.Size);
                     }
                     // Retain last good root on transient Degraded fault
                     root = _record.LastGoodRoot ?? root;
@@ -1383,7 +1721,8 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                     IsSourceStale: isStale,
                     BannerNotice: notice,
                     Root: root,
-                    Issues: issues);
+                    Issues: issues,
+                    Size: _record.Plan.Size);
             }
         }
 

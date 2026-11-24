@@ -33,12 +33,17 @@ public sealed class MagicCardHost : Grid
     private readonly bool _isPreview;
     private readonly Dictionary<string, string> _inputDrafts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _listPages = new(StringComparer.Ordinal);
+    private readonly List<MagicFeedControl> _activeFeeds = new();
 
     private IMagicSession? _session;
     private MagicSnapshot? _latestSnapshot;
     private MagicSnapshot? _pendingSnapshot;
+    private DispatcherTimer? _feedRotateTimer;
     private bool _renderScheduled;
     private bool _disposed;
+    private bool _isVisible = true;
+    private bool _isPausedByFullscreen;
+    private bool _isPointerOver;
     private string? _focusedInputId;
     private int _focusedCaretIndex;
     private readonly CancellationTokenSource _cts = new();
@@ -53,9 +58,11 @@ public sealed class MagicCardHost : Grid
         Background = Brushes.Transparent;
         ClipToBounds = true;
 
-        // Pause activity on transient visual tree unload; outer container calls DetachAsync() on permanent teardown
-        Loaded += (_, _) => SetActivity(visible: true, pausedByFullscreen: false);
-        Unloaded += (_, _) => SetActivity(visible: false, pausedByFullscreen: false);
+        // Pause activity & feed rotation on transient unload / hover; outer container calls DetachAsync() on permanent teardown
+        Loaded += (_, _) => SetActivity(visible: true, pausedByFullscreen: _isPausedByFullscreen);
+        Unloaded += (_, _) => SetActivity(visible: false, pausedByFullscreen: _isPausedByFullscreen);
+        MouseEnter += (_, _) => { _isPointerOver = true; SyncFeedRotateTimer(); };
+        MouseLeave += (_, _) => { _isPointerOver = false; SyncFeedRotateTimer(); };
     }
 
     public async Task AttachInstalledAsync(Guid widgetId)
@@ -118,6 +125,9 @@ public sealed class MagicCardHost : Grid
 
     public void SetActivity(bool visible, bool pausedByFullscreen)
     {
+        _isVisible = visible;
+        _isPausedByFullscreen = pausedByFullscreen;
+        SyncFeedRotateTimer();
         try
         {
             _session?.SetActivity(new MagicActivity(visible, pausedByFullscreen));
@@ -129,6 +139,9 @@ public sealed class MagicCardHost : Grid
     {
         if (_disposed) return;
         _disposed = true;
+        _feedRotateTimer?.Stop();
+        _feedRotateTimer = null;
+        _activeFeeds.Clear();
         try { _cts.Cancel(); } catch { }
 
         var session = Interlocked.Exchange(ref _session, null);
@@ -206,13 +219,19 @@ public sealed class MagicCardHost : Grid
                 {
                     _focusedInputId = id;
                     _focusedCaretIndex = caret;
-                })
+                },
+                onOpenFeedItem: HandleOpenFeedItem,
+                cardSize: snap.Size,
+                isSourceLoading: snap.IsSourceLoading)
             {
                 ActiveFocusedInputId = _focusedInputId,
                 ActiveFocusedCaretIndex = _focusedCaretIndex
             };
 
             var visual = renderer.Render(snap.Root, snap.AccentColor);
+            _activeFeeds.Clear();
+            _activeFeeds.AddRange(renderer.RenderedFeeds);
+            SyncFeedRotateTimer();
             Children.Clear();
 
             bool showNotice = !string.IsNullOrWhiteSpace(snap.BannerNotice) || snap.IsSourceStale;
@@ -290,6 +309,80 @@ public sealed class MagicCardHost : Grid
         _ = DispatchSafeAsync(session, input);
     }
 
+    private void HandleOpenFeedItem(string nodeId, string sourceId, string itemKey)
+    {
+        var session = _session;
+        var snap = _latestSnapshot;
+        if (_disposed || session == null || snap == null) return;
+
+        var input = new MagicInput(
+            Revision: snap.Revision,
+            SnapshotSequence: snap.Sequence,
+            NodeId: nodeId,
+            Trigger: MagicTrigger.OpenFeedItem,
+            SourceId: sourceId,
+            ItemKey: itemKey);
+
+        _ = DispatchSafeAsync(session, input);
+    }
+
+    private void SyncFeedRotateTimer()
+    {
+        if (_disposed || !_isVisible || _isPausedByFullscreen || _isPointerOver)
+        {
+            _feedRotateTimer?.Stop();
+            return;
+        }
+
+        int minSec = int.MaxValue;
+        foreach (var feed in _activeFeeds)
+        {
+            if (feed.RotateSeconds > 0 && feed.TotalPages > 1 && feed.RotateSeconds < minSec)
+            {
+                minSec = feed.RotateSeconds;
+            }
+        }
+
+        if (minSec == int.MaxValue)
+        {
+            _feedRotateTimer?.Stop();
+            return;
+        }
+
+        var interval = TimeSpan.FromSeconds(Math.Clamp(minSec, 4, 30));
+        if (_feedRotateTimer == null)
+        {
+            _feedRotateTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = interval };
+            _feedRotateTimer.Tick += OnFeedRotateTick;
+        }
+        else if (_feedRotateTimer.Interval != interval)
+        {
+            _feedRotateTimer.Interval = interval;
+        }
+
+        if (!_feedRotateTimer.IsEnabled)
+        {
+            _feedRotateTimer.Start();
+        }
+    }
+
+    private void OnFeedRotateTick(object? sender, EventArgs e)
+    {
+        if (_disposed || !_isVisible || _isPausedByFullscreen || _isPointerOver)
+        {
+            _feedRotateTimer?.Stop();
+            return;
+        }
+
+        foreach (var feed in _activeFeeds)
+        {
+            if (feed.RotateSeconds > 0 && feed.TotalPages > 1)
+            {
+                feed.StepPage(1);
+            }
+        }
+    }
+
     private async Task DispatchSafeAsync(IMagicSession session, MagicInput input)
     {
         try
@@ -319,6 +412,8 @@ public sealed class MagicCardHost : Grid
 
     private void RenderRecoveryView(string title, string reason)
     {
+        _activeFeeds.Clear();
+        SyncFeedRotateTimer();
         Children.Clear();
 
         var sp = new StackPanel

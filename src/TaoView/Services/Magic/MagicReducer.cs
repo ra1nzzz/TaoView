@@ -406,6 +406,8 @@ internal static class MagicReducer
         bool isChecked = false;
         var rows = ImmutableArray<MagicRowView>.Empty;
         var series = ImmutableArray<double>.Empty;
+        var feedItems = ImmutableArray<MagicFeedItemView>.Empty;
+        int rotateSeconds = node.RotateSeconds;
 
         switch (node.Kind)
         {
@@ -475,6 +477,13 @@ internal static class MagicReducer
                 break;
             }
 
+            case MagicNodeKind.Feed:
+            {
+                placeholder = node.EmptyText ?? "暂无资讯";
+                feedItems = BuildMergedFeedItems(node.FeedSources, ctx.Sources, node.WithinHours, ctx.NowUtc);
+                break;
+            }
+
             case MagicNodeKind.Sparkline:
             {
                 var rawSeries = EvalObject(node.SparklineValues, ctx, node.Id, issues);
@@ -528,7 +537,105 @@ internal static class MagicReducer
             CanSubmit: !node.OnSubmit.IsDefaultOrEmpty,
             CanToggleRow: !node.OnToggle.IsDefaultOrEmpty,
             CanRemoveRow: !node.OnRemove.IsDefaultOrEmpty,
-            Children: childrenBuilder);
+            Children: childrenBuilder,
+            FeedItems: feedItems,
+            RotateSeconds: rotateSeconds);
+    }
+
+    internal static ImmutableArray<MagicFeedItemView> BuildMergedFeedItems(
+        ImmutableArray<string> sourceIds,
+        IReadOnlyDictionary<string, MagicSourceDataSnapshot> sources,
+        int withinHours,
+        DateTimeOffset nowUtc)
+    {
+        if (sourceIds.IsDefaultOrEmpty) return ImmutableArray<MagicFeedItemView>.Empty;
+
+        var dedup = new Dictionary<string, (MagicFeedItemRecord Item, int Order)>(StringComparer.Ordinal);
+        int order = 0;
+        foreach (string sid in sourceIds)
+        {
+            if (!sources.TryGetValue(sid, out var snap) || snap.Items.IsDefaultOrEmpty) continue;
+            foreach (var item in snap.Items)
+            {
+                string normTitle = NormalizeTitleForDedup(item.Title);
+                if (normTitle.Length == 0) continue;
+
+                if (dedup.TryGetValue(normTitle, out var existing))
+                {
+                    var exTime = existing.Item.PublishedUtc ?? DateTimeOffset.MinValue;
+                    var curTime = item.PublishedUtc ?? DateTimeOffset.MinValue;
+                    if (curTime > exTime || (curTime == exTime && existing.Item.ValidatedUrl is null && item.ValidatedUrl is not null))
+                    {
+                        dedup[normTitle] = (item, existing.Order);
+                    }
+                }
+                else
+                {
+                    dedup[normTitle] = (item, order++);
+                }
+            }
+        }
+
+        if (dedup.Count == 0) return ImmutableArray<MagicFeedItemView>.Empty;
+
+        var sorted = dedup.Values
+            .OrderByDescending(x => x.Item.PublishedUtc ?? DateTimeOffset.MinValue)
+            .ThenBy(x => x.Order)
+            .Select(x => x.Item)
+            .ToList();
+
+        List<MagicFeedItemRecord> selected;
+        if (withinHours > 0)
+        {
+            var cutoff = nowUtc.AddHours(-withinHours);
+            var recent = sorted.Where(i => i.PublishedUtc.HasValue && i.PublishedUtc.Value >= cutoff).ToList();
+            // #205 non-empty fallback: if <3 items within window (e.g. dawn/weekend/no timestamp), keep latest 8
+            selected = recent.Count >= 3
+                ? recent.Take(20).ToList()
+                : sorted.Take(8).ToList();
+        }
+        else
+        {
+            selected = sorted.Take(20).ToList();
+        }
+
+        var localNowDate = nowUtc.ToLocalTime().Date;
+        var builder = ImmutableArray.CreateBuilder<MagicFeedItemView>(selected.Count);
+        foreach (var item in selected)
+        {
+            string? timeText = FormatFeedTime(item.PublishedUtc, localNowDate);
+            builder.Add(new MagicFeedItemView(
+                SourceId: item.SourceId,
+                ItemKey: item.ItemKey,
+                Title: item.Title,
+                TimeText: timeText,
+                SourceName: item.SourceName,
+                UrlHost: item.ValidatedUrl?.IdnHost,
+                CanOpen: item.ValidatedUrl is not null));
+        }
+
+        return builder.ToImmutable();
+    }
+
+    private static string NormalizeTitleForDedup(string title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return string.Empty;
+        var sb = new System.Text.StringBuilder(title.Length);
+        foreach (char c in title)
+        {
+            if (char.IsLetterOrDigit(c))
+                sb.Append(char.ToLowerInvariant(c));
+        }
+        return sb.ToString();
+    }
+
+    private static string? FormatFeedTime(DateTimeOffset? publishedUtc, DateTime localNowDate)
+    {
+        if (!publishedUtc.HasValue) return null;
+        var local = publishedUtc.Value.ToLocalTime();
+        return local.Date == localNowDate
+            ? local.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+            : local.ToString("MM-dd", System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static object? EvalObject(MagicDynamicValue? dyn, MagicEvalContext ctx, string nodeId, ImmutableArray<MagicIssue>.Builder issues)
