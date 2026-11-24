@@ -33,11 +33,20 @@ public interface IDesktopIconsToggle
 public interface IIconExtractor
 {
     ImageSource? ExtractIcon(string filePath, int preferredSize = 96);
+    ImageSource? ExtractIconFromResource(string iconResource, int preferredSize = 128);
+    ImageSource? ExtractAppUserModelIcon(string appUserModelId, int preferredSize = 128);
+    string? GetAppUserModelDisplayName(string appUserModelId);
     ImageSource? ExtractShellFolderIcon(PinnedItemKind kind);
-    ImageSource? ExtractFromWindow(nint hwnd, string? fallbackExePath = null);
+    ImageSource? ExtractFromWindow(
+        nint hwnd,
+        string? fallbackExePath = null,
+        string? appUserModelId = null,
+        string? relaunchIconResource = null,
+        bool isStandaloneApp = false);
     ImageSource? ExtractWindowsSettingsIcon();
     double MeasureIconFillRatio(ImageSource? icon);
     (string? TargetPath, string? IconLocation)? ResolveShortcut(string lnkPath);
+    (string? TargetPath, string? Arguments, string? IconLocation, string? AppUserModelId)? ResolveShortcutDetailed(string lnkPath);
     void ClearCache();
 }
 

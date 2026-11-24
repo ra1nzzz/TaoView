@@ -114,15 +114,6 @@ public sealed class WindowEnumerator : IWindowEnumerator
         var results = new List<WindowItem>(24);
         nint foreground = GetForegroundWindow();
 
-        var pinnedByExe = new Dictionary<string, PinnedAppItem>(StringComparer.OrdinalIgnoreCase);
-        foreach (var p in pinnedApps)
-        {
-            if (p.Kind == PinnedItemKind.App && !string.IsNullOrWhiteSpace(p.ExecutablePath))
-            {
-                pinnedByExe.TryAdd(Path.GetFileName(p.ExecutablePath), p);
-            }
-        }
-
         EnumWindows((hwnd, _) =>
         {
             if (!IsTaskbarCandidate(hwnd)) return true;
@@ -140,13 +131,49 @@ public sealed class WindowEnumerator : IWindowEnumerator
 
             if (IgnoredProcesses.Contains(procName)) return true;
 
-            string? matchedPinnedId = null;
-            if (!string.IsNullOrEmpty(exePath) && pinnedByExe.TryGetValue(Path.GetFileName(exePath), out var pin))
+            var identity = WindowIdentityHelper.ReadWindowIdentity(hwnd, procName, exePath);
+
+            // Resolve crisp app display name for standalone PWAs (cached per AUMID -> zero repeated COM overhead!)
+            string? appDisplayName = identity.RelaunchDisplayName;
+            if (string.IsNullOrWhiteSpace(appDisplayName) &&
+                identity.IsStandaloneApp &&
+                !string.IsNullOrEmpty(identity.AppUserModelId))
             {
-                matchedPinnedId = pin.Id;
+                appDisplayName = _iconExtractor.GetAppUserModelDisplayName(identity.AppUserModelId);
             }
 
-            var winIcon = _iconExtractor.ExtractFromWindow(hwnd, exePath);
+            var probeItem = new WindowItem
+            {
+                Hwnd = hwnd,
+                ProcessId = (int)pid,
+                Title = title,
+                ProcessName = procName,
+                ExecutablePath = exePath,
+                AppUserModelId = identity.AppUserModelId,
+                AppDisplayName = appDisplayName,
+                RelaunchCommand = identity.RelaunchCommand,
+                RelaunchIconResource = identity.RelaunchIconResource,
+                IsStandaloneApp = identity.IsStandaloneApp,
+                AppGroupKey = identity.AppGroupKey
+            };
+
+            string? matchedPinnedId = null;
+            foreach (var pin in pinnedApps)
+            {
+                if (WindowIdentityHelper.IsPinnedAppMatch(pin, probeItem))
+                {
+                    matchedPinnedId = pin.Id;
+                    break;
+                }
+            }
+
+            var winIcon = _iconExtractor.ExtractFromWindow(
+                hwnd,
+                exePath,
+                identity.AppUserModelId,
+                identity.RelaunchIconResource,
+                identity.IsStandaloneApp);
+
             results.Add(new WindowItem
             {
                 Hwnd = hwnd,
@@ -154,6 +181,12 @@ public sealed class WindowEnumerator : IWindowEnumerator
                 Title = title,
                 ProcessName = procName,
                 ExecutablePath = exePath,
+                AppUserModelId = identity.AppUserModelId,
+                AppDisplayName = appDisplayName,
+                RelaunchCommand = identity.RelaunchCommand,
+                RelaunchIconResource = identity.RelaunchIconResource,
+                IsStandaloneApp = identity.IsStandaloneApp,
+                AppGroupKey = identity.AppGroupKey,
                 Icon = winIcon,
                 IconFillRatio = _iconExtractor.MeasureIconFillRatio(winIcon),
                 IsMinimized = IsIconic(hwnd),

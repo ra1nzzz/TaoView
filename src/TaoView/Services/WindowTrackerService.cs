@@ -86,7 +86,10 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
               .Append('|').Append(w.IsActive ? '1' : '0')
               .Append(w.IsMinimized ? '1' : '0')
               .Append(w.IsMaximized ? '1' : '0')
+              .Append(w.IsStandaloneApp ? '1' : '0')
               .Append('|').Append(w.PinnedId ?? string.Empty)
+              .Append('|').Append(w.AppUserModelId ?? string.Empty)
+              .Append('|').Append(w.AppDisplayName ?? string.Empty)
               .Append('|').Append(w.Title)
               .Append('\n');
         }
@@ -136,6 +139,18 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
         if (string.IsNullOrWhiteSpace(executablePath)) return;
         try
         {
+            if (executablePath.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase))
+            {
+                var psiApp = new ProcessStartInfo("explorer.exe")
+                {
+                    UseShellExecute = false
+                };
+                psiApp.ArgumentList.Add(executablePath.Trim());
+                Process.Start(psiApp);
+                Task.Delay(500).ContinueWith(_ => RefreshNow());
+                return;
+            }
+
             var psi = new ProcessStartInfo(executablePath)
             {
                 Arguments = arguments ?? string.Empty,
@@ -185,11 +200,35 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
 
         string path = dlg.FileName;
         string name = Path.GetFileNameWithoutExtension(path);
+        string exePath = path;
+        string? arguments = null;
+        string? iconPath = null;
+        string? aumid = null;
+
+        if (path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+        {
+            var shortcut = _iconExtractor.ResolveShortcutDetailed(path);
+            if (shortcut is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(shortcut.Value.AppUserModelId))
+                    aumid = shortcut.Value.AppUserModelId;
+                if (!string.IsNullOrWhiteSpace(shortcut.Value.TargetPath))
+                    exePath = shortcut.Value.TargetPath;
+                if (!string.IsNullOrWhiteSpace(shortcut.Value.Arguments))
+                    arguments = shortcut.Value.Arguments;
+                if (!string.IsNullOrWhiteSpace(shortcut.Value.IconLocation))
+                    iconPath = shortcut.Value.IconLocation;
+            }
+        }
+
         return new PinnedAppItem
         {
             Id = "pin-" + Guid.NewGuid().ToString("N")[..8],
             Name = name,
-            ExecutablePath = path,
+            ExecutablePath = exePath,
+            Arguments = arguments,
+            IconPath = iconPath,
+            AppUserModelId = aumid,
             Kind = PinnedItemKind.App
         };
     }
@@ -205,6 +244,22 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
             return _iconExtractor.ExtractShellFolderIcon(PinnedItemKind.RecycleBin);
 
         int capped = Math.Clamp(preferredSize, 32, 128);
+        const string appsFolderPrefix = "shell:AppsFolder\\";
+        if (path.StartsWith(appsFolderPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            string aumid = path[appsFolderPrefix.Length..].Trim();
+            if (!string.IsNullOrEmpty(aumid))
+                return _iconExtractor.ExtractAppUserModelIcon(aumid, capped);
+        }
+
+        if (path.Contains(',') ||
+            path.EndsWith(".ico", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+        {
+            var resIcon = _iconExtractor.ExtractIconFromResource(path, capped);
+            if (resIcon is not null) return resIcon;
+        }
+
         return _iconExtractor.ExtractIcon(path, capped);
     }
 

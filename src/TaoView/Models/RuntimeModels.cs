@@ -11,6 +11,12 @@ public sealed class WindowItem
     public string Title { get; init; } = string.Empty;
     public string ProcessName { get; init; } = string.Empty;
     public string ExecutablePath { get; init; } = string.Empty;
+    public string? AppUserModelId { get; init; }
+    public string? AppDisplayName { get; init; }
+    public string? RelaunchCommand { get; init; }
+    public string? RelaunchIconResource { get; init; }
+    public bool IsStandaloneApp { get; init; }
+    public string AppGroupKey { get; init; } = string.Empty;
     public ImageSource? Icon { get; init; }
     public double IconFillRatio { get; init; } = 1.0;
     public bool NeedsOpticalBackplate => IconFillRatio < 0.72;

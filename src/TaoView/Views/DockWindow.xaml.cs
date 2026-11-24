@@ -252,10 +252,10 @@ public partial class DockWindow : Window
           .Append(dock.ShowStartButton).Append('|')
           .Append(dock.ShowTrayButton).Append(';');
         foreach (var p in dock.PinnedApps)
-            sb.Append(p.Id).Append(':').Append((int)p.Kind).Append(':').Append(p.Name).Append(',');
+            sb.Append(p.Id).Append(':').Append((int)p.Kind).Append(':').Append(p.Name).Append(':').Append(p.AppUserModelId).Append(':').Append(p.IconPath).Append(',');
         sb.Append(';');
         foreach (var w in running)
-            sb.Append(w.Hwnd).Append(':').Append(w.IsActive ? 1 : 0).Append(w.IsMinimized ? 1 : 0).Append(':').Append(w.Title).Append(',');
+            sb.Append(w.Hwnd).Append(':').Append(w.IsActive ? 1 : 0).Append(w.IsMinimized ? 1 : 0).Append(w.IsStandaloneApp ? 1 : 0).Append(w.Icon != null ? 1 : 0).Append(':').Append(w.AppGroupKey).Append(':').Append(w.AppDisplayName).Append(':').Append(w.Title).Append(',');
         return sb.ToString();
     }
 
@@ -304,9 +304,12 @@ public partial class DockWindow : Window
             foreach (var w in matched) claimedHwnds.Add(w.Hwnd);
 
             var primary = matched.FirstOrDefault(w => w.IsActive) ?? matched.FirstOrDefault();
+            string fallbackIconTarget = !string.IsNullOrWhiteSpace(pin.IconPath)
+                ? pin.IconPath
+                : (!string.IsNullOrWhiteSpace(pin.AppUserModelId) ? $"shell:AppsFolder\\{pin.AppUserModelId}" : pin.ExecutablePath);
             ImageSource? icon = pin.Kind == PinnedItemKind.WindowsSettings
                 ? (_services.Windows.GetWindowsSettingsIcon() ?? primary?.Icon)
-                : (primary?.Icon ?? _services.Windows.GetIconForPath(pin.IconPath ?? pin.ExecutablePath, 128));
+                : (primary?.Icon ?? _services.Windows.GetIconForPath(fallbackIconTarget, 128));
 
             string label = primary != null && !string.IsNullOrWhiteSpace(primary.Title)
                 ? $"{pin.Name} · {primary.Title}"
@@ -315,18 +318,52 @@ public partial class DockWindow : Window
             AddAppDockSlot($"pin:{pin.Id}", label, icon, pin, primary, matched.Select(m => m.Hwnd).ToList(), iconSize, dock.ShowRunningIndicator, prevScales);
         }
 
-        // ===== 3. UNPINNED RUNNING WINDOWS =====
+        // ===== 3. UNPINNED RUNNING WINDOWS (Standalone Edge/Chromium PWAs grouped independently by AppGroupKey!) =====
         var unpinnedRunning = running.Where(w => !claimedHwnds.Contains(w.Hwnd)).ToList();
         if (unpinnedRunning.Count > 0 && appPins.Count > 0)
         {
             DockItemsPanel.Children.Add(CreateDivider(iconSize));
         }
 
+        var emittedStandaloneGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var win in unpinnedRunning)
         {
-            var icon = win.Icon ?? _services.Windows.GetIconForPath(win.ExecutablePath, 128);
-            string label = string.IsNullOrWhiteSpace(win.Title) ? win.ProcessName : win.Title;
-            AddAppDockSlot($"hwnd:{win.Hwnd}", label, icon, null, win, new List<nint> { win.Hwnd }, iconSize, dock.ShowRunningIndicator, prevScales);
+            if (win.IsStandaloneApp && !string.IsNullOrWhiteSpace(win.AppGroupKey))
+            {
+                if (!emittedStandaloneGroups.Add(win.AppGroupKey)) continue;
+
+                var group = unpinnedRunning
+                    .Where(x => x.IsStandaloneApp && string.Equals(x.AppGroupKey, win.AppGroupKey, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                var primary = group.FirstOrDefault(x => x.IsActive) ?? group[0];
+
+                string iconSourcePath = !string.IsNullOrWhiteSpace(primary.RelaunchIconResource)
+                    ? primary.RelaunchIconResource
+                    : (!string.IsNullOrWhiteSpace(primary.AppUserModelId) ? $"shell:AppsFolder\\{primary.AppUserModelId}" : primary.ExecutablePath);
+                var icon = primary.Icon ?? _services.Windows.GetIconForPath(iconSourcePath, 128);
+
+                string label = !string.IsNullOrWhiteSpace(primary.AppDisplayName)
+                    ? (string.IsNullOrWhiteSpace(primary.Title) || string.Equals(primary.Title, primary.AppDisplayName, StringComparison.OrdinalIgnoreCase)
+                        ? primary.AppDisplayName
+                        : $"{primary.AppDisplayName} · {primary.Title}")
+                    : (string.IsNullOrWhiteSpace(primary.Title) ? primary.ProcessName : primary.Title);
+
+                AddAppDockSlot(
+                    $"app:{win.AppGroupKey.ToLowerInvariant()}",
+                    label,
+                    icon,
+                    null,
+                    primary,
+                    group.Select(x => x.Hwnd).ToList(),
+                    iconSize,
+                    dock.ShowRunningIndicator,
+                    prevScales);
+                continue;
+            }
+
+            var winIcon = win.Icon ?? _services.Windows.GetIconForPath(win.ExecutablePath, 128);
+            string winLabel = string.IsNullOrWhiteSpace(win.Title) ? win.ProcessName : win.Title;
+            AddAppDockSlot($"hwnd:{win.Hwnd}", winLabel, winIcon, null, win, new List<nint> { win.Hwnd }, iconSize, dock.ShowRunningIndicator, prevScales);
         }
 
         // ===== 4. SYSTEM SHORTCUTS (This PC + Recycle Bin) + RIGHT TAIL NATIVE TRAY VIEWER =====
@@ -377,20 +414,13 @@ public partial class DockWindow : Window
             return list;
         }
 
-        string pinExeName = string.IsNullOrWhiteSpace(pin.ExecutablePath)
-            ? string.Empty
-            : Path.GetFileNameWithoutExtension(pin.ExecutablePath);
-
         foreach (var w in running)
         {
             if (claimed.Contains(w.Hwnd)) continue;
-
-            bool isMatch =
-                (!string.IsNullOrEmpty(w.PinnedId) && string.Equals(w.PinnedId, pin.Id, StringComparison.OrdinalIgnoreCase)) ||
-                (!string.IsNullOrEmpty(pin.ExecutablePath) && string.Equals(w.ExecutablePath, pin.ExecutablePath, StringComparison.OrdinalIgnoreCase)) ||
-                (!string.IsNullOrEmpty(pinExeName) && string.Equals(w.ProcessName, pinExeName, StringComparison.OrdinalIgnoreCase));
-
-            if (isMatch) list.Add(w);
+            if (WindowIdentityHelper.IsPinnedAppMatch(pin, w))
+            {
+                list.Add(w);
+            }
         }
 
         return list;
@@ -735,22 +765,18 @@ public partial class DockWindow : Window
                 menu.Items.Add(minItem);
             }
 
-            if (slot.PinnedItem == null && !string.IsNullOrWhiteSpace(slot.PrimaryWindow.ExecutablePath))
+            if (slot.PinnedItem == null &&
+                (!string.IsNullOrWhiteSpace(slot.PrimaryWindow.ExecutablePath) || !string.IsNullOrWhiteSpace(slot.PrimaryWindow.AppUserModelId)))
             {
                 var pinItem = new MenuItem { Header = "固定到 Dock", Style = itemStyle };
                 pinItem.Click += (_, _) =>
                 {
-                    var win = slot.PrimaryWindow;
+                    var candidate = BuildPinnedItemFromWindow(slot.PrimaryWindow);
                     _services.Config.Update(cfg =>
                     {
-                        if (!cfg.Dock.PinnedApps.Any(p => string.Equals(p.ExecutablePath, win.ExecutablePath, StringComparison.OrdinalIgnoreCase)))
+                        if (!cfg.Dock.PinnedApps.Any(p => IsSamePinnedIdentity(p, candidate)))
                         {
-                            cfg.Dock.PinnedApps.Add(new PinnedAppItem
-                            {
-                                Name = string.IsNullOrWhiteSpace(win.ProcessName) ? win.Title : win.ProcessName,
-                                ExecutablePath = win.ExecutablePath,
-                                Kind = PinnedItemKind.App
-                            });
+                            cfg.Dock.PinnedApps.Add(candidate);
                         }
                     });
                 };
@@ -786,6 +812,88 @@ public partial class DockWindow : Window
         var dockSettings = new MenuItem { Header = "Dock 设置...", Style = itemStyle };
         dockSettings.Click += (_, _) => _services.Shell.OpenSettings(SettingsTab.Dock);
         menu.Items.Add(dockSettings);
+    }
+
+    private static PinnedAppItem BuildPinnedItemFromWindow(WindowItem win)
+    {
+        string displayName = !string.IsNullOrWhiteSpace(win.AppDisplayName)
+            ? win.AppDisplayName
+            : (!string.IsNullOrWhiteSpace(win.Title) ? win.Title : win.ProcessName);
+
+        if (win.IsStandaloneApp)
+        {
+            // Win11 MSIX Edge/Chromium PWA (e.g. muse.ai-B8452CE7_...!App)
+            if (!string.IsNullOrWhiteSpace(win.AppUserModelId) && win.AppUserModelId.Contains('!'))
+            {
+                string appsFolderPath = $"shell:AppsFolder\\{win.AppUserModelId}";
+                return new PinnedAppItem
+                {
+                    Name = displayName,
+                    ExecutablePath = appsFolderPath,
+                    AppUserModelId = win.AppUserModelId,
+                    IconPath = !string.IsNullOrWhiteSpace(win.RelaunchIconResource) ? win.RelaunchIconResource : appsFolderPath,
+                    Kind = PinnedItemKind.App
+                };
+            }
+
+            // Classic Chromium/Edge --app-id= / RelaunchCommand PWA
+            if (WindowIdentityHelper.TrySplitCommandLine(win.RelaunchCommand, out string rExe, out string? rArgs))
+            {
+                return new PinnedAppItem
+                {
+                    Name = displayName,
+                    ExecutablePath = rExe,
+                    Arguments = rArgs,
+                    AppUserModelId = win.AppUserModelId,
+                    IconPath = !string.IsNullOrWhiteSpace(win.RelaunchIconResource)
+                        ? win.RelaunchIconResource
+                        : (!string.IsNullOrWhiteSpace(win.AppUserModelId) ? $"shell:AppsFolder\\{win.AppUserModelId}" : null),
+                    Kind = PinnedItemKind.App
+                };
+            }
+
+            if (!string.IsNullOrWhiteSpace(win.AppUserModelId))
+            {
+                string appsFolderPath = $"shell:AppsFolder\\{win.AppUserModelId}";
+                return new PinnedAppItem
+                {
+                    Name = displayName,
+                    ExecutablePath = appsFolderPath,
+                    AppUserModelId = win.AppUserModelId,
+                    IconPath = !string.IsNullOrWhiteSpace(win.RelaunchIconResource) ? win.RelaunchIconResource : appsFolderPath,
+                    Kind = PinnedItemKind.App
+                };
+            }
+        }
+
+        return new PinnedAppItem
+        {
+            Name = string.IsNullOrWhiteSpace(win.AppDisplayName)
+                ? (string.IsNullOrWhiteSpace(win.ProcessName) ? win.Title : win.ProcessName)
+                : win.AppDisplayName,
+            ExecutablePath = win.ExecutablePath,
+            Kind = PinnedItemKind.App
+        };
+    }
+
+    private static bool IsSamePinnedIdentity(PinnedAppItem existing, PinnedAppItem candidate)
+    {
+        string? existingAumid = WindowIdentityHelper.GetEffectivePinAumid(existing);
+        string? candidateAumid = WindowIdentityHelper.GetEffectivePinAumid(candidate);
+        if (!string.IsNullOrWhiteSpace(existingAumid) || !string.IsNullOrWhiteSpace(candidateAumid))
+        {
+            return string.Equals(existingAumid, candidateAumid, StringComparison.OrdinalIgnoreCase);
+        }
+
+        string? existingAppId = WindowIdentityHelper.ExtractChromiumAppId(existing.Arguments);
+        string? candidateAppId = WindowIdentityHelper.ExtractChromiumAppId(candidate.Arguments);
+        if (!string.IsNullOrWhiteSpace(existingAppId) || !string.IsNullOrWhiteSpace(candidateAppId))
+        {
+            return string.Equals(existingAppId, candidateAppId, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return string.Equals(existing.ExecutablePath, candidate.ExecutablePath, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(existing.Arguments ?? string.Empty, candidate.Arguments ?? string.Empty, StringComparison.OrdinalIgnoreCase);
     }
 
     // ==================== Wave Magnification & Bounce Physics (0.00% CPU when idle!) ====================

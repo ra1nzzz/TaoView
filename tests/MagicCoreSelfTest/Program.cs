@@ -362,6 +362,122 @@ try
         return renderedOk && renderEx is null;
     });
 
+    // 7. Edge PWA / Standalone App Identity, Grouping, Pin Matching & Icon Resource Parsing (#180-#183)
+    {
+        string edgeExe = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+        var edgePin = new PinnedAppItem
+        {
+            Id = "pin-edge",
+            Name = "Microsoft Edge",
+            ExecutablePath = edgeExe,
+            Kind = PinnedItemKind.App
+        };
+
+        // 7a. Win11 MSIX Edge PWA ("Muse") shares msedge.exe but has "!App" AUMID -> MUST be standalone & NOT match pin-edge!
+        var museId = TaoView.Native.WindowIdentityHelper.ClassifyIdentity(
+            "msedge", edgeExe, "muse.ai-B8452CE7_e417885h3ma38!App", null, null, null);
+        var museWin = new WindowItem
+        {
+            Hwnd = 1001,
+            ProcessName = "msedge",
+            ExecutablePath = edgeExe,
+            Title = "Muse",
+            AppUserModelId = museId.AppUserModelId,
+            IsStandaloneApp = museId.IsStandaloneApp,
+            AppGroupKey = museId.AppGroupKey
+        };
+        Check("Win11 MSIX Edge PWA classified standalone & isolated from pin-edge",
+            museId.IsStandaloneApp &&
+            museId.AppGroupKey == "aumid:muse.ai-B8452CE7_e417885h3ma38!App" &&
+            !TaoView.Native.WindowIdentityHelper.IsPinnedAppMatch(edgePin, museWin));
+
+        // 7b. Normal Edge browser window (AUMID="MSEdge") -> NOT standalone & STILL matches pin-edge!
+        var normalEdgeId = TaoView.Native.WindowIdentityHelper.ClassifyIdentity(
+            "msedge", edgeExe, "MSEdge", $"\"{edgeExe}\" --profile-directory=Default", @"C:\Edge Profile.ico,0", "个人 - Edge");
+        var normalEdgeWin = new WindowItem
+        {
+            Hwnd = 1002,
+            ProcessName = "msedge",
+            ExecutablePath = edgeExe,
+            Title = "New Tab - Microsoft Edge",
+            AppUserModelId = normalEdgeId.AppUserModelId,
+            RelaunchCommand = normalEdgeId.RelaunchCommand,
+            IsStandaloneApp = normalEdgeId.IsStandaloneApp,
+            AppGroupKey = normalEdgeId.AppGroupKey
+        };
+        Check("Normal Edge browser still matches pin-edge",
+            !normalEdgeId.IsStandaloneApp &&
+            TaoView.Native.WindowIdentityHelper.IsPinnedAppMatch(edgePin, normalEdgeWin));
+
+        // 7c. Classic --app-id= Edge PWA -> standalone, does NOT match pin-edge, DOES match its own pinned item!
+        var classicId = TaoView.Native.WindowIdentityHelper.ClassifyIdentity(
+            "msedge", edgeExe, "MSEdge._crx_abcdef123456",
+            "\"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge_proxy.exe\" --profile-directory=Default --app-id=abcdef123456",
+            @"C:\Users\demo\app.ico,0", "MyWebApp");
+        var classicWin = new WindowItem
+        {
+            Hwnd = 1003,
+            ProcessName = "msedge",
+            ExecutablePath = edgeExe,
+            AppUserModelId = classicId.AppUserModelId,
+            RelaunchCommand = classicId.RelaunchCommand,
+            IsStandaloneApp = classicId.IsStandaloneApp,
+            AppGroupKey = classicId.AppGroupKey
+        };
+        var musePin = new PinnedAppItem
+        {
+            Id = "pin-muse",
+            Name = "Muse",
+            ExecutablePath = "shell:AppsFolder\\muse.ai-B8452CE7_e417885h3ma38!App",
+            AppUserModelId = "muse.ai-B8452CE7_e417885h3ma38!App",
+            Kind = PinnedItemKind.App
+        };
+        var classicPin = new PinnedAppItem
+        {
+            Id = "pin-classic",
+            Name = "MyWebApp",
+            ExecutablePath = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge_proxy.exe",
+            Arguments = "--profile-directory=Default --app-id=abcdef123456",
+            AppUserModelId = "MSEdge._crx_abcdef123456",
+            Kind = PinnedItemKind.App
+        };
+        Check("Dedicated PWA pins match only their own PWA & never cross-match Edge",
+            classicId.IsStandaloneApp &&
+            !TaoView.Native.WindowIdentityHelper.IsPinnedAppMatch(edgePin, classicWin) &&
+            TaoView.Native.WindowIdentityHelper.IsPinnedAppMatch(musePin, museWin) &&
+            !TaoView.Native.WindowIdentityHelper.IsPinnedAppMatch(musePin, normalEdgeWin) &&
+            TaoView.Native.WindowIdentityHelper.IsPinnedAppMatch(classicPin, classicWin));
+
+        // 7d. Icon resource spec & command line parser
+        Check("Icon resource parser handles path,index and quotes",
+            TaoView.Native.IconExtractor.TryParseIconResourceSpec("\"@C:\\Apps\\muse.ico\", 0", out var p1, out var i1) &&
+            i1 == 0 && string.Equals(p1, @"C:\Apps\muse.ico", StringComparison.OrdinalIgnoreCase) &&
+            TaoView.Native.WindowIdentityHelper.TrySplitCommandLine("\"C:\\Program Files\\msedge_proxy.exe\" --profile-directory=Default --app-id=xyz", out var cExe, out var cArgs) &&
+            cExe == @"C:\Program Files\msedge_proxy.exe" && cArgs.Contains("--app-id=xyz"));
+
+        // 7e. Live MTA IShellItemImageFactory + GetDIBits BGRA32 extraction check (built-in Win11 MSIX Calculator/Settings)
+        await CheckAsync("MTA IShellItemImageFactory extracts frozen BGRA32 icon & clean display name", () => Task.Run(() =>
+        {
+            var extractor = new TaoView.Native.IconExtractor();
+            string[] probeAumids =
+            {
+                "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+                "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"
+            };
+            foreach (string aumid in probeAumids)
+            {
+                var img = extractor.ExtractAppUserModelIcon(aumid, 128);
+                var name = extractor.GetAppUserModelDisplayName(aumid);
+                if (img is System.Windows.Media.Imaging.BitmapSource bs && bs.IsFrozen && bs.PixelWidth == 128 && !string.IsNullOrWhiteSpace(name))
+                {
+                    Console.WriteLine($"  [Info] shell:AppsFolder live probe OK: {aumid} -> \"{name}\" ({bs.PixelWidth}x{bs.PixelHeight}, {bs.Format})");
+                    return true;
+                }
+            }
+            return false;
+        }));
+    }
+
     widgetService.Dispose();
     agentService.Dispose();
 }

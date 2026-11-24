@@ -147,6 +147,7 @@ public sealed class PinnedAppItem
     public string? Arguments { get; set; }
     public PinnedItemKind Kind { get; set; } = PinnedItemKind.App;
     public string? IconPath { get; set; }
+    public string? AppUserModelId { get; set; }
 }
 
 public sealed class WidgetsSettings
