@@ -119,6 +119,10 @@ public sealed class TopBarSettings
     public bool ShowImeIndicator { get; set; } = true;
     public bool ShowSystemStats { get; set; } = true;
     public bool ShowVolume { get; set; } = true;
+    public bool ShowNetwork { get; set; } = true;
+    public bool ShowBluetooth { get; set; } = true;
+    public bool ShowQuickPanel { get; set; } = true;
+    public bool ShowNotifications { get; set; } = true;
     public bool ShowClock { get; set; } = true;
     public bool ClockShowSeconds { get; set; } = false;
     public bool Clock24Hour { get; set; } = true;

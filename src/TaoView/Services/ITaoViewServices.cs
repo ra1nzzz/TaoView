@@ -15,6 +15,7 @@ public interface ITaoViewServices
     IDesktopItemsService DesktopItems { get; }
     ITrayService Tray { get; }
     ISystemMonitorService SystemMonitor { get; }
+    ITopBarStatusService TopBarStatus { get; }
     IGenieService Genie { get; }
     IWeatherService Weather { get; }
     IHerdrService Herdr { get; }
@@ -47,6 +48,7 @@ public interface IWindowTrackerService
     void MinimizeWindow(nint hwnd, Rect? dockIconScreenRectDip = null);
     void RestoreWindow(nint hwnd, Rect? dockIconScreenRectDip = null);
     void CloseWindow(nint hwnd);
+    void QuitRunningWindows(IReadOnlyList<nint> hwnds, bool isStandaloneApp = false);
     void LaunchApp(string executablePath, string? arguments = null);
     void OpenSystemShortcut(PinnedItemKind kind);
     PinnedAppItem? PickApplicationExecutable();
@@ -115,6 +117,25 @@ public interface ISystemMonitorService
     Task<CleanupResult> OptimizeMemoryAsync();
     Task<CleanupResult> CleanDiskAsync();
     void OpenStorageSense();
+}
+
+public interface ITopBarStatusService
+{
+    TopBarStatusSnapshot Latest { get; }
+    event Action<TopBarStatusSnapshot>? StatusUpdated;
+
+    Task<TopBarStatusSnapshot> RefreshAsync(bool includeBrightness = false, CancellationToken ct = default);
+    Task<TopBarBluetoothSnapshot> RefreshBluetoothAsync(CancellationToken ct = default);
+    Task<bool> ToggleBluetoothRadioAsync(CancellationToken ct = default);
+    Task<TopBarBrightnessSnapshot> ProbeBrightnessAsync(CancellationToken ct = default);
+    void SetBrightness(int percent);
+
+    void OpenNotificationCenter();
+    void OpenQuickSettings();
+    void OpenAvailableNetworks();
+    void OpenScreenClip();
+    void LockScreen();
+    void OpenSettingsUri(string msSettingsUri);
 }
 
 public interface IGenieService

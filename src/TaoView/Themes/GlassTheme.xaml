@@ -636,6 +636,41 @@
         </Setter>
     </Style>
 
+    <Style x:Key="TaoDangerMenuItemStyle" TargetType="MenuItem" BasedOn="{StaticResource TaoMenuItemStyle}">
+        <Setter Property="Foreground" Value="#FF8589" />
+        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="MenuItem">
+                    <Border x:Name="Bd" Background="Transparent" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter ContentSource="Header" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#3AE5484D" />
+                            <Setter Property="Foreground" Value="#FFE8E9" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.42" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="TaoMenuSeparatorStyle" TargetType="Separator">
+        <Setter Property="Margin" Value="8,4" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Separator">
+                    <Border Height="1" Background="#22FFFFFF" SnapsToDevicePixels="True" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- ==================== Thin Sleek ScrollBar (Implicit Global Dark Glass Style) ==================== -->
     <Style x:Key="TaoThinScrollBarStyle" TargetType="ScrollBar">
         <Setter Property="Background" Value="Transparent" />

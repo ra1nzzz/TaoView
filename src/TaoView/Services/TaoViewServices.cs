@@ -26,6 +26,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     private readonly DesktopItemsService _desktopItemsService;
     private readonly SystemTrayService _systemTrayService;
     private readonly SystemMonitorService _systemMonitorService;
+    private readonly TopBarStatusService _topBarStatusService;
     private readonly WeatherService _weatherService;
     private readonly HerdrService _herdrService;
     private readonly CodingTokenUsageService _codingTokenUsageService;
@@ -42,6 +43,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     public IDesktopItemsService DesktopItems => _desktopItemsService;
     public ITrayService Tray => _systemTrayService;
     public ISystemMonitorService SystemMonitor => _systemMonitorService;
+    public ITopBarStatusService TopBarStatus => _topBarStatusService;
     public IGenieService Genie => _genieService;
     public IWeatherService Weather => _weatherService;
     public IHerdrService Herdr => _herdrService;
@@ -108,6 +110,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
 
         _desktopItemsService = new DesktopItemsService(_configService, _iconExtractor);
         _systemMonitorService = new SystemMonitorService(_configService, _metricsCollector, _windowEnumerator);
+        _topBarStatusService = new TopBarStatusService(_taskbar);
         _weatherService = new WeatherService();
         _herdrService = new HerdrService(_configService);
         _codingTokenUsageService = new CodingTokenUsageService(_configService);
@@ -146,6 +149,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _systemTrayService.Dispose();
         _windowTrackerService.Dispose();
         _desktopItemsService.Dispose();
+        _topBarStatusService.Dispose();
         _systemMonitorService.Dispose();
         _shellCoordinator.Dispose();
         _genieService.Dispose();

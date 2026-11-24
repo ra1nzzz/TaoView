@@ -1,7 +1,9 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using TaoView.Controls;
 using TaoView.Models;
@@ -11,6 +13,7 @@ using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
 using Color = System.Windows.Media.Color;
 using HorizontalAlignment = System.Windows.HorizontalAlignment;
+using Orientation = System.Windows.Controls.Orientation;
 
 namespace TaoView.Views;
 
@@ -22,15 +25,28 @@ public partial class TopBarWindow : Window
     private string _lastTimeText = string.Empty;
     private string _lastDateText = string.Empty;
     private bool _isSyncingVolumeSlider;
+    private bool _isSyncingBrightnessSlider;
     private int _currentVolume = 50;
+    private int _currentBrightness = 100;
+    private TopBarStatusSnapshot _latestTopBarStatus = new();
 
     private static readonly Brush TodayCellBg = FreezeBrush(Color.FromArgb(0x61, 0xFF, 0xFF, 0xFF));
     private static readonly Brush TodayCellBorder = FreezeBrush(Color.FromArgb(0x88, 0x3D, 0x7F, 0xFF));
     private static readonly Brush OtherMonthFg = FreezeBrush(Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF));
     private static readonly Brush PrimaryFg = FreezeBrush(Color.FromRgb(0xFF, 0xFF, 0xFF));
+    private static readonly Brush SoftWhiteFg = FreezeBrush(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF));
     private static readonly Brush SecondaryFg = FreezeBrush(Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF));
     private static readonly Brush MutedFg = FreezeBrush(Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF));
     private static readonly Brush AccentFg = FreezeBrush(Color.FromRgb(0x3D, 0x7F, 0xFF));
+    private static readonly Brush AccentLightFg = FreezeBrush(Color.FromRgb(0x59, 0xA4, 0xFF));
+    private static readonly Brush AccentTintBg = FreezeBrush(Color.FromArgb(0x28, 0x3D, 0x7F, 0xFF));
+    private static readonly Brush AccentTileBg = FreezeBrush(Color.FromArgb(0x24, 0x3D, 0x7F, 0xFF));
+    private static readonly Brush AccentTileBorder = FreezeBrush(Color.FromArgb(0x66, 0x3D, 0x7F, 0xFF));
+    private static readonly Brush MintFg = FreezeBrush(Color.FromRgb(0x3A, 0xD2, 0x9F));
+    private static readonly Brush MintTintBg = FreezeBrush(Color.FromArgb(0x24, 0x3A, 0xD2, 0x9F));
+    private static readonly Brush SubtleBg = FreezeBrush(Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush SubtleRowBg = FreezeBrush(Color.FromArgb(0x0E, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush SubtleBorder = FreezeBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF));
     private static readonly Brush WarnFg = FreezeBrush(Color.FromRgb(0xF2, 0xBE, 0x00));
     private static readonly Brush DangerFg = FreezeBrush(Color.FromRgb(0xE5, 0x48, 0x4D));
 
@@ -50,11 +66,13 @@ public partial class TopBarWindow : Window
         ApplyDisplayBounds(_services.Shell.PrimaryDisplay);
         ApplyConfig(_services.Config.Current);
         ApplyMetrics(_services.SystemMonitor.Latest);
+        ApplyTopBarStatus(_services.TopBarStatus.Latest);
         ApplyActiveWindowIcon(_services.Windows.RunningWindows);
         UpdateClock();
 
         _services.Config.ConfigChanged += OnConfigChanged;
         _services.SystemMonitor.MetricsUpdated += OnMetricsUpdated;
+        _services.TopBarStatus.StatusUpdated += OnTopBarStatusUpdated;
         _services.Windows.WindowsChanged += OnWindowsChanged;
         _services.Shell.PrimaryDisplayChanged += OnPrimaryDisplayChanged;
         _services.Shell.StatusChanged += OnStatusChanged;
@@ -78,6 +96,7 @@ public partial class TopBarWindow : Window
         HubFluidOrb.IsAnimating = false;
         _services.Config.ConfigChanged -= OnConfigChanged;
         _services.SystemMonitor.MetricsUpdated -= OnMetricsUpdated;
+        _services.TopBarStatus.StatusUpdated -= OnTopBarStatusUpdated;
         _services.Windows.WindowsChanged -= OnWindowsChanged;
         _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
         _services.Shell.StatusChanged -= OnStatusChanged;
@@ -86,6 +105,7 @@ public partial class TopBarWindow : Window
 
     private void OnConfigChanged(TaoViewConfig cfg) => Dispatcher.BeginInvoke(() => ApplyConfig(cfg));
     private void OnMetricsUpdated(SystemMetrics m) => Dispatcher.BeginInvoke(() => ApplyMetrics(m));
+    private void OnTopBarStatusUpdated(TopBarStatusSnapshot snap) => Dispatcher.BeginInvoke(() => ApplyTopBarStatus(snap));
     private void OnWindowsChanged(IReadOnlyList<WindowItem> wins) => Dispatcher.BeginInvoke(() => ApplyActiveWindowIcon(wins));
     private void OnPrimaryDisplayChanged(DisplayInfo info) => Dispatcher.BeginInvoke(() => ApplyDisplayBounds(info));
     private void OnStatusChanged(AppRuntimeStatus status) => Dispatcher.BeginInvoke(() => UpdateStatusHints(status));
@@ -119,8 +139,14 @@ public partial class TopBarWindow : Window
         ActiveWinDivider.Visibility = tb.ShowActiveWindow ? Visibility.Visible : Visibility.Collapsed;
         ClockButton.Visibility = tb.ShowClock ? Visibility.Visible : Visibility.Collapsed;
         SystemStatsButton.Visibility = tb.ShowSystemStats ? Visibility.Visible : Visibility.Collapsed;
+        NetworkButton.Visibility = tb.ShowNetwork ? Visibility.Visible : Visibility.Collapsed;
+        BluetoothButton.Visibility = tb.ShowBluetooth ? Visibility.Visible : Visibility.Collapsed;
         VolumeButton.Visibility = tb.ShowVolume ? Visibility.Visible : Visibility.Collapsed;
         ImeButton.Visibility = tb.ShowImeIndicator ? Visibility.Visible : Visibility.Collapsed;
+        QuickPanelButton.Visibility = tb.ShowQuickPanel ? Visibility.Visible : Visibility.Collapsed;
+        NotificationButton.Visibility = tb.ShowNotifications ? Visibility.Visible : Visibility.Collapsed;
+        // Keep SettingsButton visible only as a fallback when QuickPanel is disabled so the top bar stays sleek
+        SettingsButton.Visibility = tb.ShowQuickPanel ? Visibility.Collapsed : Visibility.Visible;
 
         // Module dock MorphIcons (zero layout jump)
         WallpaperMorphIcon.IconName = cfg.Wallpaper.Enabled ? "Pause" : "Play";
@@ -164,18 +190,340 @@ public partial class TopBarWindow : Window
 
         VolumeMorphIcon.IconName = volIcon;
         PopupVolumeMorphIcon.IconName = volIcon;
+        QpVolumeMorphIcon.IconName = volIcon;
         VolumePercentText.Text = m.IsMuted ? "静音" : $"{m.VolumePercent}%";
 
         PopupVolumeLabel.Text = $"{m.VolumePercent}%";
-        if (!VolumeSlider.IsMouseCaptureWithin)
+        QpVolumeLabel.Text = m.IsMuted ? "静音" : $"{m.VolumePercent}%";
+        if (!VolumeSlider.IsMouseCaptureWithin && !QpVolumeSlider.IsMouseCaptureWithin)
         {
             _isSyncingVolumeSlider = true;
             VolumeSlider.Value = m.VolumePercent;
+            QpVolumeSlider.Value = m.VolumePercent;
             _isSyncingVolumeSlider = false;
         }
 
         ImeTextBlock.Text = string.IsNullOrWhiteSpace(m.Ime.ShortLabel) ? "EN" : m.Ime.ShortLabel;
     }
+
+    private void ApplyTopBarStatus(TopBarStatusSnapshot snap)
+    {
+        _latestTopBarStatus = snap;
+
+        // 1. Network icon & tooltip
+        var net = snap.Network;
+        string netIcon = net.PrimaryKind switch
+        {
+            TopBarNetworkKind.Ethernet => "Ethernet",
+            TopBarNetworkKind.Wifi => "Wifi",
+            _ => "WifiOff"
+        };
+        NetworkMorphIcon.IconName = netIcon;
+        NetworkMorphIcon.Foreground = net.IsConnected ? SoftWhiteFg : MutedFg;
+        NetworkVpnDot.Visibility = net.HasVpnTunnel ? Visibility.Visible : Visibility.Collapsed;
+
+        string netTip = net.IsConnected
+            ? (string.IsNullOrWhiteSpace(net.Ipv4Address) ? net.SummaryText : $"{net.SummaryText} · {net.Ipv4Address}")
+            : "网络未连接";
+        if (net.HasVpnTunnel && !string.IsNullOrWhiteSpace(net.VpnName))
+            netTip += $" · {net.VpnName}";
+        NetworkButton.ToolTip = netTip;
+
+        // 2. Bluetooth icon & tooltip
+        var bt = snap.Bluetooth;
+        BluetoothMorphIcon.Foreground = bt.IsEnabled
+            ? (bt.ConnectedCount > 0 ? AccentLightFg : SoftWhiteFg)
+            : MutedFg;
+        BluetoothConnectedDot.Visibility = (bt.IsEnabled && bt.ConnectedCount > 0) ? Visibility.Visible : Visibility.Collapsed;
+        BluetoothButton.ToolTip = bt.SummaryText;
+
+        // 3. Notification bell icon, dot & tooltip
+        var notif = snap.Notifications;
+        NotificationMorphIcon.IconName = notif.IsDoNotDisturb ? "Moon" : "Bell";
+        NotificationMorphIcon.Foreground = notif.IsDoNotDisturb ? SecondaryFg : SoftWhiteFg;
+        if (notif.UnreadCount > 0)
+        {
+            NotificationBadgeDot.Fill = AccentFg;
+            NotificationBadgeDot.Visibility = Visibility.Visible;
+        }
+        else if (notif.IsDoNotDisturb)
+        {
+            NotificationBadgeDot.Fill = WarnFg;
+            NotificationBadgeDot.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            NotificationBadgeDot.Visibility = Visibility.Collapsed;
+        }
+        NotificationButton.ToolTip = string.IsNullOrWhiteSpace(notif.SummaryText) ? "通知中心" : notif.SummaryText;
+
+        // 4. Refresh open popups in-place
+        if (NetworkPopup.IsOpen) RenderNetworkPopup(net);
+        if (BluetoothPopup.IsOpen) RenderBluetoothPopup(bt);
+        if (QuickPanelPopup.IsOpen) RenderQuickPanel(snap);
+    }
+
+    private void RenderNetworkPopup(TopBarNetworkSnapshot net)
+    {
+        bool connected = net.IsConnected;
+        NetStatusBadge.Background = connected ? MintTintBg : SubtleBg;
+        NetStatusBadgeText.Text = connected ? "已连接" : "未连接";
+        NetStatusBadgeText.Foreground = connected ? MintFg : SecondaryFg;
+
+        NetPopupIcon.IconName = net.PrimaryKind switch
+        {
+            TopBarNetworkKind.Ethernet => "Ethernet",
+            TopBarNetworkKind.Wifi => "Wifi",
+            _ => "WifiOff"
+        };
+        NetPopupIcon.Foreground = connected ? AccentLightFg : MutedFg;
+        NetPrimaryIconBg.Background = connected ? AccentTintBg : SubtleBg;
+        NetLiveDot.Fill = connected ? MintFg : MutedFg;
+
+        NetPrimaryNameText.Text = string.IsNullOrWhiteSpace(net.PrimaryName) ? (connected ? "已连接" : "未连接") : net.PrimaryName;
+
+        var metaParts = new List<string>(3);
+        if (!string.IsNullOrWhiteSpace(net.Ipv4Address)) metaParts.Add(net.Ipv4Address);
+        if (net.PrimaryKind == TopBarNetworkKind.Wifi && net.WifiSignalPercent >= 0) metaParts.Add($"信号 {net.WifiSignalPercent}%");
+        if (net.SpeedMbps > 0) metaParts.Add(net.SpeedMbps >= 1000 ? $"{net.SpeedMbps / 1000.0:0.#} Gbps" : $"{net.SpeedMbps} Mbps");
+        NetPrimaryMetaText.Text = metaParts.Count > 0 ? string.Join(" · ", metaParts) : (net.AdapterDescription ?? string.Empty);
+
+        if (net.HasVpnTunnel)
+        {
+            NetVpnText.Text = string.IsNullOrWhiteSpace(net.VpnName) ? "虚拟隧道已连接" : $"隧道 · {net.VpnName}";
+            NetVpnRow.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            NetVpnRow.Visibility = Visibility.Collapsed;
+        }
+
+        NetExtraAdaptersPanel.Children.Clear();
+        if (net.ActiveAdapters.Count > 1)
+        {
+            foreach (var adapter in net.ActiveAdapters.Skip(1).Take(3))
+            {
+                var label = !string.IsNullOrWhiteSpace(adapter.Ssid) ? adapter.Ssid : adapter.Name;
+                var info = string.IsNullOrWhiteSpace(adapter.Ipv4Address) ? "" : adapter.Ipv4Address;
+                var dp = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
+                if (!string.IsNullOrEmpty(info))
+                {
+                    var ipTb = new TextBlock
+                    {
+                        Text = info,
+                        FontSize = 10.5,
+                        Foreground = MutedFg,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    Typography.SetNumeralAlignment(ipTb, FontNumeralAlignment.Tabular);
+                    DockPanel.SetDock(ipTb, Dock.Right);
+                    dp.Children.Add(ipTb);
+                }
+                dp.Children.Add(new TextBlock
+                {
+                    Text = label,
+                    FontSize = 11,
+                    Foreground = SecondaryFg,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 8, 0)
+                });
+                NetExtraAdaptersPanel.Children.Add(dp);
+            }
+            NetExtraAdaptersPanel.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            NetExtraAdaptersPanel.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void RenderBluetoothPopup(TopBarBluetoothSnapshot bt)
+    {
+        if (!bt.HasAdapter)
+        {
+            BtStatusBadge.Background = SubtleBg;
+            BtStatusBadgeText.Text = "未检测到";
+            BtStatusBadgeText.Foreground = MutedFg;
+            BtRadioToggle.Visibility = Visibility.Collapsed;
+
+            BtStateBannerText.Text = "未检测到蓝牙设备";
+            BtBannerOpenSettingsBtn.Visibility = Visibility.Collapsed;
+            BtStateBanner.Visibility = Visibility.Visible;
+        }
+        else if (!bt.IsEnabled)
+        {
+            BtStatusBadge.Background = SubtleBg;
+            BtStatusBadgeText.Text = "已关闭";
+            BtStatusBadgeText.Foreground = SecondaryFg;
+            BtRadioToggle.Visibility = bt.CanToggleRadio ? Visibility.Visible : Visibility.Collapsed;
+            BtRadioToggle.IsChecked = false;
+
+            BtStateBannerText.Text = "蓝牙已关闭";
+            BtBannerOpenSettingsBtn.Visibility = bt.CanToggleRadio ? Visibility.Collapsed : Visibility.Visible;
+            BtStateBanner.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            BtStatusBadge.Background = bt.ConnectedCount > 0 ? MintTintBg : AccentTintBg;
+            BtStatusBadgeText.Text = bt.ConnectedCount > 0 ? $"已连接 {bt.ConnectedCount}" : "已开启";
+            BtStatusBadgeText.Foreground = bt.ConnectedCount > 0 ? MintFg : AccentLightFg;
+            BtRadioToggle.Visibility = bt.CanToggleRadio ? Visibility.Visible : Visibility.Collapsed;
+            BtRadioToggle.IsChecked = true;
+            BtStateBanner.Visibility = Visibility.Collapsed;
+        }
+
+        BtDevicesPanel.Children.Clear();
+        if (bt.Devices.Count == 0)
+        {
+            if (bt.HasAdapter)
+            {
+                BtDevicesPanel.Children.Add(new TextBlock
+                {
+                    Text = "暂无已配对设备",
+                    FontSize = 11.5,
+                    Foreground = MutedFg,
+                    Margin = new Thickness(4, 6, 4, 4)
+                });
+            }
+            return;
+        }
+
+        foreach (var dev in bt.Devices.Take(10))
+        {
+            var row = new Border
+            {
+                Background = dev.IsConnected ? AccentTileBg : SubtleRowBg,
+                BorderBrush = dev.IsConnected ? AccentTileBorder : SubtleBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var icon = new MorphIcon
+            {
+                IconName = MapBluetoothDeviceIcon(dev.Kind),
+                IconSize = 14,
+                Foreground = dev.IsConnected ? AccentLightFg : SecondaryFg,
+                Margin = new Thickness(0, 0, 9, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(icon, 0);
+            grid.Children.Add(icon);
+
+            var nameTb = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(dev.Name) ? dev.Address : dev.Name,
+                ToolTip = dev.Name,
+                FontSize = 12,
+                FontWeight = dev.IsConnected ? FontWeights.Medium : FontWeights.Normal,
+                Foreground = dev.IsConnected ? PrimaryFg : SoftWhiteFg,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            Grid.SetColumn(nameTb, 1);
+            grid.Children.Add(nameTb);
+
+            var statePanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (dev.IsConnected)
+            {
+                statePanel.Children.Add(new Ellipse
+                {
+                    Width = 6,
+                    Height = 6,
+                    Fill = MintFg,
+                    Margin = new Thickness(0, 0, 5, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                statePanel.Children.Add(new TextBlock
+                {
+                    Text = "已连接",
+                    FontSize = 10.5,
+                    Foreground = MintFg,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            else
+            {
+                statePanel.Children.Add(new TextBlock
+                {
+                    Text = "已配对",
+                    FontSize = 10.5,
+                    Foreground = MutedFg,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            Grid.SetColumn(statePanel, 2);
+            grid.Children.Add(statePanel);
+
+            row.Child = grid;
+            BtDevicesPanel.Children.Add(row);
+        }
+    }
+
+    private void RenderQuickPanel(TopBarStatusSnapshot snap)
+    {
+        // Network tile
+        var net = snap.Network;
+        QpNetIcon.IconName = net.PrimaryKind switch
+        {
+            TopBarNetworkKind.Ethernet => "Ethernet",
+            TopBarNetworkKind.Wifi => "Wifi",
+            _ => "WifiOff"
+        };
+        QpNetIcon.Foreground = net.IsConnected ? AccentLightFg : MutedFg;
+        QpNetIconBg.Background = net.IsConnected ? AccentTintBg : SubtleBg;
+        QpNetTile.Background = net.IsConnected ? AccentTileBg : SubtleBg;
+        QpNetTile.BorderBrush = net.IsConnected ? AccentTileBorder : SubtleBorder;
+        QpNetSubText.Text = net.IsConnected ? net.PrimaryName : "未连接";
+
+        // Bluetooth tile
+        var bt = snap.Bluetooth;
+        QpBtIcon.Foreground = bt.IsEnabled ? AccentLightFg : MutedFg;
+        QpBtIconBg.Background = bt.IsEnabled ? AccentTintBg : SubtleBg;
+        QpBtTile.Background = bt.IsEnabled ? AccentTileBg : SubtleBg;
+        QpBtTile.BorderBrush = bt.IsEnabled ? AccentTileBorder : SubtleBorder;
+        QpBtSubText.Text = !bt.HasAdapter
+            ? "未检测到"
+            : (!bt.IsEnabled ? "已关闭" : (bt.ConnectedCount > 0 ? $"已连接 {bt.ConnectedCount} 台" : "已开启"));
+
+        // Brightness slider (shown ONLY when real hardware brightness interface is detected)
+        var br = snap.Brightness;
+        if (br.IsSupported)
+        {
+            QpBrightnessCard.Visibility = Visibility.Visible;
+            _currentBrightness = Math.Clamp(br.Percent, 0, 100);
+            QpBrightnessLabel.Text = $"{_currentBrightness}%";
+            if (!QpBrightnessSlider.IsMouseCaptureWithin)
+            {
+                _isSyncingBrightnessSlider = true;
+                QpBrightnessSlider.Value = _currentBrightness;
+                _isSyncingBrightnessSlider = false;
+            }
+        }
+        else
+        {
+            QpBrightnessCard.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private static string MapBluetoothDeviceIcon(BluetoothDeviceKind kind) => kind switch
+    {
+        BluetoothDeviceKind.Audio => "Headphones",
+        BluetoothDeviceKind.Keyboard => "Keyboard",
+        BluetoothDeviceKind.Mouse => "Mouse",
+        BluetoothDeviceKind.Phone => "Smartphone",
+        BluetoothDeviceKind.Computer => "Monitor",
+        BluetoothDeviceKind.Gamepad => "Gamepad",
+        _ => "Bluetooth"
+    };
 
     private void ApplyActiveWindowIcon(IReadOnlyList<WindowItem> windows)
     {
@@ -314,6 +662,9 @@ public partial class TopBarWindow : Window
         if (BrandMenuPopup != keep) BrandMenuPopup.IsOpen = false;
         if (CalendarPopup != keep) CalendarPopup.IsOpen = false;
         if (VolumePopup != keep) VolumePopup.IsOpen = false;
+        if (NetworkPopup != keep) NetworkPopup.IsOpen = false;
+        if (BluetoothPopup != keep) BluetoothPopup.IsOpen = false;
+        if (QuickPanelPopup != keep) QuickPanelPopup.IsOpen = false;
     }
 
     // ==================== Event Handlers ====================
@@ -421,8 +772,187 @@ public partial class TopBarWindow : Window
         int pct = (int)Math.Round(e.NewValue);
         _currentVolume = pct;
         PopupVolumeLabel.Text = $"{pct}%";
+        QpVolumeLabel.Text = $"{pct}%";
+        _isSyncingVolumeSlider = true;
+        QpVolumeSlider.Value = pct;
+        _isSyncingVolumeSlider = false;
         _services.SystemMonitor.SetVolume(pct);
     }
+
+    private void QpVolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_isSyncingVolumeSlider) return;
+        int pct = (int)Math.Round(e.NewValue);
+        _currentVolume = pct;
+        QpVolumeLabel.Text = $"{pct}%";
+        PopupVolumeLabel.Text = $"{pct}%";
+        _isSyncingVolumeSlider = true;
+        VolumeSlider.Value = pct;
+        _isSyncingVolumeSlider = false;
+        _services.SystemMonitor.SetVolume(pct);
+    }
+
+    // ==================== Network / Bluetooth / Quick Panel / Notifications Handlers ====================
+
+    private void NetworkButton_Click(object sender, RoutedEventArgs e)
+    {
+        bool open = !NetworkPopup.IsOpen;
+        CloseAllPopupsExcept(NetworkPopup);
+        if (open)
+        {
+            RenderNetworkPopup(_latestTopBarStatus.Network);
+            _ = _services.TopBarStatus.RefreshAsync(includeBrightness: false);
+        }
+        NetworkPopup.IsOpen = open;
+    }
+
+    private void NetAvailableBtn_Click(object sender, RoutedEventArgs e)
+    {
+        NetworkPopup.IsOpen = false;
+        _services.TopBarStatus.OpenAvailableNetworks();
+    }
+
+    private void NetSettingsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        NetworkPopup.IsOpen = false;
+        _services.TopBarStatus.OpenSettingsUri("ms-settings:network");
+    }
+
+    private void NetProxyBtn_Click(object sender, RoutedEventArgs e)
+    {
+        NetworkPopup.IsOpen = false;
+        _services.TopBarStatus.OpenSettingsUri("ms-settings:network-proxy");
+    }
+
+    private void BluetoothButton_Click(object sender, RoutedEventArgs e)
+    {
+        bool open = !BluetoothPopup.IsOpen;
+        CloseAllPopupsExcept(BluetoothPopup);
+        if (open)
+        {
+            RenderBluetoothPopup(_latestTopBarStatus.Bluetooth);
+            _ = _services.TopBarStatus.RefreshBluetoothAsync();
+        }
+        BluetoothPopup.IsOpen = open;
+    }
+
+    private void BtRefreshBtn_Click(object sender, RoutedEventArgs e) => _ = _services.TopBarStatus.RefreshBluetoothAsync();
+
+    private void BtRadioToggle_Click(object sender, RoutedEventArgs e)
+    {
+        _ = _services.TopBarStatus.ToggleBluetoothRadioAsync();
+    }
+
+    private void BtDiscoverBtn_Click(object sender, RoutedEventArgs e)
+    {
+        BluetoothPopup.IsOpen = false;
+        _services.TopBarStatus.OpenSettingsUri("ms-settings-connectabledevices:devicediscovery");
+    }
+
+    private void BtSettingsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        BluetoothPopup.IsOpen = false;
+        _services.TopBarStatus.OpenSettingsUri("ms-settings:bluetooth");
+    }
+
+    private void QuickPanelButton_Click(object sender, RoutedEventArgs e)
+    {
+        bool open = !QuickPanelPopup.IsOpen;
+        CloseAllPopupsExcept(QuickPanelPopup);
+        if (open)
+        {
+            RenderQuickPanel(_latestTopBarStatus);
+            _ = _services.TopBarStatus.RefreshAsync(includeBrightness: false);
+            _ = _services.TopBarStatus.ProbeBrightnessAsync();
+        }
+        QuickPanelPopup.IsOpen = open;
+    }
+
+    private void QpNetTile_Click(object sender, RoutedEventArgs e)
+    {
+        QuickPanelPopup.IsOpen = false;
+        RenderNetworkPopup(_latestTopBarStatus.Network);
+        NetworkPopup.IsOpen = true;
+        _ = _services.TopBarStatus.RefreshAsync(includeBrightness: false);
+    }
+
+    private void QpNetTile_RightClick(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        QuickPanelPopup.IsOpen = false;
+        _services.TopBarStatus.OpenAvailableNetworks();
+    }
+
+    private void QpBtTile_Click(object sender, RoutedEventArgs e)
+    {
+        QuickPanelPopup.IsOpen = false;
+        RenderBluetoothPopup(_latestTopBarStatus.Bluetooth);
+        BluetoothPopup.IsOpen = true;
+        _ = _services.TopBarStatus.RefreshBluetoothAsync();
+    }
+
+    private void QpScreenClip_Click(object sender, RoutedEventArgs e)
+    {
+        QuickPanelPopup.IsOpen = false;
+        _services.TopBarStatus.OpenScreenClip();
+    }
+
+    private void QpSystemQuick_Click(object sender, RoutedEventArgs e)
+    {
+        QuickPanelPopup.IsOpen = false;
+        _services.TopBarStatus.OpenQuickSettings();
+    }
+
+    private void QpBrightnessSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_isSyncingBrightnessSlider) return;
+        int pct = (int)Math.Round(e.NewValue);
+        _currentBrightness = pct;
+        QpBrightnessLabel.Text = $"{pct}%";
+        _services.TopBarStatus.SetBrightness(pct);
+    }
+
+    private void QpBrightnessCard_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (!_latestTopBarStatus.Brightness.IsSupported) return;
+        int step = e.Delta > 0 ? 5 : -5;
+        int next = Math.Clamp(_currentBrightness + step, 0, 100);
+        _currentBrightness = next;
+        QpBrightnessLabel.Text = $"{next}%";
+        _isSyncingBrightnessSlider = true;
+        QpBrightnessSlider.Value = next;
+        _isSyncingBrightnessSlider = false;
+        _services.TopBarStatus.SetBrightness(next);
+        e.Handled = true;
+    }
+
+    private void QpLockScreen_Click(object sender, RoutedEventArgs e)
+    {
+        QuickPanelPopup.IsOpen = false;
+        _services.TopBarStatus.LockScreen();
+    }
+
+    private void QpWinSettings_Click(object sender, RoutedEventArgs e)
+    {
+        QuickPanelPopup.IsOpen = false;
+        _services.TopBarStatus.OpenSettingsUri("ms-settings:");
+    }
+
+    private void QpTaoSettings_Click(object sender, RoutedEventArgs e)
+    {
+        QuickPanelPopup.IsOpen = false;
+        _services.Shell.OpenSettings(SettingsTab.General);
+    }
+
+    private void NotificationButton_Click(object sender, RoutedEventArgs e)
+    {
+        CloseAllPopupsExcept();
+        _services.TopBarStatus.OpenNotificationCenter();
+    }
+
+    private void NotifMenuOpen_Click(object sender, RoutedEventArgs e) => _services.TopBarStatus.OpenNotificationCenter();
+    private void NotifMenuSettings_Click(object sender, RoutedEventArgs e) => _services.TopBarStatus.OpenSettingsUri("ms-settings:notifications");
+    private void NotifMenuQuietHours_Click(object sender, RoutedEventArgs e) => _services.TopBarStatus.OpenSettingsUri("ms-settings:quiethours");
 
     private void MenuOpenSettings_Click(object sender, RoutedEventArgs e)
     {

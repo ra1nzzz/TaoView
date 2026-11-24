@@ -1,5 +1,7 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Forms;
 using System.Windows.Media;
@@ -128,10 +130,161 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
         Task.Delay(180).ContinueWith(_ => RefreshNow());
     }
 
+    private static readonly HashSet<string> ProtectedSystemProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "TaoView", "explorer", "dwm", "csrss", "winlogon", "svchost",
+        "SearchHost", "ShellExperienceHost", "StartMenuExperienceHost", "ApplicationFrameHost",
+        "System", "Idle", "smss", "services", "lsass", "sihost", "TextInputHost", "ctfmon"
+    };
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);
+
+    internal readonly record struct QuitWindowDecision(
+        IReadOnlyList<int> KillPids,
+        IReadOnlyList<nint> CloseOnlyHwnds);
+
     public void CloseWindow(nint hwnd)
     {
         _enumerator.CloseWindow(hwnd);
         Task.Delay(250).ContinueWith(_ => RefreshNow());
+    }
+
+    public void QuitRunningWindows(IReadOnlyList<nint> hwnds, bool isStandaloneApp = false)
+    {
+        if (hwnds is null || hwnds.Count == 0) return;
+
+        var targetHwnds = hwnds.Where(h => h != 0).Distinct().ToList();
+        if (targetHwnds.Count == 0) return;
+
+        // Snapshot current windows & resolve any missing PIDs via Win32 GetWindowThreadProcessId
+        var snapshot = _runningWindows.ToList();
+        var pidToName = new Dictionary<int, string>();
+        var hwndToPid = new Dictionary<nint, int>();
+
+        foreach (var w in snapshot)
+        {
+            if (w.ProcessId > 0)
+            {
+                hwndToPid[w.Hwnd] = w.ProcessId;
+                if (!string.IsNullOrWhiteSpace(w.ProcessName))
+                    pidToName[w.ProcessId] = w.ProcessName;
+            }
+        }
+
+        foreach (nint hwnd in targetHwnds)
+        {
+            if (hwndToPid.ContainsKey(hwnd)) continue;
+            GetWindowThreadProcessId(hwnd, out uint rawPid);
+            if (rawPid == 0) continue;
+            int pid = unchecked((int)rawPid);
+            hwndToPid[hwnd] = pid;
+            if (!pidToName.ContainsKey(pid))
+            {
+                try
+                {
+                    using var p = Process.GetProcessById(pid);
+                    pidToName[pid] = p.ProcessName;
+                }
+                catch { }
+            }
+        }
+
+        var decision = DecideQuitAction(
+            targetHwnds,
+            isStandaloneApp,
+            snapshot,
+            hwndToPid,
+            pidToName,
+            Environment.ProcessId);
+
+        foreach (nint closeHwnd in decision.CloseOnlyHwnds)
+        {
+            _enumerator.CloseWindow(closeHwnd);
+        }
+
+        if (decision.KillPids.Count > 0)
+        {
+            var pidsToKill = decision.KillPids.ToArray();
+            _ = Task.Run(() =>
+            {
+                foreach (int pid in pidsToKill)
+                {
+                    try
+                    {
+                        using var proc = Process.GetProcessById(pid);
+                        if (IsProtectedSystemProcess(proc.ProcessName)) continue;
+                        proc.Kill(entireProcessTree: true);
+                    }
+                    catch (Win32Exception) { }
+                    catch (InvalidOperationException) { }
+                    catch (ArgumentException) { }
+                    catch { }
+                }
+                Thread.Sleep(180);
+                RefreshNow();
+            });
+        }
+        else if (decision.CloseOnlyHwnds.Count > 0)
+        {
+            Task.Delay(220).ContinueWith(_ => RefreshNow());
+        }
+    }
+
+    internal static bool IsProtectedSystemProcess(string? processName)
+    {
+        if (string.IsNullOrWhiteSpace(processName)) return true;
+        string normalized = processName.Trim();
+        if (normalized.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            normalized = normalized[..^4];
+        return normalized.Length == 0 || ProtectedSystemProcesses.Contains(normalized);
+    }
+
+    internal static QuitWindowDecision DecideQuitAction(
+        IReadOnlyList<nint> targetHwnds,
+        bool isStandaloneApp,
+        IReadOnlyList<WindowItem> allVisibleWindows,
+        IReadOnlyDictionary<nint, int> hwndToPid,
+        IReadOnlyDictionary<int, string> pidToProcessName,
+        int currentProcessId)
+    {
+        var targetSet = new HashSet<nint>(targetHwnds);
+        var killPids = new List<int>();
+        var killPidSet = new HashSet<int>();
+        var closeOnly = new List<nint>();
+
+        foreach (nint hwnd in targetHwnds)
+        {
+            if (hwnd == 0) continue;
+            if (!hwndToPid.TryGetValue(hwnd, out int pid) || pid <= 0 || pid == currentProcessId)
+            {
+                closeOnly.Add(hwnd);
+                continue;
+            }
+
+            pidToProcessName.TryGetValue(pid, out string? procName);
+            if (IsProtectedSystemProcess(procName))
+            {
+                closeOnly.Add(hwnd);
+                continue;
+            }
+
+            // Shared-host PWA protection: if standalone PWA shares PID with another visible window outside targetSet
+            // (e.g. Muse PWA sharing msedge.exe with regular Edge tabs), fall back to WM_CLOSE only.
+            if (isStandaloneApp &&
+                allVisibleWindows.Any(w => w.ProcessId == pid && !targetSet.Contains(w.Hwnd)))
+            {
+                closeOnly.Add(hwnd);
+                continue;
+            }
+
+            if (killPidSet.Add(pid))
+            {
+                killPids.Add(pid);
+            }
+        }
+
+        return new QuitWindowDecision(killPids, closeOnly);
     }
 
     public void LaunchApp(string executablePath, string? arguments = null)

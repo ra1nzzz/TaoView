@@ -380,3 +380,93 @@ public sealed class NotesSyncState
     public bool LastSucceeded { get; init; } = true;
     public IReadOnlyList<GitHubRouteProbeResult> LastProbes { get; init; } = Array.Empty<GitHubRouteProbeResult>();
 }
+
+public enum TopBarNetworkKind
+{
+    Disconnected,
+    Wifi,
+    Ethernet
+}
+
+public sealed class TopBarNetworkAdapterInfo
+{
+    public string Name { get; init; } = string.Empty;
+    public string Description { get; init; } = string.Empty;
+    public TopBarNetworkKind Kind { get; init; }
+    public string? Ssid { get; init; }
+    public int SignalPercent { get; init; } = -1;
+    public string? Ipv4Address { get; init; }
+    public long SpeedMbps { get; init; }
+    public bool HasInternetGateway { get; init; }
+}
+
+public sealed class TopBarNetworkSnapshot
+{
+    public bool IsConnected { get; init; }
+    public TopBarNetworkKind PrimaryKind { get; init; } = TopBarNetworkKind.Disconnected;
+    public string PrimaryName { get; init; } = "未连接";
+    public string? AdapterDescription { get; init; }
+    public string? Ipv4Address { get; init; }
+    public int WifiSignalPercent { get; init; } = -1;
+    public long SpeedMbps { get; init; }
+    public bool HasVpnTunnel { get; init; }
+    public string? VpnName { get; init; }
+    public IReadOnlyList<TopBarNetworkAdapterInfo> ActiveAdapters { get; init; } = Array.Empty<TopBarNetworkAdapterInfo>();
+    public string SummaryText { get; init; } = "未连接";
+    public DateTime UpdatedAt { get; init; } = DateTime.Now;
+}
+
+public enum BluetoothDeviceKind
+{
+    Unknown,
+    Audio,
+    Keyboard,
+    Mouse,
+    Phone,
+    Computer,
+    Gamepad
+}
+
+public sealed class BluetoothDeviceEntry
+{
+    public string Address { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public bool IsConnected { get; init; }
+    public bool IsAuthenticated { get; init; }
+    public BluetoothDeviceKind Kind { get; init; } = BluetoothDeviceKind.Unknown;
+}
+
+public sealed class TopBarBluetoothSnapshot
+{
+    public bool HasAdapter { get; init; }
+    public bool IsEnabled { get; init; }
+    public bool CanToggleRadio { get; init; }
+    public string RadioName { get; init; } = string.Empty;
+    public int ConnectedCount { get; init; }
+    public IReadOnlyList<BluetoothDeviceEntry> Devices { get; init; } = Array.Empty<BluetoothDeviceEntry>();
+    public string SummaryText { get; init; } = "未检测到蓝牙设备";
+    public DateTime UpdatedAt { get; init; } = DateTime.Now;
+}
+
+public sealed class TopBarBrightnessSnapshot
+{
+    public bool IsSupported { get; init; }
+    public int Percent { get; init; } = 100;
+    public string DisplayName { get; init; } = string.Empty;
+}
+
+public sealed class TopBarNotificationSnapshot
+{
+    public int UnreadCount { get; init; }
+    public bool IsDoNotDisturb { get; init; }
+    public string SummaryText { get; init; } = "通知中心";
+}
+
+public sealed class TopBarStatusSnapshot
+{
+    public TopBarNetworkSnapshot Network { get; init; } = new();
+    public TopBarBluetoothSnapshot Bluetooth { get; init; } = new();
+    public TopBarBrightnessSnapshot Brightness { get; init; } = new();
+    public TopBarNotificationSnapshot Notifications { get; init; } = new();
+    public DateTime UpdatedAt { get; init; } = DateTime.Now;
+}

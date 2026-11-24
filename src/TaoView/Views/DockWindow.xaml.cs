@@ -788,6 +788,20 @@ public partial class DockWindow : Window
             menu.Items.Add(closeItem);
         }
 
+        if (slot.MatchedHwnds.Count > 0)
+        {
+            var sepStyle = (Style)FindResource("TaoMenuSeparatorStyle");
+            var dangerStyle = (Style)FindResource("TaoDangerMenuItemStyle");
+            var hwndsSnapshot = slot.MatchedHwnds.ToArray();
+            bool isStandalone = slot.PrimaryWindow?.IsStandaloneApp == true;
+
+            menu.Items.Add(new Separator { Style = sepStyle });
+            var quitItem = new MenuItem { Header = "退出（进程）", Style = dangerStyle };
+            quitItem.Click += (_, _) => _services.Windows.QuitRunningWindows(hwndsSnapshot, isStandalone);
+            menu.Items.Add(quitItem);
+            menu.Items.Add(new Separator { Style = sepStyle });
+        }
+
         if (slot.PinnedItem != null && slot.PinnedItem.Kind is PinnedItemKind.App or PinnedItemKind.Folder)
         {
             var pin = slot.PinnedItem;

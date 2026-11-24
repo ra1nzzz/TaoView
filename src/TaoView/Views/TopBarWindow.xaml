@@ -177,6 +177,44 @@
 
                         <Border Width="1" Height="12" Background="#24FFFFFF" Margin="8,0,6,0" VerticalAlignment="Center" />
 
+                        <!-- Network Status Button -->
+                        <Button x:Name="NetworkButton"
+                                Style="{StaticResource TaoTopBarButtonStyle}"
+                                Width="28" Height="24" Padding="0" Margin="0,0,2,0"
+                                Click="NetworkButton_Click"
+                                ToolTip="网络">
+                            <Grid Width="18" Height="18">
+                                <controls:MorphIcon x:Name="NetworkMorphIcon" IconName="Wifi" IconSize="14.5" Foreground="#E6FFFFFF" Spring="Snappy" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Ellipse x:Name="NetworkVpnDot"
+                                         Width="5" Height="5"
+                                         Fill="#3AD29F"
+                                         Stroke="#FF141416"
+                                         StrokeThickness="0.8"
+                                         HorizontalAlignment="Right"
+                                         VerticalAlignment="Bottom"
+                                         Visibility="Collapsed" />
+                            </Grid>
+                        </Button>
+
+                        <!-- Bluetooth Status Button -->
+                        <Button x:Name="BluetoothButton"
+                                Style="{StaticResource TaoTopBarButtonStyle}"
+                                Width="28" Height="24" Padding="0" Margin="0,0,2,0"
+                                Click="BluetoothButton_Click"
+                                ToolTip="蓝牙">
+                            <Grid Width="18" Height="18">
+                                <controls:MorphIcon x:Name="BluetoothMorphIcon" IconName="Bluetooth" IconSize="14" Foreground="#80FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Ellipse x:Name="BluetoothConnectedDot"
+                                         Width="5" Height="5"
+                                         Fill="#3D7FFF"
+                                         Stroke="#FF141416"
+                                         StrokeThickness="0.8"
+                                         HorizontalAlignment="Right"
+                                         VerticalAlignment="Bottom"
+                                         Visibility="Collapsed" />
+                            </Grid>
+                        </Button>
+
                         <!-- Volume Pill (MorphIcon Volume2<->VolumeX + MouseWheel +-4% + MiddleClick mute) -->
                         <Button x:Name="VolumeButton"
                                 Style="{StaticResource TaoTopBarButtonStyle}"
@@ -212,12 +250,48 @@
                             </Border>
                         </Button>
 
-                        <!-- TaoView Settings Button (Dedicated SlidersHorizontal icon — NEVER gear!) -->
+                        <!-- Quick Panel (Control Center) Button -->
+                        <Button x:Name="QuickPanelButton"
+                                Style="{StaticResource TaoTopBarButtonStyle}"
+                                Width="28" Height="24" Padding="0" Margin="2,0,2,0"
+                                Click="QuickPanelButton_Click"
+                                ToolTip="快捷面板">
+                            <controls:MorphIcon IconName="ControlCenter" IconSize="14.5" Foreground="#E6FFFFFF" />
+                        </Button>
+
+                        <!-- Notification Center Button (Left-click: native Win11 notifications, Right-click: quick settings) -->
+                        <Button x:Name="NotificationButton"
+                                Style="{StaticResource TaoTopBarButtonStyle}"
+                                Width="28" Height="24" Padding="0" Margin="0,0,0,0"
+                                Click="NotificationButton_Click"
+                                ToolTip="通知中心">
+                            <Button.ContextMenu>
+                                <ContextMenu Style="{StaticResource TaoContextMenuStyle}">
+                                    <MenuItem Header="打开通知中心" Style="{StaticResource TaoMenuItemStyle}" Click="NotifMenuOpen_Click" />
+                                    <MenuItem Header="通知设置" Style="{StaticResource TaoMenuItemStyle}" Click="NotifMenuSettings_Click" />
+                                    <MenuItem Header="勿扰与专注时段" Style="{StaticResource TaoMenuItemStyle}" Click="NotifMenuQuietHours_Click" />
+                                </ContextMenu>
+                            </Button.ContextMenu>
+                            <Grid Width="18" Height="18">
+                                <controls:MorphIcon x:Name="NotificationMorphIcon" IconName="Bell" IconSize="14" Foreground="#E6FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Ellipse x:Name="NotificationBadgeDot"
+                                         Width="5.5" Height="5.5"
+                                         Fill="#3D7FFF"
+                                         Stroke="#FF141416"
+                                         StrokeThickness="0.8"
+                                         HorizontalAlignment="Right"
+                                         VerticalAlignment="Top"
+                                         Visibility="Collapsed" />
+                            </Grid>
+                        </Button>
+
+                        <!-- Fallback TaoView Settings Button (shown only if Quick Panel is disabled in Settings) -->
                         <Button x:Name="SettingsButton"
                                 Style="{StaticResource TaoTopBarButtonStyle}"
                                 Width="28" Height="24" Padding="0" Margin="2,0,0,0"
                                 Click="SettingsButton_Click"
-                                ToolTip="TaoView 设置中心">
+                                ToolTip="TaoView 设置中心"
+                                Visibility="Collapsed">
                             <controls:MorphIcon IconName="SlidersHorizontal" IconSize="14.5" Foreground="#E6FFFFFF" />
                         </Button>
                     </StackPanel>
@@ -411,6 +485,424 @@
                                HorizontalAlignment="Right"
                                VerticalAlignment="Center" />
                 </Grid>
+            </Border>
+        </Popup>
+
+        <!-- ==================== POPUP 4: NETWORK FLYOUT (L3 #F0161618) ==================== -->
+        <Popup x:Name="NetworkPopup"
+               PlacementTarget="{Binding ElementName=NetworkButton}"
+               Placement="Bottom"
+               VerticalOffset="6"
+               StaysOpen="False"
+               AllowsTransparency="True"
+               PopupAnimation="Fade">
+            <Border Width="304"
+                    Background="#F0161618"
+                    BorderBrush="#38FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="14"
+                    Margin="10,4,10,14"
+                    Effect="{StaticResource TaoPopupShadow}">
+                <StackPanel>
+                    <DockPanel Margin="2,0,2,10">
+                        <Border x:Name="NetStatusBadge"
+                                DockPanel.Dock="Right"
+                                Background="#243AD29F"
+                                CornerRadius="6"
+                                Padding="8,2.5"
+                                VerticalAlignment="Center">
+                            <TextBlock x:Name="NetStatusBadgeText" Text="已连接" FontSize="10.5" FontWeight="Medium" Foreground="#3AD29F" />
+                        </Border>
+                        <TextBlock Text="网络" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                    </DockPanel>
+
+                    <!-- Active Connection Card -->
+                    <Border Background="#10FFFFFF" BorderBrush="#1EFFFFFF" BorderThickness="1" CornerRadius="10" Padding="12,10">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="NetPrimaryIconBg"
+                                        Grid.Column="0"
+                                        Width="34" Height="34"
+                                        CornerRadius="8"
+                                        Background="#263D7FFF"
+                                        Margin="0,0,11,0"
+                                        VerticalAlignment="Center">
+                                    <controls:MorphIcon x:Name="NetPopupIcon" IconName="Wifi" IconSize="16" Foreground="#59A4FF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock x:Name="NetPrimaryNameText" Text="检测中…" FontSize="13" FontWeight="SemiBold" Foreground="#FFFFFFFF" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="NetPrimaryMetaText" Text="" FontSize="11" Foreground="#99FFFFFF" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" Typography.NumeralAlignment="Tabular" />
+                                </StackPanel>
+                                <Ellipse x:Name="NetLiveDot"
+                                         Grid.Column="2"
+                                         Width="8" Height="8"
+                                         Fill="#3AD29F"
+                                         VerticalAlignment="Center" />
+                            </Grid>
+
+                            <Border x:Name="NetVpnRow"
+                                    Visibility="Collapsed"
+                                    Background="#143AD29F"
+                                    BorderBrush="#333AD29F"
+                                    BorderThickness="1"
+                                    CornerRadius="7"
+                                    Padding="8,5"
+                                    Margin="0,9,0,0">
+                                <DockPanel>
+                                    <Ellipse DockPanel.Dock="Left" Width="6" Height="6" Fill="#3AD29F" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="NetVpnText" Text="隧道已连接" FontSize="11" Foreground="#C8F7E5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </Border>
+
+                            <StackPanel x:Name="NetExtraAdaptersPanel" Visibility="Collapsed" Margin="0,8,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Footer Actions -->
+                    <Grid Margin="0,10,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" Content="可用网络" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,6" FontSize="11.5" Click="NetAvailableBtn_Click" />
+                        <Button Grid.Column="2" Content="网络设置" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,6" FontSize="11.5" Click="NetSettingsBtn_Click" />
+                        <Button Grid.Column="4" Content="代理" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,6" FontSize="11.5" Click="NetProxyBtn_Click" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </Popup>
+
+        <!-- ==================== POPUP 5: BLUETOOTH FLYOUT (L3 #F0161618) ==================== -->
+        <Popup x:Name="BluetoothPopup"
+               PlacementTarget="{Binding ElementName=BluetoothButton}"
+               Placement="Bottom"
+               VerticalOffset="6"
+               StaysOpen="False"
+               AllowsTransparency="True"
+               PopupAnimation="Fade">
+            <Border Width="304"
+                    Background="#F0161618"
+                    BorderBrush="#38FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="14"
+                    Margin="10,4,10,14"
+                    Effect="{StaticResource TaoPopupShadow}">
+                <StackPanel>
+                    <Grid Margin="2,0,2,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="蓝牙" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                            <Border x:Name="BtStatusBadge"
+                                    Background="#18FFFFFF"
+                                    CornerRadius="6"
+                                    Padding="7,2"
+                                    Margin="8,0,0,0"
+                                    VerticalAlignment="Center">
+                                <TextBlock x:Name="BtStatusBadgeText" Text="已关闭" FontSize="10.5" Foreground="#B3FFFFFF" />
+                            </Border>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <CheckBox x:Name="BtRadioToggle"
+                                      Style="{StaticResource TaoToggleSwitchStyle}"
+                                      Visibility="Collapsed"
+                                      Margin="0,0,8,0"
+                                      Click="BtRadioToggle_Click" />
+                            <Button x:Name="BtRefreshBtn"
+                                    Style="{StaticResource TaoTopBarButtonStyle}"
+                                    Width="26" Height="24" Padding="0"
+                                    ToolTip="刷新蓝牙设备"
+                                    Click="BtRefreshBtn_Click">
+                                <controls:MorphIcon IconName="RefreshCw" IconSize="12.5" Foreground="#B3FFFFFF" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Status Banner when no adapter or radio off -->
+                    <Border x:Name="BtStateBanner"
+                            Visibility="Collapsed"
+                            Background="#10FFFFFF"
+                            BorderBrush="#1EFFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="9"
+                            Padding="11,9"
+                            Margin="0,0,0,8">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="BtStateBannerText"
+                                       Grid.Column="0"
+                                       Text="未检测到蓝牙设备"
+                                       FontSize="12"
+                                       Foreground="#B3FFFFFF"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" />
+                            <Button x:Name="BtBannerOpenSettingsBtn"
+                                    Grid.Column="1"
+                                    Content="开启蓝牙"
+                                    Style="{StaticResource MagicSubtleButtonStyle}"
+                                    FontSize="11"
+                                    Padding="10,4"
+                                    Margin="10,0,0,0"
+                                    Visibility="Collapsed"
+                                    Click="BtSettingsBtn_Click" />
+                        </Grid>
+                    </Border>
+
+                    <!-- Paired / Connected Devices List -->
+                    <ScrollViewer x:Name="BtDevicesScroll"
+                                  MaxHeight="210"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="BtDevicesPanel" />
+                    </ScrollViewer>
+
+                    <!-- Footer Actions -->
+                    <Grid Margin="0,10,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" Content="连接设备" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,6" FontSize="11.5" Click="BtDiscoverBtn_Click" />
+                        <Button Grid.Column="2" Content="蓝牙设置" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,6" FontSize="11.5" Click="BtSettingsBtn_Click" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </Popup>
+
+        <!-- ==================== POPUP 6: QUICK PANEL / CONTROL CENTER (L3 #F0161618) ==================== -->
+        <Popup x:Name="QuickPanelPopup"
+               PlacementTarget="{Binding ElementName=QuickPanelButton}"
+               Placement="Bottom"
+               VerticalOffset="6"
+               StaysOpen="False"
+               AllowsTransparency="True"
+               PopupAnimation="Fade">
+            <Border Width="320"
+                    Background="#F0161618"
+                    BorderBrush="#38FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="14"
+                    Margin="10,4,10,14"
+                    Effect="{StaticResource TaoPopupShadow}">
+                <StackPanel>
+                    <!-- 2x2 Rounded-Rect Core Tiles -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="8" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Tile 1: Network -->
+                        <Button x:Name="QpNetTile"
+                                Grid.Row="0" Grid.Column="0"
+                                Style="{StaticResource TaoGlassButtonStyle}"
+                                HorizontalContentAlignment="Stretch"
+                                Padding="11,9"
+                                Click="QpNetTile_Click"
+                                MouseRightButtonUp="QpNetTile_RightClick"
+                                ToolTip="点击查看网络详情 · 右键打开可用网络">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="QpNetIconBg" Width="28" Height="28" CornerRadius="7" Background="#283D7FFF" Margin="0,0,9,0" VerticalAlignment="Center">
+                                    <controls:MorphIcon x:Name="QpNetIcon" IconName="Wifi" IconSize="14.5" Foreground="#59A4FF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <TextBlock Text="网络" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
+                                    <TextBlock x:Name="QpNetSubText" Text="未连接" FontSize="10.5" Foreground="#99FFFFFF" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+
+                        <!-- Tile 2: Bluetooth -->
+                        <Button x:Name="QpBtTile"
+                                Grid.Row="0" Grid.Column="2"
+                                Style="{StaticResource TaoGlassButtonStyle}"
+                                HorizontalContentAlignment="Stretch"
+                                Padding="11,9"
+                                Click="QpBtTile_Click"
+                                ToolTip="点击查看蓝牙设备">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="QpBtIconBg" Width="28" Height="28" CornerRadius="7" Background="#16FFFFFF" Margin="0,0,9,0" VerticalAlignment="Center">
+                                    <controls:MorphIcon x:Name="QpBtIcon" IconName="Bluetooth" IconSize="14" Foreground="#B3FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <TextBlock Text="蓝牙" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
+                                    <TextBlock x:Name="QpBtSubText" Text="已关闭" FontSize="10.5" Foreground="#99FFFFFF" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+
+                        <!-- Tile 3: Screen Clip -->
+                        <Button Grid.Row="2" Grid.Column="0"
+                                Style="{StaticResource TaoGlassButtonStyle}"
+                                HorizontalContentAlignment="Stretch"
+                                Padding="11,9"
+                                Click="QpScreenClip_Click"
+                                ToolTip="唤起系统截图工具">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="28" Height="28" CornerRadius="7" Background="#16FFFFFF" Margin="0,0,9,0" VerticalAlignment="Center">
+                                    <controls:MorphIcon IconName="Scissors" IconSize="14" Foreground="#E6FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <TextBlock Text="截图" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
+                                    <TextBlock Text="屏幕捕获" FontSize="10.5" Foreground="#99FFFFFF" Margin="0,1,0,0" />
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+
+                        <!-- Tile 4: Windows Native Quick Settings (Win+A) -->
+                        <Button Grid.Row="2" Grid.Column="2"
+                                Style="{StaticResource TaoGlassButtonStyle}"
+                                HorizontalContentAlignment="Stretch"
+                                Padding="11,9"
+                                Click="QpSystemQuick_Click"
+                                ToolTip="打开 Windows 快捷设置">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="28" Height="28" CornerRadius="7" Background="#16FFFFFF" Margin="0,0,9,0" VerticalAlignment="Center">
+                                    <controls:MorphIcon IconName="SlidersHorizontal" IconSize="14" Foreground="#E6FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <TextBlock Text="系统快捷" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
+                                    <TextBlock Text="控制中心" FontSize="10.5" Foreground="#99FFFFFF" Margin="0,1,0,0" />
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                    </Grid>
+
+                    <!-- Volume Slider Card (Synced with AudioControlService) -->
+                    <Border Background="#10FFFFFF"
+                            BorderBrush="#1EFFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="12,9"
+                            Margin="0,10,0,0"
+                            PreviewMouseWheel="VolumeButton_PreviewMouseWheel">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <TextBlock x:Name="QpVolumeLabel" DockPanel.Dock="Right" Text="50%" FontSize="11.5" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                                <TextBlock Text="音量" FontSize="11.5" FontWeight="Medium" Foreground="#D9FFFFFF" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Style="{StaticResource TaoTopBarButtonStyle}"
+                                        Width="26" Height="26" Padding="0"
+                                        Click="PopupMuteBtn_Click"
+                                        ToolTip="静音/取消静音">
+                                    <controls:MorphIcon x:Name="QpVolumeMorphIcon" IconName="Volume2" IconSize="14.5" Foreground="#E6FFFFFF" Spring="Snappy" />
+                                </Button>
+                                <Slider x:Name="QpVolumeSlider"
+                                        Grid.Column="1"
+                                        Minimum="0" Maximum="100"
+                                        Style="{StaticResource TaoGlassSliderStyle}"
+                                        Margin="8,0,2,0"
+                                        ValueChanged="QpVolumeSlider_ValueChanged" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Hardware Brightness Slider Card (Visible ONLY when DDC/CI or WMI brightness is supported) -->
+                    <Border x:Name="QpBrightnessCard"
+                            Visibility="Collapsed"
+                            Background="#10FFFFFF"
+                            BorderBrush="#1EFFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="12,9"
+                            Margin="0,8,0,0"
+                            PreviewMouseWheel="QpBrightnessCard_PreviewMouseWheel">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <TextBlock x:Name="QpBrightnessLabel" DockPanel.Dock="Right" Text="100%" FontSize="11.5" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                                <TextBlock Text="屏幕亮度" FontSize="11.5" FontWeight="Medium" Foreground="#D9FFFFFF" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="26" Height="26">
+                                    <controls:MorphIcon IconName="Sun" IconSize="14.5" Foreground="#E6FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <Slider x:Name="QpBrightnessSlider"
+                                        Grid.Column="1"
+                                        Minimum="0" Maximum="100"
+                                        Style="{StaticResource TaoGlassSliderStyle}"
+                                        Margin="8,0,2,0"
+                                        ValueChanged="QpBrightnessSlider_ValueChanged" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Bottom Quick Action Bar -->
+                    <Grid Margin="0,10,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" Style="{StaticResource TaoGlassButtonStyle}" Padding="8,6" Click="QpLockScreen_Click" ToolTip="锁定屏幕">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <controls:MorphIcon IconName="Lock" IconSize="12.5" Foreground="#D9FFFFFF" Margin="0,0,5,0" />
+                                <TextBlock Text="锁屏" FontSize="11.5" />
+                            </StackPanel>
+                        </Button>
+                        <Button Grid.Column="2" Style="{StaticResource TaoGlassButtonStyle}" Padding="8,6" Click="QpWinSettings_Click" ToolTip="Windows 系统设置">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <controls:MorphIcon IconName="Monitor" IconSize="12.5" Foreground="#D9FFFFFF" Margin="0,0,5,0" />
+                                <TextBlock Text="系统设置" FontSize="11.5" />
+                            </StackPanel>
+                        </Button>
+                        <Button Grid.Column="4" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="8,6" Click="QpTaoSettings_Click" ToolTip="TaoView 设置中心">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <controls:MorphIcon IconName="SlidersHorizontal" IconSize="12.5" Foreground="#FFFFFFFF" Margin="0,0,5,0" />
+                                <TextBlock Text="TaoView" FontSize="11.5" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </StackPanel>
             </Border>
         </Popup>
     </Grid>

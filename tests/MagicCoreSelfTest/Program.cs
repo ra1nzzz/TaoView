@@ -794,6 +794,94 @@ try
         });
     }
 
+    // 9. #220 TopBar Network / Bluetooth / Brightness / Notifications & lossless config migration
+    {
+        // 9a. Legacy TopBarSettings JSON without the 4 new flags defaults all 4 to true
+        var migrated = System.Text.Json.JsonSerializer.Deserialize<TopBarSettings>("""{"Enabled":true,"Height":32,"ShowVolume":true}""");
+        Check("TopBarSettings lossless migration defaults ShowNetwork/Bluetooth/QuickPanel/Notifications to true",
+            migrated is not null &&
+            migrated.ShowNetwork &&
+            migrated.ShowBluetooth &&
+            migrated.ShowQuickPanel &&
+            migrated.ShowNotifications);
+
+        // 9b. Virtual/VPN adapter filter separates Tailscale/WanFlow/Hyper-V/WSL from physical WLAN/Ethernet
+        Check("Network filter excludes virtual/VPN adapters & keeps physical Wi-Fi/Ethernet",
+            TaoView.Native.TopBarHardwareHelper.IsVirtualOrTunnelAdapter(System.Net.NetworkInformation.NetworkInterfaceType.Tunnel, "Tailscale", "Tailscale Tunnel") &&
+            TaoView.Native.TopBarHardwareHelper.IsVirtualOrTunnelAdapter(System.Net.NetworkInformation.NetworkInterfaceType.Ethernet, "vEthernet (WSL)", "Hyper-V Virtual Ethernet Adapter") &&
+            !TaoView.Native.TopBarHardwareHelper.IsVirtualOrTunnelAdapter(System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211, "WLAN", "Realtek 8852BE Wireless LAN WiFi 6 PCI-E NIC") &&
+            !TaoView.Native.TopBarHardwareHelper.IsVirtualOrTunnelAdapter(System.Net.NetworkInformation.NetworkInterfaceType.Ethernet, "以太网", "Intel(R) Ethernet Controller"));
+
+        // 9c. Bluetooth CoD classification (Audio/Keyboard/Mouse/Phone/Computer)
+        Check("Bluetooth CoD classifies Audio, Keyboard, Mouse, Phone & Computer accurately",
+            TaoView.Native.TopBarHardwareHelper.ClassifyBluetoothDevice(0x240404) == BluetoothDeviceKind.Audio &&
+            TaoView.Native.TopBarHardwareHelper.ClassifyBluetoothDevice(0x002540) == BluetoothDeviceKind.Keyboard &&
+            TaoView.Native.TopBarHardwareHelper.ClassifyBluetoothDevice(0x002580) == BluetoothDeviceKind.Mouse &&
+            TaoView.Native.TopBarHardwareHelper.ClassifyBluetoothDevice(0x5A020C) == BluetoothDeviceKind.Phone &&
+            TaoView.Native.TopBarHardwareHelper.ClassifyBluetoothDevice(0x1A010C) == BluetoothDeviceKind.Computer);
+
+        // 9d. Notification UIA name parser (CN/EN unread count & Do-Not-Disturb)
+        var n1 = TaoView.Native.TopBarHardwareHelper.ParseNotificationUiaName("通知 没有新通知 (请勿打扰)");
+        var n2 = TaoView.Native.TopBarHardwareHelper.ParseNotificationUiaName("通知 5 条新通知");
+        var n3 = TaoView.Native.TopBarHardwareHelper.ParseNotificationUiaName("Notifications 2 new notifications (Do not disturb)");
+        Check("Notification UIA parser extracts unread count & DND across CN/EN",
+            n1.UnreadCount == 0 && n1.IsDoNotDisturb &&
+            n2.UnreadCount == 5 && !n2.IsDoNotDisturb &&
+            n3.UnreadCount == 2 && n3.IsDoNotDisturb);
+
+        // 9e. Shell URI allowlist blocks arbitrary commands/http/file & allows ms-settings/ms-screenclip/ms-availablenetworks
+        Check("TopBarStatusService shell URI allowlist enforces safe ms-settings/ms-screenclip only",
+            TopBarStatusService.IsAllowedShellUri("ms-settings:bluetooth") &&
+            TopBarStatusService.IsAllowedShellUri("ms-availablenetworks:") &&
+            TopBarStatusService.IsAllowedShellUri("ms-screenclip:") &&
+            !TopBarStatusService.IsAllowedShellUri("cmd.exe") &&
+            !TopBarStatusService.IsAllowedShellUri("https://evil.example.com") &&
+            !TopBarStatusService.IsAllowedShellUri("file:///c:/windows/system32/calc.exe"));
+
+        // 9f. Live non-throwing hardware smoke probe (Network + Bluetooth + Brightness)
+        var liveNet = TaoView.Native.TopBarHardwareHelper.CollectNetwork();
+        var liveBt = TaoView.Native.TopBarHardwareHelper.CollectBluetooth();
+        var liveBright = TaoView.Native.TopBarHardwareHelper.ProbePrimaryBrightness();
+        Console.WriteLine($"  [Info] Local TopBar HW: net={liveNet.PrimaryKind}({liveNet.PrimaryName}, ip={liveNet.Ipv4Address}), bt=adapter:{liveBt.HasAdapter}/on:{liveBt.IsEnabled}/devs:{liveBt.Devices.Count}, bright=supported:{liveBright.IsSupported}({liveBright.Percent}%)");
+        Check("Live TopBar hardware probes complete safely without throwing",
+            liveNet is not null && liveBt is not null && liveBright is not null &&
+            !string.IsNullOrWhiteSpace(liveNet.SummaryText) && !string.IsNullOrWhiteSpace(liveBt.SummaryText));
+    }
+
+    // 10. #224 Dock QuitRunningWindows protected system process & shared-host PWA safety guards
+    {
+        string[] protectedProcs = { "TaoView", "explorer", "explorer.exe", "dwm", "csrss", "winlogon", "svchost", "SearchHost", "ShellExperienceHost", "StartMenuExperienceHost", "ApplicationFrameHost" };
+        Check("Protected system process allowlist blocks all Windows shell/critical processes",
+            protectedProcs.All(WindowTrackerService.IsProtectedSystemProcess) &&
+            !WindowTrackerService.IsProtectedSystemProcess("WeChat") &&
+            !WindowTrackerService.IsProtectedSystemProcess("notepad"));
+
+        // 10b. Explorer window -> CloseOnly, NEVER KillPids; Normal app (notepad) -> KillPids
+        var allWins = new List<WindowItem>
+        {
+            new() { Hwnd = 101, ProcessId = 5001, ProcessName = "explorer", Title = "文件资源管理器" },
+            new() { Hwnd = 201, ProcessId = 6001, ProcessName = "msedge", Title = "Muse", IsStandaloneApp = true },
+            new() { Hwnd = 202, ProcessId = 6001, ProcessName = "msedge", Title = "New Tab - Edge", IsStandaloneApp = false },
+            new() { Hwnd = 301, ProcessId = 7001, ProcessName = "notepad", Title = "无标题" },
+            new() { Hwnd = 401, ProcessId = 8001, ProcessName = "msedge", Title = "SoloPWA", IsStandaloneApp = true }
+        };
+        var h2p = allWins.ToDictionary(w => w.Hwnd, w => w.ProcessId);
+        var p2n = new Dictionary<int, string> { [5001] = "explorer", [6001] = "msedge", [7001] = "notepad", [8001] = "msedge" };
+
+        var dExplorer = WindowTrackerService.DecideQuitAction(new nint[] { 101 }, false, allWins, h2p, p2n, 9999);
+        var dSharedPwa = WindowTrackerService.DecideQuitAction(new nint[] { 201 }, true, allWins, h2p, p2n, 9999);
+        var dSoloPwa = WindowTrackerService.DecideQuitAction(new nint[] { 401 }, true, allWins, h2p, p2n, 9999);
+        var dNormal = WindowTrackerService.DecideQuitAction(new nint[] { 301 }, false, allWins, h2p, p2n, 9999);
+        var dSelf = WindowTrackerService.DecideQuitAction(new nint[] { 301 }, false, allWins, h2p, p2n, 7001);
+
+        Check("QuitRunningWindows enforces explorer WM_CLOSE-only, shared-host PWA WM_CLOSE-only, self-protect & normal kill",
+            dExplorer.KillPids.Count == 0 && dExplorer.CloseOnlyHwnds.Contains((nint)101) &&
+            dSharedPwa.KillPids.Count == 0 && dSharedPwa.CloseOnlyHwnds.Contains((nint)201) &&
+            dSoloPwa.KillPids.Contains(8001) && dSoloPwa.CloseOnlyHwnds.Count == 0 &&
+            dNormal.KillPids.Contains(7001) && dNormal.CloseOnlyHwnds.Count == 0 &&
+            dSelf.KillPids.Count == 0 && dSelf.CloseOnlyHwnds.Contains((nint)301));
+    }
+
     widgetService.Dispose();
     agentService.Dispose();
 }

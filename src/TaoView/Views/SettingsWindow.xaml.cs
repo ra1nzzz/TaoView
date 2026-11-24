@@ -207,8 +207,12 @@ public partial class SettingsWindow : Window
             ChkTb24Hour.IsChecked = cfg.TopBar.Clock24Hour;
             ChkTbSeconds.IsChecked = cfg.TopBar.ClockShowSeconds;
             ChkTbStats.IsChecked = cfg.TopBar.ShowSystemStats;
+            ChkTbNetwork.IsChecked = cfg.TopBar.ShowNetwork;
+            ChkTbBluetooth.IsChecked = cfg.TopBar.ShowBluetooth;
             ChkTbVolume.IsChecked = cfg.TopBar.ShowVolume;
             ChkTbIme.IsChecked = cfg.TopBar.ShowImeIndicator;
+            ChkTbQuickPanel.IsChecked = cfg.TopBar.ShowQuickPanel;
+            ChkTbNotifications.IsChecked = cfg.TopBar.ShowNotifications;
 
             // Dock
             ChkDockEnabled.IsChecked = cfg.Dock.Enabled;
@@ -634,8 +638,12 @@ public partial class SettingsWindow : Window
             c.TopBar.Clock24Hour = ChkTb24Hour.IsChecked == true;
             c.TopBar.ClockShowSeconds = ChkTbSeconds.IsChecked == true;
             c.TopBar.ShowSystemStats = ChkTbStats.IsChecked == true;
+            c.TopBar.ShowNetwork = ChkTbNetwork.IsChecked == true;
+            c.TopBar.ShowBluetooth = ChkTbBluetooth.IsChecked == true;
             c.TopBar.ShowVolume = ChkTbVolume.IsChecked == true;
             c.TopBar.ShowImeIndicator = ChkTbIme.IsChecked == true;
+            c.TopBar.ShowQuickPanel = ChkTbQuickPanel.IsChecked == true;
+            c.TopBar.ShowNotifications = ChkTbNotifications.IsChecked == true;
         });
     }
 
