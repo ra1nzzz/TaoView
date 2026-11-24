@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Windows;
 using System.Windows.Media;
@@ -13,8 +14,9 @@ using VerticalAlignment = System.Windows.VerticalAlignment;
 namespace TaoView.Controls.Magic;
 
 /// <summary>
-/// Crisp vector brand icon renderer for AI Agent CLIs (agy / codex / claude / gemini / kimi / auto).
-/// Zero network fetches, frozen geometries &amp; brushes, razor-sharp at 14-24 DIP.
+/// Authentic brand icon renderer for AI Agent CLIs (agy / codex / claude / gemini / kimi / auto).
+/// Loads official high-res transparent brand PNGs from Assets/agents/*.png (and Assets/branding/taoview-logo.png for Auto)
+/// with HighQuality scaling and frozen static caching; falls back cleanly to frozen vector geometry only if missing.
 /// </summary>
 public sealed class AgentBrandIcon : FrameworkElement
 {
@@ -38,14 +40,14 @@ public sealed class AgentBrandIcon : FrameworkElement
         set => SetValue(IconSizeProperty, value);
     }
 
-    // Frozen static brand artwork (initialized once, 0 allocations during render)
+    // Frozen static brand PNG cache + vector fallback artwork (0 allocations during render)
+    private static readonly ConcurrentDictionary<MagicProvider, BitmapImage?> BrandBitmaps = new();
     private static readonly DrawingGroup AgyDrawing = BuildAgyDrawing();
     private static readonly DrawingGroup CodexDrawing = BuildCodexDrawing();
     private static readonly DrawingGroup ClaudeDrawing = BuildClaudeDrawing();
     private static readonly DrawingGroup GeminiDrawing = BuildGeminiDrawing();
     private static readonly DrawingGroup KimiDrawing = BuildKimiDrawing();
     private static readonly DrawingGroup AutoFallbackDrawing = BuildAutoFallbackDrawing();
-    private static readonly BitmapImage? TaoLogoBitmap = TryLoadTaoLogo();
 
     public AgentBrandIcon()
     {
@@ -54,6 +56,7 @@ public sealed class AgentBrandIcon : FrameworkElement
         IsHitTestVisible = false;
         VerticalAlignment = VerticalAlignment.Center;
         base.HorizontalAlignment = HorizontalAlignment.Center;
+        RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
     }
 
     private static void OnIconSizeChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -74,9 +77,10 @@ public sealed class AgentBrandIcon : FrameworkElement
         double sz = Math.Min(w, h);
         if (sz <= 1) return;
 
-        if (Provider == MagicProvider.Auto && TaoLogoBitmap != null)
+        var bmp = GetBrandBitmap(Provider);
+        if (bmp != null)
         {
-            dc.DrawImage(TaoLogoBitmap, new Rect((w - sz) * 0.5, (h - sz) * 0.5, sz, sz));
+            dc.DrawImage(bmp, new Rect((w - sz) * 0.5, (h - sz) * 0.5, sz, sz));
             return;
         }
 
@@ -98,6 +102,44 @@ public sealed class AgentBrandIcon : FrameworkElement
         dc.Pop();
         dc.Pop();
     }
+
+    private static BitmapImage? GetBrandBitmap(MagicProvider provider) => BrandBitmaps.GetOrAdd(provider, static p =>
+    {
+        string? relSubdir = p == MagicProvider.Auto ? "branding" : "agents";
+        string? fileName = p switch
+        {
+            MagicProvider.Auto => "taoview-logo.png",
+            MagicProvider.Agy => "agy.png",
+            MagicProvider.Codex => "codex.png",
+            MagicProvider.Claude => "claude.png",
+            MagicProvider.Gemini => "gemini.png",
+            MagicProvider.Kimi => "kimi.png",
+            _ => null
+        };
+        if (fileName == null) return null;
+
+        try
+        {
+            string diskPath = Path.Combine(AppContext.BaseDirectory, "Assets", relSubdir, fileName);
+            Uri? src = File.Exists(diskPath)
+                ? new Uri(diskPath, UriKind.Absolute)
+                : (p == MagicProvider.Auto ? new Uri("pack://application:,,,/Assets/branding/taoview-logo.png", UriKind.Absolute) : null);
+            if (src == null) return null;
+
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = 64;
+            bmp.UriSource = src;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    });
 
     // 1. Google Antigravity (agy): Iconic 4-color soaring A-arch ribbon
     private static DrawingGroup BuildAgyDrawing()
@@ -324,29 +366,6 @@ public sealed class AgentBrandIcon : FrameworkElement
         g.Children.Add(new GeometryDrawing(FreezeBrush(Color.FromRgb(0x3D, 0x7F, 0xFF)), null, star));
         g.Freeze();
         return g;
-    }
-
-    private static BitmapImage? TryLoadTaoLogo()
-    {
-        try
-        {
-            string diskPath = Path.Combine(AppContext.BaseDirectory, "Assets", "branding", "taoview-logo.png");
-            Uri src = File.Exists(diskPath)
-                ? new Uri(diskPath)
-                : new Uri("pack://application:,,,/Assets/branding/taoview-logo.png", UriKind.Absolute);
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.DecodePixelWidth = 48;
-            bmp.UriSource = src;
-            bmp.EndInit();
-            bmp.Freeze();
-            return bmp;
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     private static SolidColorBrush FreezeBrush(Color c)
