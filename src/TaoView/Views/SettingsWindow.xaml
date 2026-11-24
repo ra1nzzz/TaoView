@@ -91,7 +91,7 @@
                                 <RadioButton x:Name="NavMagicWidgets" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="MagicWidgets">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <controls:MorphIcon IconName="Sparkles" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
-                                        <TextBlock Text="Magic 小组件" VerticalAlignment="Center" />
+                                        <TextBlock Text="魔法面板" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
                                 <RadioButton x:Name="NavZones" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="DesktopZones">
@@ -344,7 +344,7 @@
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,12">
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                                <Button Content="Magic 工坊" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" MinHeight="28" FontSize="12" Margin="0,0,10,0" Click="OpenMagicStudio_Click" />
+                                                <Button Content="魔法面板" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" MinHeight="28" FontSize="12" Margin="0,0,10,0" Click="OpenMagicStudio_Click" />
                                                 <Button Content="重置布局" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" MinHeight="28" FontSize="12" Click="ResetLayout_Click" />
                                             </StackPanel>
                                             <TextBlock Text="内置小组件" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
@@ -558,7 +558,7 @@
                                             <Button DockPanel.Dock="Right" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="14,6" MinHeight="30" Margin="12,0,0,0" Click="OpenMagicStudio_Click">
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                     <controls:MorphIcon IconName="Plus" IconSize="13" Foreground="#FFFFFFFF" Margin="0,0,6,0" />
-                                                    <TextBlock Text="新建 Magic 小组件" FontSize="12.5" FontWeight="SemiBold" />
+                                                    <TextBlock Text="新建魔法组件" FontSize="12.5" FontWeight="SemiBold" />
                                                 </StackPanel>
                                             </Button>
                                             <TextBlock Text="快速创作" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
@@ -567,14 +567,70 @@
                                     </StackPanel>
                                 </Border>
 
-                                <!-- Installed Magic Widgets List -->
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
+                                <!-- Installed Magic Items List (Desktop / TopBar / Dock) -->
+                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,16">
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,10">
                                             <TextBlock x:Name="LblMagicInstalledCount" DockPanel.Dock="Right" Text="0 个" FontSize="11.5" Foreground="#73FFFFFF" VerticalAlignment="Center" />
-                                            <TextBlock Text="已安装小组件" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="已安装组件" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <StackPanel x:Name="MagicInstalledListPanel" />
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Local Host API Card -->
+                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
+                                    <StackPanel>
+                                        <Grid Margin="0,0,0,10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock Text="本机 API" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                <Border x:Name="LocalApiStatusBadge"
+                                                        Background="#243AD29F"
+                                                        CornerRadius="6"
+                                                        Padding="7,2"
+                                                        Margin="8,0,0,0"
+                                                        VerticalAlignment="Center">
+                                                    <TextBlock x:Name="LocalApiStatusBadgeText" Text="已就绪" FontSize="10.5" Foreground="#3AD29F" Typography.NumeralAlignment="Tabular" />
+                                                </Border>
+                                            </StackPanel>
+                                            <CheckBox x:Name="ChkLocalApiEnabled"
+                                                      Grid.Column="1"
+                                                      Style="{StaticResource TaoToggleSwitchStyle}"
+                                                      VerticalAlignment="Center"
+                                                      Click="ChkLocalApiEnabled_Click" />
+                                        </Grid>
+
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border Grid.Column="0"
+                                                    Background="#12FFFFFF"
+                                                    BorderBrush="#1EFFFFFF"
+                                                    BorderThickness="1"
+                                                    CornerRadius="7"
+                                                    Padding="10,6"
+                                                    Margin="0,0,10,0"
+                                                    VerticalAlignment="Center">
+                                                <TextBlock x:Name="TxtLocalApiAddress"
+                                                           Text="http://127.0.0.1:29760/api/v1"
+                                                           FontFamily="{StaticResource TaoMonoFontFamily}"
+                                                           FontSize="11.5"
+                                                           Foreground="#CCFFFFFF"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           VerticalAlignment="Center" />
+                                            </Border>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button x:Name="BtnCopyApiAddr" Content="复制地址" Style="{StaticResource TaoGlassButtonStyle}" Padding="11,5" MinHeight="28" FontSize="11.5" Margin="0,0,8,0" Click="CopyLocalApiAddr_Click" />
+                                                <Button x:Name="BtnCopyApiToken" Content="复制 Token" Style="{StaticResource TaoGlassButtonStyle}" Padding="11,5" MinHeight="28" FontSize="11.5" Margin="0,0,8,0" Click="CopyLocalApiToken_Click" />
+                                                <Button x:Name="BtnRotateApiToken" Content="重置" Style="{StaticResource TaoGlassButtonStyle}" Padding="11,5" MinHeight="28" FontSize="11.5" ToolTip="重新生成访问令牌" Click="RotateLocalApiToken_Click" />
+                                            </StackPanel>
+                                        </Grid>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>

@@ -10,7 +10,9 @@ internal sealed record MagicReduceEffects(
     string? BannerNotice,
     ImmutableArray<string> RefreshSourceIds,
     string? CopyText,
-    Uri? OpenUrl);
+    Uri? OpenUrl,
+    ImmutableArray<MagicActionSpec> HttpRequests = default,
+    string? MediaCommand = null);
 
 /// <summary>
 /// Pure transactional state reducer and immutable MagicViewNode snapshot projector.
@@ -127,7 +129,9 @@ internal static class MagicReducer
         string? notice = null;
         string? copyText = null;
         Uri? openUrl = null;
+        string? mediaCommand = null;
         var refreshIds = ImmutableArray.CreateBuilder<string>();
+        var httpRequests = ImmutableArray.CreateBuilder<MagicActionSpec>();
 
         string? cleanEventText = input.Text is null
             ? null
@@ -362,6 +366,16 @@ internal static class MagicReducer
                     if (act.OpenUrl is not null)
                         openUrl = act.OpenUrl;
                     break;
+
+                case MagicActionOp.HttpRequest:
+                    if (!string.IsNullOrWhiteSpace(act.HttpUrl))
+                        httpRequests.Add(act);
+                    break;
+
+                case MagicActionOp.MediaControl:
+                    if (!string.IsNullOrWhiteSpace(act.MediaCommand))
+                        mediaCommand = act.MediaCommand;
+                    break;
             }
         }
 
@@ -372,7 +386,9 @@ internal static class MagicReducer
             notice,
             refreshIds.ToImmutable(),
             copyText,
-            openUrl));
+            openUrl,
+            httpRequests.ToImmutable(),
+            mediaCommand));
     }
 
     public static (MagicViewNode? Root, ImmutableArray<MagicIssue> Issues) ProjectViewTree(

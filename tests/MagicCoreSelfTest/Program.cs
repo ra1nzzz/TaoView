@@ -1,8 +1,15 @@
 using System.Collections.Immutable;
 using System.IO;
 using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Security.AccessControl;
+using System.Text;
+using System.Text.Json;
 using TaoView.Models;
+using TaoView.Native;
 using TaoView.Services;
+using TaoView.Services.Api;
 using TaoView.Services.Magic;
 
 int passed = 0;
@@ -882,6 +889,415 @@ try
             dSelf.KillPids.Count == 0 && dSelf.CloseOnlyHwnds.Contains((nint)301));
     }
 
+    // 11. #235 currentLyric binary search & multi-timestamp LRC parser
+    {
+        string sampleLrc = "[ti:Test Song]\n[ar:Artist]\n[00:05.00]第一句歌词\n[00:12.50][01:02.00]副歌高潮\n[00:25.10]第二句歌词\n";
+        Check("currentLyric returns first line before first timestamp",
+            MagicExpressionEngine.EvalCurrentLyric(sampleLrc, 2.0) == "第一句歌词");
+        Check("currentLyric binary-searches active line cleanly",
+            MagicExpressionEngine.EvalCurrentLyric(sampleLrc, 13.0) == "副歌高潮" &&
+            MagicExpressionEngine.EvalCurrentLyric(sampleLrc, 25.2) == "第二句歌词" &&
+            MagicExpressionEngine.EvalCurrentLyric(sampleLrc, 62.5) == "副歌高潮");
+
+        bool compiledOk = MagicExpressionEngine.TryCompile(
+            "currentLyric(source.lrc.text, source.st.pos)", false, false, false, out var expr, out _);
+        var fakeSources = new Dictionary<string, MagicSourceDataSnapshot>
+        {
+            ["lrc"] = new() { SourceId = "lrc", Fields = new() { ["text"] = sampleLrc } },
+            ["st"] = new() { SourceId = "st", Fields = new() { ["pos"] = 14.0 } }
+        };
+        Check("currentLyric compiles & evaluates inside MagicExpressionEngine",
+            compiledOk && expr is not null &&
+            MagicExpressionEngine.TryEvaluate(expr, new MagicEvalContext(new MagicWidgetStateBag(), fakeSources, DateTimeOffset.UtcNow), out var evalRes, out _) &&
+            (evalRes as string) == "副歌高潮");
+    }
+
+    // 12. #235 MagicLoopbackBroker allowlist, port guards, URI template interpolation & live loopback fetch
+    await CheckAsync("MagicLoopbackBroker enforces loopback-only, own-API-port block, grant allowlist & template interpolation", async () =>
+    {
+        bool okValid = MagicLoopbackBroker.TryValidateLoopbackUri("http://127.0.0.1:8899/api/status", 29760, out var u1, out var p1, out _);
+        bool blockedOwn = !MagicLoopbackBroker.TryValidateLoopbackUri("http://127.0.0.1:29760/api/v1/health", 29760, out _, out _, out _);
+        bool blockedLan = !MagicLoopbackBroker.TryValidateLoopbackUri("http://192.168.1.10:8899/api/status", 29760, out _, out _, out _);
+        bool blockedSysPort = !MagicLoopbackBroker.TryValidateLoopbackUri("http://127.0.0.1:445/smb", 29760, out _, out _, out _);
+
+        var grants = ImmutableArray.Create(new MagicLoopbackGrant(8899, "GET", "/api/status"));
+        bool grantAllow = MagicLoopbackBroker.IsAuthorizedByGrants(u1, "GET", grants);
+        bool grantDenyMethod = !MagicLoopbackBroker.IsAuthorizedByGrants(u1, "POST", grants);
+        bool grantDenyPath = !MagicLoopbackBroker.IsAuthorizedByGrants(new Uri("http://127.0.0.1:8899/api/secret"), "GET", grants);
+
+        // Spin up tiny ephemeral loopback server to verify live fetch + URI-escaped template + 302 block
+        using var mockListener = new TcpListener(IPAddress.Loopback, 0);
+        mockListener.Start();
+        int mockPort = ((IPEndPoint)mockListener.LocalEndpoint).Port;
+        string? seenPath = null;
+        var serverTask = Task.Run(async () =>
+        {
+            for (int r = 0; r < 2; r++)
+            {
+                using var c = await mockListener.AcceptTcpClientAsync();
+                using var s = c.GetStream();
+                byte[] buf = new byte[1024];
+                int n = await s.ReadAsync(buf);
+                string reqLine = Encoding.ASCII.GetString(buf, 0, n).Split("\r\n")[0];
+                string reqPath = reqLine.Split(' ')[1];
+                if (reqPath.StartsWith("/api/lyric"))
+                {
+                    seenPath = reqPath;
+                    string json = """{"lrc":"[00:01.00]Hello Fomo"}""";
+                    string resp = $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(json)}\r\nConnection: close\r\n\r\n{json}";
+                    await s.WriteAsync(Encoding.UTF8.GetBytes(resp));
+                }
+                else
+                {
+                    string resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:29760/api/v1/health\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    await s.WriteAsync(Encoding.ASCII.GetBytes(resp));
+                }
+            }
+        });
+
+        using var lbBroker = new MagicLoopbackBroker(() => 29760);
+        MagicValidator.TryParseJsonPath("$.lrc", out var lrcSegs, out _);
+        var lrcSpec = new MagicDataSourceSpec(
+            Id: "lrc",
+            Url: new Uri($"http://127.0.0.1:{mockPort}/api/lyric"),
+            RefreshSeconds: 1,
+            Fields: ImmutableArray.Create(new MagicSourceFieldSpec("text", "$.lrc", lrcSegs, MagicValueKind.String, "")),
+            RawSeriesPath: null,
+            SeriesSegments: ImmutableArray<MagicJsonPathSegment>.Empty,
+            Kind: MagicDataSourceKind.LoopbackHttp,
+            RawUrlTemplate: $"http://127.0.0.1:{mockPort}/api/lyric?id={{{{source.st.songId}}}}");
+        var liveGrants = ImmutableArray.Create(
+            new MagicLoopbackGrant(mockPort, "GET", "/api/lyric"),
+            new MagicLoopbackGrant(mockPort, "GET", "/api/redir"));
+        var srcMap = new Dictionary<string, MagicSourceDataSnapshot>
+        {
+            ["st"] = new() { SourceId = "st", Fields = new() { ["songId"] = "id 123&x" } }
+        };
+
+        var snapOk = await lbBroker.FetchSourceAsync(lrcSpec, liveGrants, new MagicWidgetStateBag(), srcMap, null);
+        // Verify cache hit on unchanged songId does NOT hit server again
+        var snapCached = await lbBroker.FetchSourceAsync(lrcSpec, liveGrants, new MagicWidgetStateBag(), srcMap, snapOk);
+
+        var redirSpec = lrcSpec with { Id = "r", Url = new Uri($"http://127.0.0.1:{mockPort}/api/redir"), RawUrlTemplate = $"http://127.0.0.1:{mockPort}/api/redir" };
+        var snapRedir = await lbBroker.FetchSourceAsync(redirSpec, liveGrants, new MagicWidgetStateBag(), srcMap, null);
+
+        await serverTask;
+        mockListener.Stop();
+
+        return okValid && p1 == "/api/status" && blockedOwn && blockedLan && blockedSysPort &&
+               grantAllow && grantDenyMethod && grantDenyPath &&
+               seenPath == "/api/lyric?id=id%20123%26x" &&
+               (snapOk.Fields["text"] as string) == "[00:01.00]Hello Fomo" &&
+               ReferenceEquals(snapOk, snapCached) &&
+               snapRedir.LastError is not null && snapRedir.ConsecutiveFailures == 0;
+    });
+
+    // 13. #235 LocalAppDiscoveryService fuzzy matching, secret blacklist & dual REA environment check
+    {
+        string fakeRoot = Path.Combine(tempDataDir, "fake-code");
+        string fakeApp = Path.Combine(fakeRoot, "FomoPlayer");
+        Directory.CreateDirectory(Path.Combine(fakeApp, "bridge"));
+        File.WriteAllText(Path.Combine(fakeApp, "package.json"), """{"name":"fomoplayer","build":{"productName":"浮墨音乐播放器","appId":"com.fomoplayer.desktop"}}""");
+        File.WriteAllText(Path.Combine(fakeApp, "bridge", "README.md"), "Local API: GET http://127.0.0.1:8899/api/status\nGET /api/lyric?id=123\nPOST /api/cmd\n");
+        string secretEnv = Path.Combine(fakeApp, ".env");
+        string secretCookie = Path.Combine(fakeApp, "cookie.txt");
+        File.WriteAllText(secretEnv, "TOKEN=sk-supersecret1234567890");
+        File.WriteAllText(secretCookie, "session=eyJhbGciOiJIUzI1NiJ9.secretpayload.sig");
+
+        var disc = LocalAppDiscoveryService.Discover("帮我把 FomoPlay 歌词放到顶栏", MagicProvider.Codex, new[] { fakeRoot });
+        Check("LocalAppDiscoveryService fuzzy-matches FomoPlay -> FomoPlayer & extracts static loopback API hints",
+            disc.Probe.InstallDir == fakeApp &&
+            disc.Probe.HasStaticApiHints &&
+            !disc.NeedsReaConsent &&
+            disc.SanitizedApiContext is not null &&
+            disc.SanitizedApiContext.Contains("8899") &&
+            disc.SanitizedApiContext.Contains("/api/status") &&
+            !disc.SanitizedApiContext.Contains("sk-supersecret"));
+
+        Check("LocalAppDiscoveryService secret blacklist blocks .env & cookie.txt",
+            !LocalAppDiscoveryService.IsSafeInspectableFile(secretEnv) &&
+            !LocalAppDiscoveryService.IsSafeInspectableFile(secretCookie) &&
+            LocalAppDiscoveryService.IsSafeInspectableFile(Path.Combine(fakeApp, "bridge", "README.md")));
+
+        // Dual REA check: package installed WITHOUT MCP registration -> NeedsSetup; WITH MCP -> Ready
+        string fakeProfile = Path.Combine(tempDataDir, "fake-user");
+        string fakeAppData = Path.Combine(fakeProfile, "AppData", "Roaming");
+        string fakeLocalAppData = Path.Combine(fakeProfile, "AppData", "Local");
+        Directory.CreateDirectory(Path.Combine(fakeAppData, "npm", "node_modules", "rea-agents"));
+
+        var reaNoMcp = LocalAppDiscoveryService.CheckReaEnvironment(MagicProvider.Codex, fakeProfile, fakeAppData, fakeLocalAppData);
+        Directory.CreateDirectory(Path.Combine(fakeProfile, ".codex"));
+        File.WriteAllText(Path.Combine(fakeProfile, ".codex", "config.toml"), "[mcp_servers.rea]\ncommand = \"npx\"\n");
+        var reaWithMcp = LocalAppDiscoveryService.CheckReaEnvironment(MagicProvider.Codex, fakeProfile, fakeAppData, fakeLocalAppData);
+
+        Check("Dual REA check requires BOTH package installed AND client MCP config registered",
+            reaNoMcp.ReaPackageInstalled && !reaNoMcp.ReaMcpConfigured && reaNoMcp.Status != ReaEnvStatus.Ready &&
+            reaWithMcp.ReaPackageInstalled && reaWithMcp.ReaMcpConfigured && reaWithMcp.Status == ReaEnvStatus.Ready);
+    }
+
+    // 14. #235 MagicDockAssetHelper magic-byte validation, size/UNC guards & 3-surface persistence without ghost desktop cards
+    await CheckAsync("Dock GIF/PNG validator & 3-surface TopBar/Dock persistence keep Widgets.Cards free of ghost cards", async () =>
+    {
+        string gifPath = Path.Combine(tempDataDir, "cat.gif");
+        // Minimal valid GIF89a header + trailer
+        byte[] validGif = { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x3B };
+        File.WriteAllBytes(gifPath, validGif);
+
+        string fakeGifPath = Path.Combine(tempDataDir, "fake.gif");
+        File.WriteAllText(fakeGifPath, "not actually a gif file at all");
+
+        var okAsset = await widgetService.ValidateAndStageDockAssetAsync(gifPath);
+        var badMagic = await widgetService.ValidateAndStageDockAssetAsync(fakeGifPath);
+        var badUnc = await widgetService.ValidateAndStageDockAssetAsync(@"\\evil-server\share\cat.gif");
+
+        if (!okAsset.IsValid || !okAsset.IsAnimatedGif || badMagic.IsValid || badUnc.IsValid)
+            return false;
+
+        int widgetCardsBefore = fakeConfig.Current.Widgets.Cards.Count;
+
+        // Stage & commit a TopBar FomoPlayer lyrics item with loopback grant
+        string topBarManifest = """
+        {
+          "schemaVersion": "magic-widget-v1",
+          "surface": "topbar",
+          "topBarSlot": "centerLeft",
+          "title": "Fomo 歌词",
+          "icon": "music",
+          "sizePreset": "17x8",
+          "accentColor": "#3D7FFF",
+          "dataSources": [
+            { "id": "st", "url": "http://127.0.0.1:8899/api/status", "refreshSeconds": 1, "fields": { "songId": { "path": "$.songId", "type": "string", "default": "" }, "pos": { "path": "$.position", "type": "number", "default": 0 } } },
+            { "id": "lrc", "url": "http://127.0.0.1:8899/api/lyric?id={{source.st.songId}}", "refreshSeconds": 1, "fields": { "text": { "path": "$.lrc", "type": "string", "default": "" } } }
+          ],
+          "root": {
+            "type": "hstack", "gap": 6, "align": "center",
+            "children": [
+              { "type": "icon", "icon": "music", "size": 13, "tone": "accent" },
+              { "type": "text", "text": { "expr": "currentLyric(source.lrc.text, source.st.pos)" }, "role": "caption", "tone": "primary" },
+              { "id": "btnPlay", "type": "iconButton", "icon": "play", "label": "播放", "onClick": [{ "op": "httpRequest", "method": "POST", "url": "http://127.0.0.1:8899/api/cmd", "body": { "action": "toggle" } }] }
+            ]
+          }
+        }
+        """;
+        var tbDraft = await widgetService.StageManifestDraftAsync(topBarManifest, MagicSurface.TopBar, MagicTopBarSlot.CenterLeft);
+        if (tbDraft.Outcome != MagicOutcome.Ok || tbDraft.Value is null) return false;
+        if (!tbDraft.Value.Permissions.Capabilities.Contains("loopback") || tbDraft.Value.Permissions.LoopbackGrants.Length < 3) return false;
+
+        // Commit MUST fail if ApproveLoopbackGrants == false
+        var denyCommit = await widgetService.CommitAsync(new MagicCommitRequest(tbDraft.Value.Ticket, ApproveLoopbackGrants: false));
+        if (denyCommit.Outcome == MagicOutcome.Ok) return false;
+
+        var tbCommit = await widgetService.CommitAsync(new MagicCommitRequest(tbDraft.Value.Ticket, ApproveLoopbackGrants: true));
+        if (tbCommit.Outcome != MagicOutcome.Ok || tbCommit.Value is null || tbCommit.Value.Surface != MagicSurface.TopBar) return false;
+
+        // Switch TopBar slot
+        var slotChg = await widgetService.ChangeAsync(new MagicChangeRequest(tbCommit.Value.WidgetId, MagicEdit.SetTopBarSlot, TopBarSlot: MagicTopBarSlot.CenterRight));
+        if (slotChg.Outcome != MagicOutcome.Ok || slotChg.Value?.TopBarSlot != MagicTopBarSlot.CenterRight) return false;
+
+        // Stage & commit a Dock GIF item
+        string dockManifest = """
+        {
+          "schemaVersion": "magic-widget-v1",
+          "surface": "dock",
+          "title": "小猫动图",
+          "icon": "Sparkles",
+          "sizePreset": "8x8",
+          "dockSpec": { "frameStyle": "squircle", "tooltip": "摸摸小猫" },
+          "state": { "mood": { "type": "string", "default": "开心" } },
+          "root": { "type": "text", "text": { "expr": "state.mood" } }
+        }
+        """;
+        var dkDraft = await widgetService.StageManifestDraftAsync(dockManifest, MagicSurface.Dock, null, gifPath, MagicDockFrameStyle.Squircle);
+        if (dkDraft.Outcome != MagicOutcome.Ok || dkDraft.Value is null) return false;
+
+        var dkCommit = await widgetService.CommitAsync(new MagicCommitRequest(dkDraft.Value.Ticket));
+        if (dkCommit.Outcome != MagicOutcome.Ok || dkCommit.Value is null) return false;
+        if (dkCommit.Value.DockSpec?.IsAnimatedGif != true || string.IsNullOrEmpty(dkCommit.Value.DockSpec.AssetFullPath) || !File.Exists(dkCommit.Value.DockSpec.AssetFullPath))
+            return false;
+
+        // Toggle Dock frame Squircle -> Raw
+        var frameChg = await widgetService.ChangeAsync(new MagicChangeRequest(dkCommit.Value.WidgetId, MagicEdit.ToggleDockFrame));
+        if (frameChg.Outcome != MagicOutcome.Ok || frameChg.Value?.DockSpec?.FrameStyle != MagicDockFrameStyle.Raw)
+            return false;
+
+        // Verify ZERO ghost cards were added to Widgets.Cards!
+        return fakeConfig.Current.Widgets.Cards.Count == widgetCardsBefore;
+    });
+
+    // 15. #235 LocalApiService live security gates (health 200, no-token 401, Origin/cross-site 403, Bearer 200, /state live push + 10 req/s 429, User-SID ACL)
+    await CheckAsync("LocalApiService enforces ACL token, Origin/cross-site 403, Bearer 401/200, live /state push & 429 rate limit", async () =>
+    {
+        fakeConfig.Current.LocalApi.Enabled = true;
+        fakeConfig.Current.LocalApi.Port = 39760;
+
+        using var api = new LocalApiService(fakeConfig, widgetService);
+        if (!api.Status.IsRunning || api.Status.Port < 39760) return false;
+
+        // Verify api-endpoint.json exists & contains NO token; api-token has protected User-SID ACL
+        string endpointJson = File.ReadAllText(api.Status.EndpointFilePath);
+        string token = api.GetTokenForCopy();
+        if (string.IsNullOrEmpty(token) || endpointJson.Contains(token, StringComparison.Ordinal))
+            return false;
+
+        var tokenSec = new FileInfo(api.Status.TokenFilePath).GetAccessControl();
+        if (!tokenSec.AreAccessRulesProtected) return false;
+
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        string baseUrl = api.Status.BaseUrl;
+
+        // 1) health -> 200
+        var rHealth = await http.GetAsync($"{baseUrl}/api/v1/health");
+        if (rHealth.StatusCode != HttpStatusCode.OK) return false;
+
+        // 2) missing token -> 401
+        var rNoAuth = await http.GetAsync($"{baseUrl}/api/v1/surfaces");
+        if (rNoAuth.StatusCode != HttpStatusCode.Unauthorized) return false;
+
+        // 3) forged Origin -> 403
+        using var reqOrigin = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/v1/health");
+        reqOrigin.Headers.Add("Origin", "https://evil.example");
+        var rOrigin = await http.SendAsync(reqOrigin);
+        if (rOrigin.StatusCode != HttpStatusCode.Forbidden) return false;
+
+        // 4) Sec-Fetch-Site: cross-site -> 403
+        using var reqCross = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/v1/surfaces");
+        reqCross.Headers.Add("Authorization", $"Bearer {token}");
+        reqCross.Headers.Add("Sec-Fetch-Site", "cross-site");
+        var rCross = await http.SendAsync(reqCross);
+        if (rCross.StatusCode != HttpStatusCode.Forbidden) return false;
+
+        // 5) valid Bearer token -> 200
+        using var reqSurf = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/v1/surfaces");
+        reqSurf.Headers.Add("Authorization", $"Bearer {token}");
+        var rSurf = await http.SendAsync(reqSurf);
+        if (rSurf.StatusCode != HttpStatusCode.OK) return false;
+
+        // 6) POST /api/v1/magic/items with loopback permission -> 202 pending_approval (NEVER silent install!)
+        string permPayload = """{"commit":true,"manifest":{"schemaVersion":"magic-widget-v1","title":"API Test","icon":"music","sizePreset":"8x8","dataSources":[{"id":"s","url":"http://127.0.0.1:8899/api/status","fields":{"t":{"path":"$.t","type":"string","default":""}}}],"root":{"type":"text","text":{"expr":"source.s.t"}}}}""";
+        using var reqCreate = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/v1/magic/items")
+        {
+            Content = new StringContent(permPayload, Encoding.UTF8, "application/json")
+        };
+        reqCreate.Headers.Add("Authorization", $"Bearer {token}");
+        var rCreate = await http.SendAsync(reqCreate);
+        if (rCreate.StatusCode != HttpStatusCode.Accepted) return false;
+
+        // 7) Live POST /state push updates active session + 11th request within 1s triggers 429
+        var dockItem = widgetService.Installed.First(e => e.Surface == MagicSurface.Dock);
+        var sessRes = await widgetService.OpenInstalledAsync(dockItem.WidgetId);
+        if (sessRes.Outcome != MagicOutcome.Ok || sessRes.Value is null) return false;
+        await using var sess = sessRes.Value;
+
+        using var reqState = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/v1/magic/items/{dockItem.WidgetId:N}/state")
+        {
+            Content = new StringContent("""{"values":{"mood":"正在听歌"},"persist":false}""", Encoding.UTF8, "application/json")
+        };
+        reqState.Headers.Add("Authorization", $"Bearer {token}");
+        var rState = await http.SendAsync(reqState);
+        if (rState.StatusCode != HttpStatusCode.OK) return false;
+        if (sess.Current.Root?.Text != "正在听歌") return false;
+
+        bool hit429 = false;
+        for (int k = 0; k < 12; k++)
+        {
+            using var reqBurst = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/v1/magic/items/{dockItem.WidgetId:N}/state")
+            {
+                Content = new StringContent("""{"mood":"burst"}""", Encoding.UTF8, "application/json")
+            };
+            reqBurst.Headers.Add("Authorization", $"Bearer {token}");
+            var rBurst = await http.SendAsync(reqBurst);
+            if (rBurst.StatusCode == HttpStatusCode.TooManyRequests) { hit429 = true; break; }
+        }
+        return hit429;
+    });
+
+    // 16. #235 SmtcMediaHelper live non-throwing smoke call
+    await CheckAsync("SmtcMediaHelper live smoke probe completes safely without throwing", async () =>
+    {
+        var snap = await SmtcMediaHelper.GetCurrentSnapshotAsync();
+        Console.WriteLine($"  [Info] Live SMTC: hasSession={snap.HasSession}, playing={snap.IsPlaying}, title='{snap.Title}', app='{snap.SourceAppId}'");
+        return snap is not null;
+    });
+
+    // 17. #235 Explicit-consent REA gate (opaque app with no plain API hints -> NeedsReaConsent, never silent setup)
+    {
+        string opaqueRoot = Path.Combine(tempDataDir, "opaque-code");
+        string opaqueApp = Path.Combine(opaqueRoot, "OpaqueMusic");
+        Directory.CreateDirectory(opaqueApp);
+        File.WriteAllText(Path.Combine(opaqueApp, "package.json"), """{"name":"opaquemusic","productName":"OpaqueMusic"}""");
+        var discOpaque = LocalAppDiscoveryService.Discover("把 OpaqueMusic 歌词显示到顶栏", MagicProvider.Agy, new[] { opaqueRoot });
+        var consent = LocalAppDiscoveryService.BuildConsentRequest(discOpaque.Probe, MagicProvider.Agy, discOpaque.IsMediaAppIntent);
+        Check("Opaque app with no plain API hints triggers explicit NeedsReaConsent gate with SMTC fallback option",
+            discOpaque.Probe.InstallDir == opaqueApp &&
+            !discOpaque.Probe.HasStaticApiHints &&
+            discOpaque.NeedsReaConsent &&
+            consent.CanFallbackToSmtc &&
+            consent.SetupCommandPreview.Contains("rea-agents@latest setup --yes") &&
+            consent.RiskSummary.Contains("用时较长") &&
+            consent.RiskSummary.Contains("自行承担"));
+    }
+
+    // 17b. #243 P0 regression tests: Auto surface inference & || JS-style fallback value semantics
+    {
+        Check("Auto surface inference routes TopBar / Dock / Widget accurately from prompt & asset",
+            MagicWidgetService.InferTargetSurface(null, "帮我把FomoPlay的歌词和播放控件添加到顶栏", null) == MagicSurface.TopBar &&
+            MagicWidgetService.InferTargetSurface(null, "放一只可爱动图到 Dock", null) == MagicSurface.Dock &&
+            MagicWidgetService.InferTargetSurface(null, "小猫", @"C:\cat.gif") == MagicSurface.Dock &&
+            MagicWidgetService.InferTargetSurface(null, "番茄钟", null) == MagicSurface.Widget &&
+            MagicWidgetService.InferTargetSurface(MagicSurface.Widget, "放到顶栏", null) == MagicSurface.Widget);
+
+        var ctxFallback = new MagicEvalContext(
+            new MagicWidgetStateBag(),
+            new Dictionary<string, MagicSourceDataSnapshot>
+            {
+                ["st"] = new() { SourceId = "st", Fields = new() { ["empty"] = "", ["title"] = "晴天" } }
+            },
+            DateTimeOffset.UtcNow);
+        bool c1 = MagicExpressionEngine.TryCompile("source.st.empty || \"暂无歌词\"", false, false, false, out var e1, out _);
+        bool c2 = MagicExpressionEngine.TryCompile("source.st.title || \"未播放\"", false, false, false, out var e2, out _);
+        bool ok1 = c1 && e1 is not null && MagicExpressionEngine.TryEvaluate(e1, ctxFallback, out var r1, out _) && (r1 as string) == "暂无歌词";
+        bool ok2 = c2 && e2 is not null && MagicExpressionEngine.TryEvaluate(e2, ctxFallback, out var r2, out _) && (r2 as string) == "晴天";
+        Check("Expression || returns JS-style fallback operand value instead of literal boolean true (#243)", ok1 && ok2);
+    }
+
+    // 18. #242 TSF InputMethodHelper live enumeration, badge derivation & profile ID stability
+    {
+        var imeSnap = InputMethodHelper.QuerySnapshot(0);
+        Console.WriteLine($"  [Info] Live TSF IME profiles ({imeSnap.Profiles.Count}): active='{imeSnap.ActiveDisplayName}' ({imeSnap.ActiveShortLabel}), zhLang={imeSnap.IsChineseLanguage}, zhNative={imeSnap.IsChineseNativeMode}");
+        foreach (var p in imeSnap.Profiles)
+            Console.WriteLine($"    - [{p.ShortBadge}] {p.DisplayName} (lang={p.LanguageTag}, type={p.ProfileType}, active={p.IsActive}, id={p.Id})");
+
+        Check("TSF InputMethodHelper enumerates >= 1 real input method with valid ID & active label",
+            imeSnap.Profiles.Count >= 1 &&
+            !string.IsNullOrWhiteSpace(imeSnap.ActiveShortLabel) &&
+            !string.IsNullOrWhiteSpace(imeSnap.ActiveDisplayName) &&
+            imeSnap.Profiles.All(p => !string.IsNullOrWhiteSpace(p.Id) && !string.IsNullOrWhiteSpace(p.DisplayName)));
+
+        Check("InputMethodHelper badge derivation handles Pinyin/WeChat/Sogou/Rime/English cleanly",
+            InputMethodHelper.ComputeShortBadge("微软拼音", System.Globalization.CultureInfo.GetCultureInfo("zh-CN"), true) == "拼" &&
+            InputMethodHelper.ComputeShortBadge("微信输入法", System.Globalization.CultureInfo.GetCultureInfo("zh-CN"), true) == "微" &&
+            InputMethodHelper.ComputeShortBadge("搜狗拼音", System.Globalization.CultureInfo.GetCultureInfo("zh-CN"), true) == "搜" &&
+            InputMethodHelper.ComputeShortBadge("英语 · 美国键盘", System.Globalization.CultureInfo.GetCultureInfo("en-US"), false) == "EN");
+
+        string idTip = InputMethodHelper.BuildProfileId(1, 0x0804, Guid.Empty, Guid.Empty, 0);
+        string idKl = InputMethodHelper.BuildProfileId(2, 0x0409, Guid.Empty, Guid.Empty, (nint)0x04090409);
+        Check("InputMethodHelper produces distinct deterministic profile IDs for TSF TIP vs Keyboard Layout",
+            idTip.StartsWith("tip:0804:") && idKl.StartsWith("kl:0409:"));
+
+        // #247: Reject non-keyboard TSF services (catid == Guid.Empty like Touch Input Correction) & enforce single active checkmark
+        var dupActive = new List<InputMethodProfile>
+        {
+            new("a", 1, 0x0804, Guid.Empty, Guid.Empty, 0, "微信输入法", "微", "zh-CN", true, true),
+            new("b", 1, 0x0804, Guid.Empty, Guid.Empty, 0, "微软拼音", "拼", "zh-CN", true, true)
+        };
+        InputMethodHelper.EnforceSingleActiveProfile(dupActive);
+        Check("InputMethodHelper rejects Guid.Empty non-keyboard TIPs & enforces single active profile (#247)",
+            !InputMethodHelper.IsKeyboardTipCategory(Guid.Empty) &&
+            InputMethodHelper.IsKeyboardTipCategory(new Guid("34745C63-B2F0-4784-8B67-5E12C8701A31")) &&
+            dupActive.Count(p => p.IsActive) == 1 &&
+            imeSnap.Profiles.Count(p => p.IsActive) <= 1);
+    }
+
     widgetService.Dispose();
     agentService.Dispose();
 }
@@ -926,13 +1342,14 @@ sealed class TestShellCoordinator : IShellCoordinator
     public event Action<MagicStudioLaunchRequest>? MagicStudioRequested { add { } remove { } }
     public AppRuntimeStatus GetStatus() => new();
     public void OpenSettings(SettingsTab tab = SettingsTab.General) { }
-    public void OpenMagicStudio(Guid? editWidgetId = null, string? initialPrompt = null) { }
+    public void OpenMagicStudio(Guid? editWidgetId = null, string? initialPrompt = null, MagicSurface? initialSurface = null) { }
     public void ToggleModule(string moduleName) { }
     public void ReattachDesktopLayers() { }
     public void SafeExitAndRestore() { }
     public bool SetAutoStart(bool enabled) => false;
     public string? PickWallpaperMediaFile() => null;
     public string? PickAlbumImageOrFolder(bool pickFolder) => null;
+    public string? PickDockAssetFile() => null;
     public void NotifyDockInteraction(bool isPointerOver) { }
     public void NavigateDesktopPage(int delta) { }
     public void RequestDesktopSearch() { }

@@ -76,8 +76,32 @@ public sealed class ImeStatus
     public string LangCode { get; init; } = "en-US";
     public string ShortLabel { get; init; } = "EN";
     public string FullName { get; init; } = "English";
+    public string ProfileName { get; init; } = string.Empty;
     public bool IsChinese { get; init; }
+    public bool IsChineseLanguage { get; init; }
 }
+
+public sealed record InputMethodProfile(
+    string Id,
+    uint ProfileType,
+    ushort LangId,
+    Guid Clsid,
+    Guid GuidProfile,
+    nint Hkl,
+    string DisplayName,
+    string ShortBadge,
+    string LanguageTag,
+    bool IsChineseLanguage,
+    bool IsActive);
+
+public sealed record InputMethodSnapshot(
+    IReadOnlyList<InputMethodProfile> Profiles,
+    InputMethodProfile? ActiveProfile,
+    string ActiveShortLabel,
+    string ActiveDisplayName,
+    bool IsChineseLanguage,
+    bool IsChineseNativeMode,
+    nint TargetForegroundHwnd);
 
 public sealed class NetworkStatus
 {

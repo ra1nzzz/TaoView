@@ -9,6 +9,15 @@ public enum MagicProvider { Auto, Agy, Codex, Claude, Gemini, OpenCode, Kimi }
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum MagicSize { Square8, Wide17x8, Square17, Tall8x17 }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum MagicSurface { Widget, TopBar, Dock }
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum MagicTopBarSlot { CenterLeft, CenterRight }
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum MagicDockFrameStyle { Squircle, Raw }
+
 public enum MagicAvailability
 {
     Missing,
@@ -23,6 +32,9 @@ public enum MagicAvailability
 public enum MagicPhase
 {
     Discovering,
+    DiscoveringApp,
+    ReaSetup,
+    ReaAnalyzing,
     Starting,
     Generating,
     Extracting,
@@ -36,7 +48,7 @@ public enum MagicPhase
 
 public enum MagicHealth { Healthy, Degraded, Tripped }
 public enum MagicTrigger { Click, Change, Submit, ToggleRow, RemoveRow, OpenFeedItem }
-public enum MagicEdit { Hide, Show, Delete, ResetState, Retry, Resize, RefreshSources }
+public enum MagicEdit { Hide, Show, Delete, ResetState, Retry, Resize, RefreshSources, ToggleDockFrame, MoveOrder, SetTopBarSlot }
 
 public enum MagicOutcome
 {
@@ -49,7 +61,8 @@ public enum MagicOutcome
     TimedOut,
     LimitReached,
     StorageFailure,
-    NotFound
+    NotFound,
+    NeedsReaConsent
 }
 
 public enum MagicNodeKind
@@ -81,7 +94,9 @@ public static class MagicIconCatalog
         "clock", "timer", "flame", "droplet", "heart", "star", "bell",
         "trendingup", "trendingdown", "coins", "copy", "rotateccw", "listtodo",
         // News / feed icons (#205)
-        "rss", "globe", "newspaper");
+        "rss", "globe", "newspaper",
+        // Media / lyrics / dock icons (#235)
+        "music", "skipback", "skipforward", "disc");
 }
 
 public static class MagicSizeExtensions
@@ -126,7 +141,10 @@ public static class MagicSizeExtensions
     }
 }
 
-public sealed record MagicStudioLaunchRequest(Guid? EditWidgetId = null, string? InitialPrompt = null);
+public sealed record MagicStudioLaunchRequest(
+    Guid? EditWidgetId = null,
+    string? InitialPrompt = null,
+    MagicSurface? InitialSurface = null);
 
 public sealed record MagicIssue(string Code, string Pointer, string Message);
 
@@ -155,12 +173,58 @@ public sealed record MagicAttempt(
     long ElapsedMs,
     string Summary);
 
+public sealed record MagicLoopbackGrant(
+    int Port,
+    string Method,
+    string PathPrefix);
+
+public sealed record MagicDockItemSpec(
+    MagicDockFrameStyle FrameStyle,
+    string? AssetFileName,
+    string? AssetFullPath,
+    string? Tooltip,
+    string? BadgeText,
+    bool IsAnimatedGif);
+
+public sealed record MagicDockAssetValidationResult(
+    bool IsValid,
+    string? StagedPath,
+    bool IsAnimatedGif,
+    long FileBytes,
+    string? ErrorMessage = null);
+
+public sealed record MagicLocalAppProbe(
+    string AppQuery,
+    string? AppDisplayName,
+    string? InstallDir,
+    string? ConfigDir,
+    ImmutableArray<int> ListeningPorts,
+    bool HasStaticApiHints,
+    bool ReaPackageInstalled,
+    bool ReaMcpConfigured,
+    string? TargetCliClientId,
+    string? Summary);
+
+public sealed record MagicReaConsentRequest(
+    string AppQuery,
+    string? TargetPath,
+    bool NeedsSetup,
+    string SetupCommandPreview,
+    string RiskSummary,
+    bool CanFallbackToSmtc);
+
 public sealed record MagicGenerateRequest(
     Guid RequestId,
     MagicProvider Provider,
     MagicSize? RequestedSize,
     string Requirement,
-    Guid? ReplaceWidgetId = null);
+    Guid? ReplaceWidgetId = null,
+    MagicSurface? RequestedSurface = null,
+    MagicTopBarSlot? TopBarSlot = null,
+    string? LocalAssetPath = null,
+    MagicDockFrameStyle DockFrameStyle = MagicDockFrameStyle.Squircle,
+    bool AllowReaDeepAnalysis = false,
+    bool AllowSmtcOnlyFallback = false);
 
 public sealed record MagicGenerationProgress(
     Guid RequestId,
@@ -174,7 +238,8 @@ public sealed record MagicGenerationProgress(
 
 public sealed record MagicPermissions(
     ImmutableArray<string> Capabilities,
-    ImmutableArray<Uri> ApprovedUrls);
+    ImmutableArray<Uri> ApprovedUrls,
+    ImmutableArray<MagicLoopbackGrant> LoopbackGrants = default);
 
 public sealed record MagicDraft(
     Guid Ticket,
@@ -188,23 +253,34 @@ public sealed record MagicDraft(
     MagicProvider GeneratedBy,
     string? ProviderVersion,
     DateTimeOffset ExpiresUtc,
-    ImmutableArray<string> ResetStateKeys);
+    ImmutableArray<string> ResetStateKeys,
+    MagicSurface Surface = MagicSurface.Widget,
+    MagicTopBarSlot TopBarSlot = MagicTopBarSlot.CenterLeft,
+    MagicDockItemSpec? DockSpec = null);
 
 public sealed record MagicGenerationResult(
     MagicOutcome Outcome,
     MagicDraft? Draft,
     string? UserMessage,
     ImmutableArray<MagicAttempt> Attempts,
-    ImmutableArray<MagicIssue> Issues);
+    ImmutableArray<MagicIssue> Issues,
+    MagicReaConsentRequest? ReaConsent = null,
+    MagicLocalAppProbe? AppProbe = null);
 
 public sealed record MagicCommitRequest(
     Guid Ticket,
-    bool EnableWidgetsIfDisabled = true);
+    bool EnableWidgetsIfDisabled = true,
+    bool ApproveLoopbackGrants = true,
+    MagicTopBarSlot? OverrideTopBarSlot = null,
+    MagicDockFrameStyle? OverrideDockFrameStyle = null);
 
 public sealed record MagicChangeRequest(
     Guid WidgetId,
     MagicEdit Edit,
-    MagicSize? NewSize = null);
+    MagicSize? NewSize = null,
+    MagicTopBarSlot? TopBarSlot = null,
+    int? OrderDelta = null,
+    MagicDockFrameStyle? DockFrameStyle = null);
 
 public sealed record MagicEntry(
     Guid WidgetId,
@@ -219,7 +295,11 @@ public sealed record MagicEntry(
     MagicHealth Health,
     bool HasDataSources,
     MagicProvider Provider,
-    DateTimeOffset UpdatedUtc);
+    DateTimeOffset UpdatedUtc,
+    MagicSurface Surface = MagicSurface.Widget,
+    MagicTopBarSlot TopBarSlot = MagicTopBarSlot.CenterLeft,
+    int Order = 0,
+    MagicDockItemSpec? DockSpec = null);
 
 public sealed record MagicInspection(
     MagicEntry Entry,
@@ -292,7 +372,10 @@ public sealed record MagicSnapshot(
     string? BannerNotice,
     MagicViewNode? Root,
     ImmutableArray<MagicIssue> Issues,
-    MagicSize Size = MagicSize.Wide17x8);
+    MagicSize Size = MagicSize.Wide17x8,
+    MagicSurface Surface = MagicSurface.Widget,
+    MagicTopBarSlot TopBarSlot = MagicTopBarSlot.CenterLeft,
+    MagicDockItemSpec? DockSpec = null);
 
 public sealed record MagicInput(
     long Revision,

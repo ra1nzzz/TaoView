@@ -34,7 +34,7 @@ internal static class MagicValidator
     private static readonly Regex HexColorRegex = new(@"^#[0-9A-Fa-f]{6}$", RegexOptions.Compiled);
     private static readonly HashSet<string> AllowedCapabilities = new(StringComparer.Ordinal)
     {
-        "clock", "network", "clipboardWrite", "openHttps"
+        "clock", "network", "loopback", "media", "mediaControl", "clipboardWrite", "openHttps"
     };
 
     private static readonly JsonSerializerOptions PrettyOptions = new()
@@ -46,7 +46,10 @@ internal static class MagicValidator
     public static MagicResult<MagicCompiledPlan> ValidateAndCompile(
         string rawJson,
         Guid assignedWidgetId,
-        MagicSize? requiredSize = null)
+        MagicSize? requiredSize = null,
+        MagicSurface? requiredSurface = null,
+        MagicTopBarSlot? requiredTopBarSlot = null,
+        int ownLocalApiPort = 0)
     {
         var issues = ImmutableArray.CreateBuilder<MagicIssue>();
 
@@ -96,7 +99,8 @@ internal static class MagicValidator
             var allowedTop = new HashSet<string>(StringComparer.Ordinal)
             {
                 "schemaVersion", "id", "title", "subtitle", "icon",
-                "sizePreset", "accentColor", "capabilities", "state", "dataSources", "root"
+                "sizePreset", "surface", "topBarSlot", "dockSpec",
+                "accentColor", "capabilities", "state", "dataSources", "root"
             };
             foreach (var p in rootEl.EnumerateObject())
             {
@@ -150,6 +154,54 @@ internal static class MagicValidator
                 size = requiredSize.Value;
             }
 
+            MagicSurface surface = MagicSurface.Widget;
+            if (rootEl.TryGetProperty("surface", out var surfEl) && surfEl.ValueKind == JsonValueKind.String)
+            {
+                string rawSurf = (surfEl.GetString() ?? string.Empty).Trim().ToLowerInvariant();
+                surface = rawSurf switch
+                {
+                    "topbar" => MagicSurface.TopBar,
+                    "dock" => MagicSurface.Dock,
+                    "widget" => MagicSurface.Widget,
+                    _ => MagicSurface.Widget
+                };
+            }
+            if (requiredSurface.HasValue)
+            {
+                surface = requiredSurface.Value;
+            }
+
+            MagicTopBarSlot topBarSlot = MagicTopBarSlot.CenterLeft;
+            if (rootEl.TryGetProperty("topBarSlot", out var slotEl) && slotEl.ValueKind == JsonValueKind.String)
+            {
+                string rawSlot = (slotEl.GetString() ?? string.Empty).Trim().ToLowerInvariant();
+                topBarSlot = rawSlot is "centerright" or "right" ? MagicTopBarSlot.CenterRight : MagicTopBarSlot.CenterLeft;
+            }
+            if (requiredTopBarSlot.HasValue)
+            {
+                topBarSlot = requiredTopBarSlot.Value;
+            }
+
+            MagicDockItemSpec? dockSpec = null;
+            if (rootEl.TryGetProperty("dockSpec", out var dockEl) && dockEl.ValueKind == JsonValueKind.Object)
+            {
+                string rawFrame = GetString(dockEl, "frameStyle").Trim().ToLowerInvariant();
+                var frameStyle = rawFrame == "raw" ? MagicDockFrameStyle.Raw : MagicDockFrameStyle.Squircle;
+                string? tooltip = dockEl.TryGetProperty("tooltip", out var ttEl) && ttEl.ValueKind == JsonValueKind.String
+                    ? StripControlChars(ttEl.GetString() ?? string.Empty).Trim()
+                    : null;
+                if (tooltip is { Length: > 48 }) tooltip = tooltip[..48];
+                string? badge = dockEl.TryGetProperty("badge", out var bgEl) && bgEl.ValueKind == JsonValueKind.String
+                    ? StripControlChars(bgEl.GetString() ?? string.Empty).Trim()
+                    : null;
+                if (badge is { Length: > 12 }) badge = badge[..12];
+                dockSpec = new MagicDockItemSpec(frameStyle, null, null, string.IsNullOrEmpty(tooltip) ? title : tooltip, string.IsNullOrEmpty(badge) ? null : badge, false);
+            }
+            else if (surface == MagicSurface.Dock)
+            {
+                dockSpec = new MagicDockItemSpec(MagicDockFrameStyle.Squircle, null, null, title, null, false);
+            }
+
             string accentColor = "#3D7FFF";
             if (rootEl.TryGetProperty("accentColor", out var accEl) && accEl.ValueKind != JsonValueKind.Null)
             {
@@ -162,6 +214,9 @@ internal static class MagicValidator
             var derivedCaps = new HashSet<string>(StringComparer.Ordinal);
             var approvedUrls = new List<Uri>();
             var approvedUrlStrings = new HashSet<string>(StringComparer.Ordinal);
+            var loopbackGrants = new List<MagicLoopbackGrant>();
+            var loopbackGrantKeys = new HashSet<string>(StringComparer.Ordinal);
+            bool hasFastLocalSources = false;
 
             if (rootEl.TryGetProperty("capabilities", out var capEl) && capEl.ValueKind != JsonValueKind.Null)
             {
@@ -192,7 +247,9 @@ internal static class MagicValidator
             var dataSources = ImmutableDictionary.CreateBuilder<string, MagicDataSourceSpec>(StringComparer.Ordinal);
             if (rootEl.TryGetProperty("dataSources", out var dsEl) && dsEl.ValueKind != JsonValueKind.Null)
             {
-                ParseDataSourcesSection(dsEl, dataSources, derivedCaps, approvedUrls, approvedUrlStrings, issues);
+                ParseDataSourcesSection(
+                    dsEl, dataSources, derivedCaps, approvedUrls, approvedUrlStrings,
+                    loopbackGrants, loopbackGrantKeys, ownLocalApiPort, ref hasFastLocalSources, issues);
             }
 
             // Parse node tree
@@ -202,6 +259,11 @@ internal static class MagicValidator
                 derivedCaps,
                 approvedUrls,
                 approvedUrlStrings,
+                loopbackGrants,
+                loopbackGrantKeys,
+                ownLocalApiPort,
+                maxNodesLimit: surface == MagicSurface.TopBar ? 24 : MaxNodes,
+                maxDepthLimit: surface == MagicSurface.TopBar ? 4 : MaxTreeDepth,
                 issues);
 
             MagicNodePlan? rootNode = null;
@@ -217,13 +279,14 @@ internal static class MagicValidator
             if (issues.Count > 0 || rootNode is null)
                 return Fail(issues);
 
-            // Rewrite top-level JSON with host-assigned WidgetId, normalized icon, and normalized sizePreset
-            string canonicalJson = BuildNormalizedManifestJson(rootEl, assignedWidgetId, size, icon, out string formattedJson);
+            // Rewrite top-level JSON with host-assigned WidgetId, normalized icon, sizePreset, and surface
+            string canonicalJson = BuildNormalizedManifestJson(rootEl, assignedWidgetId, size, surface, topBarSlot, icon, out string formattedJson);
             string digest = ComputeSha256Hex(canonicalJson);
 
             var perms = new MagicPermissions(
                 derivedCaps.OrderBy(c => c, StringComparer.Ordinal).ToImmutableArray(),
-                approvedUrls.ToImmutableArray());
+                approvedUrls.ToImmutableArray(),
+                loopbackGrants.ToImmutableArray());
 
             var plan = new MagicCompiledPlan(
                 WidgetId: assignedWidgetId,
@@ -241,7 +304,11 @@ internal static class MagicValidator
                 Root: rootNode,
                 NodesById: ctx.NodesById.ToImmutable(),
                 BaseTickRequirement: ctx.TickRequirement,
-                HasTimers: hasTimers);
+                HasTimers: hasTimers,
+                Surface: surface,
+                TopBarSlot: topBarSlot,
+                DockSpec: dockSpec,
+                HasFastLocalSources: hasFastLocalSources);
 
             return new MagicResult<MagicCompiledPlan>(MagicOutcome.Ok, plan);
         }
@@ -254,6 +321,11 @@ internal static class MagicValidator
         public HashSet<string> DerivedCaps { get; }
         public List<Uri> ApprovedUrls { get; }
         public HashSet<string> ApprovedUrlStrings { get; }
+        public List<MagicLoopbackGrant> LoopbackGrants { get; }
+        public HashSet<string> LoopbackGrantKeys { get; }
+        public int OwnLocalApiPort { get; }
+        public int MaxNodesLimit { get; }
+        public int MaxDepthLimit { get; }
         public ImmutableArray<MagicIssue>.Builder Issues { get; }
         public ImmutableDictionary<string, MagicNodePlan>.Builder NodesById { get; } =
             ImmutableDictionary.CreateBuilder<string, MagicNodePlan>(StringComparer.Ordinal);
@@ -270,6 +342,11 @@ internal static class MagicValidator
             HashSet<string> derivedCaps,
             List<Uri> approvedUrls,
             HashSet<string> approvedUrlStrings,
+            List<MagicLoopbackGrant> loopbackGrants,
+            HashSet<string> loopbackGrantKeys,
+            int ownLocalApiPort,
+            int maxNodesLimit,
+            int maxDepthLimit,
             ImmutableArray<MagicIssue>.Builder issues)
         {
             StateSpecs = stateSpecs;
@@ -277,6 +354,11 @@ internal static class MagicValidator
             DerivedCaps = derivedCaps;
             ApprovedUrls = approvedUrls;
             ApprovedUrlStrings = approvedUrlStrings;
+            LoopbackGrants = loopbackGrants;
+            LoopbackGrantKeys = loopbackGrantKeys;
+            OwnLocalApiPort = ownLocalApiPort;
+            MaxNodesLimit = maxNodesLimit;
+            MaxDepthLimit = maxDepthLimit;
             Issues = issues;
         }
 
@@ -284,6 +366,15 @@ internal static class MagicValidator
         {
             if (ApprovedUrlStrings.Add(uri.AbsoluteUri))
                 ApprovedUrls.Add(uri);
+        }
+
+        public void RegisterLoopbackGrant(int port, string method, string pathPrefix)
+        {
+            string m = method.Trim().ToUpperInvariant();
+            string p = string.IsNullOrEmpty(pathPrefix) ? "/" : pathPrefix;
+            string key = $"{port}|{m}|{p}";
+            if (LoopbackGrantKeys.Add(key))
+                LoopbackGrants.Add(new MagicLoopbackGrant(port, m, p));
         }
     }
 
@@ -549,6 +640,10 @@ internal static class MagicValidator
         HashSet<string> derivedCaps,
         List<Uri> approvedUrls,
         HashSet<string> approvedUrlStrings,
+        List<MagicLoopbackGrant> loopbackGrants,
+        HashSet<string> loopbackGrantKeys,
+        int ownLocalApiPort,
+        ref bool hasFastLocalSources,
         ImmutableArray<MagicIssue>.Builder issues)
     {
         if (dsEl.ValueKind != JsonValueKind.Array)
@@ -584,16 +679,77 @@ internal static class MagicValidator
                 continue;
             }
 
-            string rawUrl = GetString(item, "url");
-            if (!TryValidatePublicHttpsUri(rawUrl, out var uri, out var urlErr))
+            string rawUrl = GetString(item, "url").Trim();
+
+            // Case 1: Built-in Windows SMTC media provider ("builtin://smtc")
+            if (rawUrl.Equals("builtin://smtc", StringComparison.OrdinalIgnoreCase))
             {
-                issues.Add(new("INVALID_DATASOURCE_URL", $"{ptr}.url", urlErr));
+                int smtcRefresh = 2;
+                if (item.TryGetProperty("refreshSeconds", out var srfEl) && TryGetFiniteNumber(srfEl, out var srfNum))
+                    smtcRefresh = Math.Clamp((int)Math.Round(srfNum), 1, 60);
+
+                var smtcFields = ImmutableArray.Create(
+                    new MagicSourceFieldSpec("title", "$.title", ImmutableArray<MagicJsonPathSegment>.Empty, MagicValueKind.String, string.Empty),
+                    new MagicSourceFieldSpec("artist", "$.artist", ImmutableArray<MagicJsonPathSegment>.Empty, MagicValueKind.String, string.Empty),
+                    new MagicSourceFieldSpec("album", "$.album", ImmutableArray<MagicJsonPathSegment>.Empty, MagicValueKind.String, string.Empty),
+                    new MagicSourceFieldSpec("isPlaying", "$.isPlaying", ImmutableArray<MagicJsonPathSegment>.Empty, MagicValueKind.Boolean, false),
+                    new MagicSourceFieldSpec("positionSeconds", "$.positionSeconds", ImmutableArray<MagicJsonPathSegment>.Empty, MagicValueKind.Number, 0.0),
+                    new MagicSourceFieldSpec("durationSeconds", "$.durationSeconds", ImmutableArray<MagicJsonPathSegment>.Empty, MagicValueKind.Number, 0.0),
+                    new MagicSourceFieldSpec("sourceAppId", "$.sourceAppId", ImmutableArray<MagicJsonPathSegment>.Empty, MagicValueKind.String, string.Empty));
+
+                derivedCaps.Add("media");
+                hasFastLocalSources = true;
+                dataSources[id] = new MagicDataSourceSpec(
+                    Id: id,
+                    Url: new Uri("builtin://smtc"),
+                    RefreshSeconds: smtcRefresh,
+                    Fields: smtcFields,
+                    RawSeriesPath: null,
+                    SeriesSegments: ImmutableArray<MagicJsonPathSegment>.Empty,
+                    Format: MagicDataSourceFormat.Json,
+                    Kind: MagicDataSourceKind.BuiltinSmtc,
+                    RawUrlTemplate: "builtin://smtc");
                 continue;
             }
 
-            int refresh = 300;
-            if (item.TryGetProperty("refreshSeconds", out var rfEl) && TryGetFiniteNumber(rfEl, out var rfNum))
-                refresh = Math.Clamp((int)Math.Round(rfNum), 30, 86_400);
+            // Case 2: Local loopback HTTP ("http://127.0.0.1:<port>/..." or "http://localhost:<port>/...")
+            bool isLoopbackCandidate =
+                rawUrl.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase) ||
+                rawUrl.StartsWith("http://localhost:", StringComparison.OrdinalIgnoreCase);
+
+            Uri uri;
+            MagicDataSourceKind sourceKind;
+            int refresh;
+            if (isLoopbackCandidate)
+            {
+                if (!MagicLoopbackBroker.TryValidateLoopbackUri(rawUrl, ownLocalApiPort, out uri, out string normPathPrefix, out var lbErr))
+                {
+                    issues.Add(new("INVALID_LOOPBACK_URL", $"{ptr}.url", lbErr));
+                    continue;
+                }
+                sourceKind = MagicDataSourceKind.LoopbackHttp;
+                refresh = 1;
+                if (item.TryGetProperty("refreshSeconds", out var lrfEl) && TryGetFiniteNumber(lrfEl, out var lrfNum))
+                    refresh = Math.Clamp((int)Math.Round(lrfNum), 1, 3600);
+
+                string grantKey = $"{uri.Port}|GET|{normPathPrefix}";
+                if (loopbackGrantKeys.Add(grantKey))
+                    loopbackGrants.Add(new MagicLoopbackGrant(uri.Port, "GET", normPathPrefix));
+                derivedCaps.Add("loopback");
+                hasFastLocalSources = true;
+            }
+            else
+            {
+                if (!TryValidatePublicHttpsUri(rawUrl, out uri, out var urlErr))
+                {
+                    issues.Add(new("INVALID_DATASOURCE_URL", $"{ptr}.url", urlErr));
+                    continue;
+                }
+                sourceKind = MagicDataSourceKind.PublicHttps;
+                refresh = 300;
+                if (item.TryGetProperty("refreshSeconds", out var rfEl) && TryGetFiniteNumber(rfEl, out var rfNum))
+                    refresh = Math.Clamp((int)Math.Round(rfNum), 30, 86_400);
+            }
 
             string rawFormat = GetString(item, "format").Trim().ToLowerInvariant();
             MagicDataSourceFormat format = rawFormat switch
@@ -713,9 +869,12 @@ internal static class MagicValidator
                 continue;
             }
 
-            derivedCaps.Add("network");
-            if (approvedUrlStrings.Add(uri.AbsoluteUri))
-                approvedUrls.Add(uri);
+            if (sourceKind == MagicDataSourceKind.PublicHttps)
+            {
+                derivedCaps.Add("network");
+                if (approvedUrlStrings.Add(uri.AbsoluteUri))
+                    approvedUrls.Add(uri);
+            }
 
             dataSources[id] = new MagicDataSourceSpec(
                 Id: id,
@@ -727,20 +886,22 @@ internal static class MagicValidator
                 Format: format,
                 RawItemsPath: rawItemsPath,
                 ItemsSegments: itemsSegs,
-                ItemFieldSegments: itemFieldSegments);
+                ItemFieldSegments: itemFieldSegments,
+                Kind: sourceKind,
+                RawUrlTemplate: rawUrl);
         }
     }
 
     private static MagicNodePlan? CompileNode(JsonElement el, string ptr, int depth, CompileContext ctx)
     {
-        if (depth > MaxTreeDepth)
+        if (depth > ctx.MaxDepthLimit)
         {
-            ctx.Issues.Add(new("MAX_DEPTH_EXCEEDED", ptr, $"组件树嵌套超过上限 ({MaxTreeDepth})"));
+            ctx.Issues.Add(new("MAX_DEPTH_EXCEEDED", ptr, $"组件树嵌套超过上限 ({ctx.MaxDepthLimit})"));
             return null;
         }
-        if (++ctx.NodeCount > MaxNodes)
+        if (++ctx.NodeCount > ctx.MaxNodesLimit)
         {
-            ctx.Issues.Add(new("MAX_NODES_EXCEEDED", ptr, $"组件节点数超过上限 ({MaxNodes})"));
+            ctx.Issues.Add(new("MAX_NODES_EXCEEDED", ptr, $"组件节点数超过上限 ({ctx.MaxNodesLimit})"));
             return null;
         }
         if (el.ValueKind != JsonValueKind.Object)
@@ -1351,6 +1512,62 @@ internal static class MagicValidator
                     }
                     break;
                 }
+                case MagicActionOp.HttpRequest:
+                {
+                    if (!allowClipboardAndUrl)
+                        ctx.Issues.Add(new("ACTION_NOT_ALLOWED", aPtr, "httpRequest 仅允许用于 button / iconButton 点击事件"));
+                    string method = GetString(actEl, "method").Trim().ToUpperInvariant();
+                    if (string.IsNullOrEmpty(method)) method = "POST";
+                    if (method is not ("GET" or "POST"))
+                    {
+                        ctx.Issues.Add(new("INVALID_HTTP_METHOD", $"{aPtr}.method", "httpRequest 仅允许 GET 或 POST"));
+                        break;
+                    }
+                    string rawUrl = GetString(actEl, "url").Trim();
+                    if (!MagicLoopbackBroker.TryValidateLoopbackUri(rawUrl, ctx.OwnLocalApiPort, out var uri, out var pathPrefix, out var lbErr))
+                    {
+                        ctx.Issues.Add(new("INVALID_LOOPBACK_URL", $"{aPtr}.url", lbErr));
+                        break;
+                    }
+                    string? bodyJson = null;
+                    if (actEl.TryGetProperty("body", out var bodyEl) && bodyEl.ValueKind != JsonValueKind.Null)
+                    {
+                        bodyJson = bodyEl.ValueKind == JsonValueKind.String ? bodyEl.GetString() : bodyEl.GetRawText();
+                        if (bodyJson is not null && Encoding.UTF8.GetByteCount(bodyJson) > MagicLoopbackBroker.MaxActionBodyBytes)
+                        {
+                            ctx.Issues.Add(new("HTTP_BODY_TOO_LARGE", $"{aPtr}.body", "请求体超过安全上限"));
+                            break;
+                        }
+                    }
+                    ctx.DerivedCaps.Add("loopback");
+                    ctx.RegisterLoopbackGrant(uri.Port, method, pathPrefix);
+                    list.Add(new MagicActionSpec(op, HttpMethod: method, HttpUrl: rawUrl, HttpBodyJson: bodyJson));
+                    break;
+                }
+                case MagicActionOp.MediaControl:
+                {
+                    if (!allowClipboardAndUrl)
+                        ctx.Issues.Add(new("ACTION_NOT_ALLOWED", aPtr, "mediaControl 仅允许用于 button / iconButton 点击事件"));
+                    string cmd = GetString(actEl, "command").Trim();
+                    string normCmd = cmd.ToLowerInvariant() switch
+                    {
+                        "play" => "play",
+                        "pause" => "pause",
+                        "stop" => "stop",
+                        "next" or "skipnext" => "next",
+                        "prev" or "previous" or "skipprevious" => "prev",
+                        "playpause" or "toggle" => "playPause",
+                        _ => string.Empty
+                    };
+                    if (string.IsNullOrEmpty(normCmd))
+                    {
+                        ctx.Issues.Add(new("INVALID_MEDIA_COMMAND", $"{aPtr}.command", "mediaControl 仅支持 playPause / play / pause / next / prev"));
+                        break;
+                    }
+                    ctx.DerivedCaps.Add("mediaControl");
+                    list.Add(new MagicActionSpec(op, MediaCommand: normCmd));
+                    break;
+                }
             }
         }
 
@@ -1468,13 +1685,15 @@ internal static class MagicValidator
         JsonElement rootEl,
         Guid assignedWidgetId,
         MagicSize size,
+        MagicSurface surface,
+        MagicTopBarSlot topBarSlot,
         string normalizedIcon,
         out string formattedJson)
     {
         var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
         foreach (var prop in rootEl.EnumerateObject())
         {
-            if (prop.Name is "id" or "sizePreset" or "icon") continue;
+            if (prop.Name is "id" or "sizePreset" or "icon" or "surface" or "topBarSlot") continue;
             dict[prop.Name] = prop.Value;
         }
 
@@ -1482,12 +1701,16 @@ internal static class MagicValidator
         {
             ["schemaVersion"] = "magic-widget-v1",
             ["id"] = assignedWidgetId.ToString("N"),
+            ["surface"] = surface.ToString().ToLowerInvariant(),
             ["sizePreset"] = size.ToPresetString(),
             ["icon"] = normalizedIcon
         };
+        if (surface == MagicSurface.TopBar)
+            ordered["topBarSlot"] = topBarSlot == MagicTopBarSlot.CenterRight ? "centerRight" : "centerLeft";
+
         foreach (var (k, v) in dict)
         {
-            if (k is "schemaVersion" or "id" or "sizePreset" or "icon") continue;
+            if (k is "schemaVersion" or "id" or "sizePreset" or "icon" or "surface" or "topBarSlot") continue;
             ordered[k] = v;
         }
 
@@ -1612,6 +1835,8 @@ internal static class MagicValidator
             case "refreshSource": op = MagicActionOp.RefreshSource; return true;
             case "copyText": op = MagicActionOp.CopyText; return true;
             case "openUrl": op = MagicActionOp.OpenUrl; return true;
+            case "httpRequest": op = MagicActionOp.HttpRequest; return true;
+            case "mediaControl": op = MagicActionOp.MediaControl; return true;
             default: op = default; return false;
         }
     }

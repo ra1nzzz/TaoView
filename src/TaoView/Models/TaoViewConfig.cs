@@ -91,6 +91,13 @@ public sealed class TaoViewConfig
     public HotkeysSettings Hotkeys { get; set; } = new();
     public QuickNotesSyncSettings NotesSync { get; set; } = new();
     public MagicWidgetsSettings MagicWidgets { get; set; } = new();
+    public LocalApiSettings LocalApi { get; set; } = new();
+}
+
+public sealed class LocalApiSettings
+{
+    public bool Enabled { get; set; } = true;
+    public int Port { get; set; } = 29760;
 }
 
 public sealed class GeneralSettings
@@ -382,7 +389,8 @@ public static class DefaultConfigFactory
             Wallpaper = new WallpaperSettings(),
             Hotkeys = new HotkeysSettings(),
             NotesSync = new QuickNotesSyncSettings(),
-            MagicWidgets = new MagicWidgetsSettings()
+            MagicWidgets = new MagicWidgetsSettings(),
+            LocalApi = new LocalApiSettings()
         };
     }
 }

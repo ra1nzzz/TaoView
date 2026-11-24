@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
@@ -8,6 +9,7 @@ using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using TaoView.Controls;
+using TaoView.Controls.Magic;
 using TaoView.Models;
 using TaoView.Native;
 using TaoView.Services;
@@ -37,9 +39,12 @@ public partial class DockWindow : Window
     private double _lastTickSec;
     private bool _isAutoHidden;
     private bool _isSlidOut;
+    private bool _isFullscreenPaused;
     private bool _isNativeTrayVisible;
     private DockSlot? _hoveredSlot;
     private string _lastDockSignature = string.Empty;
+    private readonly List<(Guid WidgetId, MagicGifImage Gif)> _magicGifImages = new();
+    private readonly HashSet<Guid> _userPausedMagicDockIds = new();
 
     private Border? _startTileBorder;
     private Border? _trayTileBorder;
@@ -93,8 +98,10 @@ public partial class DockWindow : Window
 
         _services.Config.ConfigChanged += OnConfigChanged;
         _services.Windows.WindowsChanged += OnWindowsChanged;
+        _services.MagicWidgets.InstalledChanged += OnMagicInstalledChanged;
         _services.Shell.PrimaryDisplayChanged += OnPrimaryDisplayChanged;
         _services.Shell.DockAutoHideChanged += OnDockAutoHideChanged;
+        _services.Shell.StatusChanged += OnShellStatusChanged;
         _services.Tray.ActivityBadgeChanged += OnTrayActivityBadgeChanged;
         _services.Tray.NativeOverflowVisibleChanged += OnNativeOverflowVisibleChanged;
 
@@ -118,10 +125,13 @@ public partial class DockWindow : Window
     {
         StopPhysicsLoop();
         _autoHideDelayTimer.Stop();
+        DisposeMagicGifImages();
         _services.Config.ConfigChanged -= OnConfigChanged;
         _services.Windows.WindowsChanged -= OnWindowsChanged;
+        _services.MagicWidgets.InstalledChanged -= OnMagicInstalledChanged;
         _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
         _services.Shell.DockAutoHideChanged -= OnDockAutoHideChanged;
+        _services.Shell.StatusChanged -= OnShellStatusChanged;
         _services.Tray.ActivityBadgeChanged -= OnTrayActivityBadgeChanged;
         _services.Tray.NativeOverflowVisibleChanged -= OnNativeOverflowVisibleChanged;
         base.OnClosed(e);
@@ -135,7 +145,17 @@ public partial class DockWindow : Window
     });
 
     private void OnWindowsChanged(IReadOnlyList<WindowItem> windows) => Dispatcher.BeginInvoke(RebuildDockItems);
+    private void OnMagicInstalledChanged(ImmutableArray<MagicEntry> _) => Dispatcher.BeginInvoke(RebuildDockItems);
     private void OnPrimaryDisplayChanged(DisplayInfo info) => Dispatcher.BeginInvoke(ApplyDisplayAndConfig);
+
+    private void OnShellStatusChanged(AppRuntimeStatus status) => Dispatcher.BeginInvoke(() =>
+    {
+        if (_isFullscreenPaused != status.IsFullscreenDetected)
+        {
+            _isFullscreenPaused = status.IsFullscreenDetected;
+            SyncMagicGifPauseStates();
+        }
+    });
 
     private void OnDockAutoHideChanged(bool hidden) => Dispatcher.BeginInvoke(() =>
     {
@@ -243,7 +263,7 @@ public partial class DockWindow : Window
         DockPillBorder.Background = grad;
     }
 
-    private string ComputeDockSignature(DockSettings dock, IReadOnlyList<WindowItem> running)
+    private string ComputeDockSignature(DockSettings dock, IReadOnlyList<WindowItem> running, IReadOnlyList<MagicEntry> magicDockItems)
     {
         var sb = new System.Text.StringBuilder(256);
         sb.Append(dock.IconSize).Append('|')
@@ -256,6 +276,9 @@ public partial class DockWindow : Window
         sb.Append(';');
         foreach (var w in running)
             sb.Append(w.Hwnd).Append(':').Append(w.IsActive ? 1 : 0).Append(w.IsMinimized ? 1 : 0).Append(w.IsStandaloneApp ? 1 : 0).Append(w.Icon != null ? 1 : 0).Append(':').Append(w.AppGroupKey).Append(':').Append(w.AppDisplayName).Append(':').Append(w.Title).Append(',');
+        sb.Append(';');
+        foreach (var m in magicDockItems)
+            sb.Append(m.WidgetId).Append(':').Append(m.Revision).Append(':').Append(m.Order).Append(':').Append(m.Title).Append(':').Append(m.Icon).Append(':').Append((int)(m.DockSpec?.FrameStyle ?? MagicDockFrameStyle.Squircle)).Append(':').Append(m.DockSpec?.AssetFullPath).Append(':').Append(m.DockSpec?.BadgeText).Append(',');
         return sb.ToString();
     }
 
@@ -265,8 +288,17 @@ public partial class DockWindow : Window
         var dock = cfg.Dock;
         double iconSize = Math.Clamp(dock.IconSize, 36, 64);
         var running = _services.Windows.RunningWindows;
+        var installed = _services.MagicWidgets.Installed;
+        var magicDockItems = installed.IsDefaultOrEmpty
+            ? new List<MagicEntry>()
+            : installed
+                .Where(e => e.Surface == MagicSurface.Dock && e.Enabled)
+                .OrderBy(e => e.Order)
+                .ThenBy(e => e.UpdatedUtc)
+                .Take(4)
+                .ToList();
 
-        string sig = ComputeDockSignature(dock, running);
+        string sig = ComputeDockSignature(dock, running, magicDockItems);
         if (sig == _lastDockSignature && _slots.Count > 0)
         {
             return;
@@ -276,6 +308,7 @@ public partial class DockWindow : Window
         var prevScales = _slots.ToDictionary(s => s.SlotKey, s => s.CurrentScale, StringComparer.Ordinal);
         string? prevHoveredKey = _hoveredSlot?.SlotKey;
 
+        DisposeMagicGifImages();
         DockItemsPanel.Children.Clear();
         _slots.Clear();
         _hoveredSlot = null;
@@ -364,6 +397,19 @@ public partial class DockWindow : Window
             var winIcon = win.Icon ?? _services.Windows.GetIconForPath(win.ExecutablePath, 128);
             string winLabel = string.IsNullOrWhiteSpace(win.Title) ? win.ProcessName : win.Title;
             AddAppDockSlot($"hwnd:{win.Hwnd}", winLabel, winIcon, null, win, new List<nint> { win.Hwnd }, iconSize, dock.ShowRunningIndicator, prevScales);
+        }
+
+        // ===== 3B. MAGIC PANEL DOCK ITEMS / ANIMATED GIF DECORATIONS (max 4, integrated into cosine-wave physics!) =====
+        if (magicDockItems.Count > 0)
+        {
+            if (DockItemsPanel.Children.Count > 0)
+            {
+                DockItemsPanel.Children.Add(CreateDivider(iconSize));
+            }
+            foreach (var magicItem in magicDockItems)
+            {
+                AddMagicDockSlot(magicItem, iconSize, prevScales);
+            }
         }
 
         // ===== 4. SYSTEM SHORTCUTS (This PC + Recycle Bin) + RIGHT TAIL NATIVE TRAY VIEWER =====
@@ -1114,6 +1160,7 @@ public partial class DockWindow : Window
 
         if (shouldHide == _isSlidOut && !instant) return;
         _isSlidOut = shouldHide;
+        SyncMagicGifPauseStates();
 
         double targetY = shouldHide ? (Math.Clamp(_services.Config.Current.Dock.IconSize, 36, 64) + 46) : 0;
         PeekTriggerStrip.Visibility = shouldHide ? Visibility.Visible : Visibility.Collapsed;
@@ -1133,6 +1180,234 @@ public partial class DockWindow : Window
         var fadeAnim = new DoubleAnimation(shouldHide ? 0.0 : 1.0, TimeSpan.FromMilliseconds(180));
         DockSlideTranslate.BeginAnimation(TranslateTransform.YProperty, slideAnim);
         DockSlideContainer.BeginAnimation(OpacityProperty, fadeAnim);
+    }
+
+    // ==================== Magic Panel Dock Item & GIF Slot ====================
+
+    private void AddMagicDockSlot(MagicEntry entry, double iconSize, Dictionary<string, double> prevScales)
+    {
+        string slotKey = $"magic:{entry.WidgetId:N}";
+        double slotBaseWidth = Math.Max(iconSize + 14.5, 62.5);
+        double initScale = prevScales.TryGetValue(slotKey, out double ps) ? ps : 1.0;
+        var scale = new ScaleTransform(initScale, initScale);
+        var translate = new TranslateTransform(0.0, -(initScale - 1.0) * iconSize * 0.14);
+        var tg = new TransformGroup();
+        tg.Children.Add(scale);
+        tg.Children.Add(translate);
+
+        var container = new Grid
+        {
+            Width = slotBaseWidth + iconSize * (initScale - 1.0) * 0.85,
+            Height = iconSize + 14,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Cursor = Cursors.Hand,
+            Background = Brushes.Transparent
+        };
+
+        var hoverGlow = new Border
+        {
+            Width = iconSize + 16,
+            Height = iconSize + 16,
+            CornerRadius = new CornerRadius(Math.Round((iconSize + 16) * 0.32)),
+            Background = SoftHoverAuraBrush,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, 5),
+            Opacity = 0,
+            IsHitTestVisible = false
+        };
+
+        var frameStyle = entry.DockSpec?.FrameStyle ?? MagicDockFrameStyle.Squircle;
+        bool isRaw = frameStyle == MagicDockFrameStyle.Raw;
+        double cornerR = Math.Round(iconSize * 0.25);
+
+        var tile = new Border
+        {
+            Width = iconSize,
+            Height = iconSize,
+            CornerRadius = new CornerRadius(isRaw ? 0 : cornerR),
+            Background = isRaw ? Brushes.Transparent : SpecialLiquidGlassBg,
+            BorderBrush = isRaw ? Brushes.Transparent : SpecialLiquidGlassRim,
+            BorderThickness = new Thickness(isRaw ? 0 : 1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, 12),
+            RenderTransformOrigin = new Point(0.5, 1.0),
+            RenderTransform = tg,
+            ClipToBounds = !isRaw
+        };
+
+        var visualHost = new Grid();
+        MagicGifImage? gifControl = null;
+        string? assetPath = entry.DockSpec?.AssetFullPath;
+        bool loadedAsset = false;
+
+        if (!string.IsNullOrWhiteSpace(assetPath))
+        {
+            var gif = new MagicGifImage
+            {
+                Padding = isRaw ? new Thickness(0) : new Thickness(Math.Round(iconSize * 0.10))
+            };
+            if (gif.LoadFromFile(assetPath))
+            {
+                loadedAsset = true;
+                gifControl = gif;
+                bool pauseNow = _isSlidOut || _isFullscreenPaused || _userPausedMagicDockIds.Contains(entry.WidgetId);
+                gif.SetPaused(pauseNow);
+                _magicGifImages.Add((entry.WidgetId, gif));
+                visualHost.Children.Add(gif);
+            }
+            else
+            {
+                gif.Dispose();
+            }
+        }
+
+        if (!loadedAsset)
+        {
+            Color accent = MagicWidgetRenderer.ParseHexColor(entry.AccentColor, Color.FromRgb(0x59, 0xA4, 0xFF));
+            visualHost.Children.Add(new MorphIcon
+            {
+                IconName = string.IsNullOrWhiteSpace(entry.Icon) ? "Sparkles" : entry.Icon,
+                IconSize = Math.Round(iconSize * 0.48),
+                Foreground = FreezeBrush(accent),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+
+        if (!string.IsNullOrWhiteSpace(entry.DockSpec?.BadgeText))
+        {
+            visualHost.Children.Add(new Border
+            {
+                Background = TrayBadgeBlue,
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(4, 1, 4, 1),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 2, 2, 0),
+                Child = new TextBlock
+                {
+                    Text = entry.DockSpec.BadgeText,
+                    FontSize = 9.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = WhiteBrush
+                }
+            });
+        }
+
+        tile.Child = visualHost;
+        container.Children.Add(hoverGlow);
+        container.Children.Add(tile);
+
+        string tipLabel = !string.IsNullOrWhiteSpace(entry.DockSpec?.Tooltip) ? entry.DockSpec.Tooltip! : entry.Title;
+        var slot = new DockSlot
+        {
+            SlotKey = slotKey,
+            Container = container,
+            IconTile = tile,
+            HoverGlow = hoverGlow,
+            Scale = scale,
+            Translate = translate,
+            Label = tipLabel,
+            BaseSlotWidth = slotBaseWidth,
+            CurrentScale = initScale
+        };
+
+        Guid wid = entry.WidgetId;
+        container.MouseLeftButtonUp += async (_, e) =>
+        {
+            e.Handled = true;
+            TriggerBounce(slot);
+            try
+            {
+                var openRes = await _services.MagicWidgets.OpenInstalledAsync(wid);
+                if (openRes.Outcome == MagicOutcome.Ok && openRes.Value != null)
+                {
+                    await using var session = openRes.Value;
+                    var snap = session.Current;
+                    string clickNodeId = snap.Root?.Id ?? "dock_root";
+                    await session.DispatchAsync(new MagicInput(snap.Revision, snap.Sequence, clickNodeId, MagicTrigger.Click));
+                }
+            }
+            catch { }
+        };
+
+        var menu = new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
+        var itemStyle = (Style)FindResource("TaoMenuItemStyle");
+        var dangerStyle = (Style)FindResource("TaoDangerMenuItemStyle");
+        var sepStyle = (Style)FindResource("TaoMenuSeparatorStyle");
+
+        var nextStyle = isRaw ? MagicDockFrameStyle.Squircle : MagicDockFrameStyle.Raw;
+        var toggleFrameMi = new MenuItem
+        {
+            Header = isRaw ? "切换为方砖底板" : "切换为透明贴纸",
+            Style = itemStyle
+        };
+        toggleFrameMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(
+            new MagicChangeRequest(wid, MagicEdit.ToggleDockFrame, DockFrameStyle: nextStyle));
+        menu.Items.Add(toggleFrameMi);
+
+        var moveLeftMi = new MenuItem { Header = "向左移动", Style = itemStyle };
+        moveLeftMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(
+            new MagicChangeRequest(wid, MagicEdit.MoveOrder, OrderDelta: -1));
+        menu.Items.Add(moveLeftMi);
+
+        var moveRightMi = new MenuItem { Header = "向右移动", Style = itemStyle };
+        moveRightMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(
+            new MagicChangeRequest(wid, MagicEdit.MoveOrder, OrderDelta: 1));
+        menu.Items.Add(moveRightMi);
+
+        if (gifControl != null && gifControl.IsAnimated)
+        {
+            bool userPaused = _userPausedMagicDockIds.Contains(wid);
+            var pauseGifMi = new MenuItem { Header = userPaused ? "继续播放动图" : "暂停动图", Style = itemStyle };
+            pauseGifMi.Click += (_, _) =>
+            {
+                if (_userPausedMagicDockIds.Contains(wid)) _userPausedMagicDockIds.Remove(wid);
+                else _userPausedMagicDockIds.Add(wid);
+                SyncMagicGifPauseStates();
+                pauseGifMi.Header = _userPausedMagicDockIds.Contains(wid) ? "继续播放动图" : "暂停动图";
+            };
+            menu.Items.Add(pauseGifMi);
+        }
+
+        menu.Items.Add(new Separator { Style = sepStyle });
+
+        var editMi = new MenuItem { Header = "微调组件", Style = itemStyle };
+        editMi.Click += (_, _) => _services.Shell.OpenMagicStudio(editWidgetId: wid);
+        menu.Items.Add(editMi);
+
+        var hideMi = new MenuItem { Header = "隐藏", Style = itemStyle };
+        hideMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.Hide));
+        menu.Items.Add(hideMi);
+
+        var delMi = new MenuItem { Header = "移除组件", Style = dangerStyle };
+        delMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.Delete));
+        menu.Items.Add(delMi);
+
+        container.ContextMenu = menu;
+
+        _slots.Add(slot);
+        DockItemsPanel.Children.Add(container);
+    }
+
+    private void SyncMagicGifPauseStates()
+    {
+        foreach (var (wid, gif) in _magicGifImages)
+        {
+            bool pause = _isSlidOut || _isFullscreenPaused || _userPausedMagicDockIds.Contains(wid);
+            gif.SetPaused(pause);
+        }
+    }
+
+    private void DisposeMagicGifImages()
+    {
+        foreach (var (_, gif) in _magicGifImages)
+        {
+            gif.Dispose();
+        }
+        _magicGifImages.Clear();
     }
 
     // ==================== Helper Builders ====================

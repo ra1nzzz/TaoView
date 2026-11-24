@@ -16,6 +16,7 @@ public interface ITaoViewServices
     ITrayService Tray { get; }
     ISystemMonitorService SystemMonitor { get; }
     ITopBarStatusService TopBarStatus { get; }
+    IInputMethodService InputMethods { get; }
     IGenieService Genie { get; }
     IWeatherService Weather { get; }
     IHerdrService Herdr { get; }
@@ -24,7 +25,26 @@ public interface ITaoViewServices
     INotesService Notes { get; }
     IAgentCliService AgentClis { get; }
     IMagicWidgetService MagicWidgets { get; }
+    ILocalApiService LocalApi { get; }
     IShellCoordinator Shell { get; }
+}
+
+public sealed record LocalApiStatus(
+    bool Enabled,
+    bool IsRunning,
+    int Port,
+    string BaseUrl,
+    string EndpointFilePath,
+    string TokenFilePath,
+    string? LastError = null);
+
+public interface ILocalApiService
+{
+    LocalApiStatus Status { get; }
+    event Action<LocalApiStatus>? StatusChanged;
+    string GetTokenForCopy();
+    string RotateToken();
+    void ApplyConfigNow();
 }
 
 public interface IConfigService
@@ -138,6 +158,17 @@ public interface ITopBarStatusService
     void OpenSettingsUri(string msSettingsUri);
 }
 
+public interface IInputMethodService
+{
+    InputMethodSnapshot Latest { get; }
+    event Action<InputMethodSnapshot>? Changed;
+    InputMethodSnapshot RefreshNow();
+    bool ActivateProfile(string profileId);
+    bool SetChineseNativeMode(bool chineseMode);
+    bool CycleNextProfile();
+    void OpenLanguageSettings();
+}
+
 public interface IGenieService
 {
     bool IsActive { get; }
@@ -229,13 +260,14 @@ public interface IShellCoordinator
 
     AppRuntimeStatus GetStatus();
     void OpenSettings(SettingsTab tab = SettingsTab.General);
-    void OpenMagicStudio(Guid? editWidgetId = null, string? initialPrompt = null);
+    void OpenMagicStudio(Guid? editWidgetId = null, string? initialPrompt = null, MagicSurface? initialSurface = null);
     void ToggleModule(string moduleName); // "topbar", "dock", "widgets", "zones", "nativeicons", "genie", "wallpaper", "taskbar"
     void ReattachDesktopLayers();
     void SafeExitAndRestore();
     bool SetAutoStart(bool enabled);
     string? PickWallpaperMediaFile();
     string? PickAlbumImageOrFolder(bool pickFolder);
+    string? PickDockAssetFile();
     void NotifyDockInteraction(bool isPointerOver);
     void NavigateDesktopPage(int delta);
     void RequestDesktopSearch();

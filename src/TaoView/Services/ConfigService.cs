@@ -167,8 +167,9 @@ public sealed class ConfigService : IConfigService
                     bool hadHotkeysSection = json.Contains("\"Hotkeys\"", StringComparison.OrdinalIgnoreCase);
                     bool hadNotesSyncSection = json.Contains("\"NotesSync\"", StringComparison.OrdinalIgnoreCase);
                     bool hadMagicSection = json.Contains("\"MagicWidgets\"", StringComparison.OrdinalIgnoreCase);
+                    bool hadLocalApiSection = json.Contains("\"LocalApi\"", StringComparison.OrdinalIgnoreCase);
                     bool appended = Normalize(loaded);
-                    if (migrated || appended || !hadHotkeysSection || !hadNotesSyncSection || !hadMagicSection) SaveInternal(loaded);
+                    if (migrated || appended || !hadHotkeysSection || !hadNotesSyncSection || !hadMagicSection || !hadLocalApiSection) SaveInternal(loaded);
                     return loaded;
                 }
             }
@@ -237,6 +238,14 @@ public sealed class ConfigService : IConfigService
         if (string.IsNullOrWhiteSpace(cfg.MagicWidgets.PreferredProvider))
             cfg.MagicWidgets.PreferredProvider = "auto";
         cfg.MagicWidgets.DisabledProviders ??= new List<string>();
+
+        if (cfg.LocalApi is null)
+        {
+            cfg.LocalApi = new LocalApiSettings();
+            appendedNewDefaults = true;
+        }
+        if (cfg.LocalApi.Port < 1024 || cfg.LocalApi.Port > 65535)
+            cfg.LocalApi.Port = 29760;
 
         if (string.IsNullOrWhiteSpace(cfg.TopBar.BrandText))
             cfg.TopBar.BrandText = "TAOVIEW";

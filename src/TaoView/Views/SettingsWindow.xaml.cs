@@ -65,6 +65,7 @@ public partial class SettingsWindow : Window
         _services.Notes.SyncStateChanged += OnNotesSyncStateChanged;
         _services.AgentClis.Changed += OnMagicClisChanged;
         _services.MagicWidgets.InstalledChanged += OnMagicInstalledChanged;
+        _services.LocalApi.StatusChanged += OnLocalApiStatusChanged;
 
         PreviewKeyDown += SettingsWindow_PreviewKeyDown;
         Activated += (_, _) => UpdateAboutOrbPlayback();
@@ -80,6 +81,7 @@ public partial class SettingsWindow : Window
         RenderNotesSyncState(_services.Notes.SyncState);
         RenderMagicClis(_services.AgentClis.Current);
         RebuildMagicInstalledList(_services.MagicWidgets.Installed);
+        RenderLocalApiStatus(_services.LocalApi.Status);
         RefreshDiagnostics();
         SelectTab(initialTab);
     }
@@ -124,6 +126,7 @@ public partial class SettingsWindow : Window
         _services.Notes.SyncStateChanged -= OnNotesSyncStateChanged;
         _services.AgentClis.Changed -= OnMagicClisChanged;
         _services.MagicWidgets.InstalledChanged -= OnMagicInstalledChanged;
+        _services.LocalApi.StatusChanged -= OnLocalApiStatusChanged;
         base.OnClosed(e);
     }
 
@@ -147,7 +150,7 @@ public partial class SettingsWindow : Window
             SettingsTab.TopBar => (NavTopBar, "顶部状态栏"),
             SettingsTab.Dock => (NavDock, "底部 Dock 与托盘"),
             SettingsTab.Widgets => (NavWidgets, "桌面与小组件"),
-            SettingsTab.MagicWidgets => (NavMagicWidgets, "Magic 小组件"),
+            SettingsTab.MagicWidgets => (NavMagicWidgets, "魔法面板"),
             SettingsTab.DesktopZones => (NavZones, "图标网格与收纳"),
             SettingsTab.Genie => (NavGenie, "神奇效果动画"),
             SettingsTab.Wallpaper => (NavWallpaper, "动态流体壁纸"),
@@ -347,13 +350,13 @@ public partial class SettingsWindow : Window
                 WidgetCardType.HerdrQuota => "AI 订阅额度",
                 WidgetCardType.HerdrAgents => "Herdr Agent 协作",
                 WidgetCardType.CodingTokens => "Token 消耗",
-                WidgetCardType.MagicCreator => "Magic 小组件造物卡",
+                WidgetCardType.MagicCreator => "魔法面板造物卡",
                 _ => cItem.Id
             };
             string tip = cItem.Type switch
             {
                 WidgetCardType.HerdrQuota or WidgetCardType.HerdrAgents => $"{cItem.SpanCols}×{cItem.SpanRows} · 需本机安装 Herdr",
-                WidgetCardType.MagicCreator => $"{cItem.SpanCols}×{cItem.SpanRows} · 桌面输入提示词直接生成小组件",
+                WidgetCardType.MagicCreator => $"{cItem.SpanCols}×{cItem.SpanRows} · 桌面输入指令生成桌面/顶栏/Dock 组件",
                 _ => $"{cItem.SpanCols}×{cItem.SpanRows}"
             };
 
@@ -1440,12 +1443,13 @@ public partial class SettingsWindow : Window
         MagicClisBadgesPanel.Children.Clear();
         if (clis.IsDefaultOrEmpty)
         {
-            MagicZeroCliBanner.Visibility = Visibility.Visible;
+            MagicZeroCliBanner.Visibility = Visibility.Collapsed;
             return;
         }
 
         int ready = clis.Count(c => c.Availability == MagicAvailability.Ready);
-        MagicZeroCliBanner.Visibility = ready > 0 ? Visibility.Collapsed : Visibility.Visible;
+        bool anyProbing = clis.Any(c => c.Availability == MagicAvailability.Probing);
+        MagicZeroCliBanner.Visibility = (ready > 0 || anyProbing) ? Visibility.Collapsed : Visibility.Visible;
 
         foreach (var cli in clis)
         {
@@ -1496,7 +1500,7 @@ public partial class SettingsWindow : Window
         {
             MagicInstalledListPanel.Children.Add(new TextBlock
             {
-                Text = "暂无 Magic 小组件",
+                Text = "暂无魔法组件",
                 FontSize = 12,
                 Foreground = TextMuted,
                 Margin = new Thickness(2, 4, 2, 4)
@@ -1564,12 +1568,23 @@ public partial class SettingsWindow : Window
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(8, 0, 0, 0)
             };
+            string surfaceBadgeText = entry.Surface switch
+            {
+                MagicSurface.TopBar => entry.TopBarSlot == MagicTopBarSlot.CenterLeft ? "顶栏 · 左侧" : "顶栏 · 右侧",
+                MagicSurface.Dock => entry.DockSpec?.IsAnimatedGif == true ? "Dock · GIF" : "Dock 图标",
+                _ => entry.Size.ToDisplayLabel()
+            };
             badges.Children.Add(new Border
             {
-                Background = MutedBadgeBg,
+                Background = entry.Surface == MagicSurface.Widget ? MutedBadgeBg : FreezeBrush(Color.FromArgb(0x22, 0x3D, 0x7F, 0xFF)),
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(7, 2, 7, 2),
-                Child = new TextBlock { Text = entry.Size.ToDisplayLabel(), FontSize = 10, Foreground = TextMuted }
+                Child = new TextBlock
+                {
+                    Text = surfaceBadgeText,
+                    FontSize = 10,
+                    Foreground = entry.Surface == MagicSurface.Widget ? TextMuted : FreezeBrush(Color.FromRgb(0x78, 0xB4, 0xFF))
+                }
             });
             if (entry.Health == MagicHealth.Tripped)
             {
@@ -1666,6 +1681,99 @@ public partial class SettingsWindow : Window
 
     private void OpenMagicStudio_Click(object sender, RoutedEventArgs e) => _services.Shell.OpenMagicStudio();
     private void MagicRefreshClis_Click(object sender, RoutedEventArgs e) => _ = RefreshMagicClisAsync(forceRefresh: true);
+
+    private void OnLocalApiStatusChanged(LocalApiStatus status) => Dispatcher.BeginInvoke(() => RenderLocalApiStatus(status));
+
+    private void RenderLocalApiStatus(LocalApiStatus status)
+    {
+        bool prev = _isBinding;
+        _isBinding = true;
+        try
+        {
+            ChkLocalApiEnabled.IsChecked = status.Enabled;
+        }
+        finally
+        {
+            _isBinding = prev;
+        }
+
+        if (status.Enabled && status.IsRunning)
+        {
+            LocalApiStatusBadge.Background = MintBadgeBg;
+            LocalApiStatusBadgeText.Text = $"运行中 · :{status.Port}";
+            LocalApiStatusBadgeText.Foreground = MintTextBrush;
+            TxtLocalApiAddress.Text = $"{status.BaseUrl}/api/v1";
+        }
+        else if (!status.Enabled)
+        {
+            LocalApiStatusBadge.Background = MutedBadgeBg;
+            LocalApiStatusBadgeText.Text = "已关闭";
+            LocalApiStatusBadgeText.Foreground = TextMuted;
+            TxtLocalApiAddress.Text = $"http://127.0.0.1:{status.Port}/api/v1";
+        }
+        else
+        {
+            LocalApiStatusBadge.Background = AmberBadgeBg;
+            LocalApiStatusBadgeText.Text = "未监听";
+            LocalApiStatusBadgeText.Foreground = AmberTextBrush;
+            TxtLocalApiAddress.Text = string.IsNullOrWhiteSpace(status.LastError) ? $"http://127.0.0.1:{status.Port}/api/v1" : status.LastError;
+        }
+    }
+
+    private void ChkLocalApiEnabled_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        bool enabled = ChkLocalApiEnabled.IsChecked == true;
+        _services.Config.Update(c => c.LocalApi.Enabled = enabled);
+        _services.LocalApi.ApplyConfigNow();
+        RenderLocalApiStatus(_services.LocalApi.Status);
+    }
+
+    private void CopyLocalApiAddr_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            System.Windows.Clipboard.SetText($"{_services.LocalApi.Status.BaseUrl}/api/v1");
+            FlashButtonLabel(BtnCopyApiAddr, "已复制", "复制地址");
+        }
+        catch { }
+    }
+
+    private void CopyLocalApiToken_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string token = _services.LocalApi.GetTokenForCopy();
+            if (!string.IsNullOrEmpty(token))
+            {
+                System.Windows.Clipboard.SetText(token);
+                FlashButtonLabel(BtnCopyApiToken, "已复制", "复制 Token");
+            }
+        }
+        catch { }
+    }
+
+    private void RotateLocalApiToken_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string next = _services.LocalApi.RotateToken();
+            if (!string.IsNullOrEmpty(next))
+            {
+                System.Windows.Clipboard.SetText(next);
+                FlashButtonLabel(BtnRotateApiToken, "已更新", "重置");
+            }
+        }
+        catch { }
+    }
+
+    private static void FlashButtonLabel(Button btn, string tempText, string originalText)
+    {
+        btn.Content = tempText;
+        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+        t.Tick += (_, _) => { t.Stop(); btn.Content = originalText; };
+        t.Start();
+    }
 
     private void CmbMagicProvider_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {

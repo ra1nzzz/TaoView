@@ -90,18 +90,6 @@ public sealed class SystemMetricsCollector : ISystemMetricsCollector
     private static extern bool EmptyWorkingSet(nint hProcess);
 
     [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);
-
-    [DllImport("user32.dll")]
-    private static extern nint GetKeyboardLayout(uint idThread);
-
-    [DllImport("imm32.dll")]
-    private static extern nint ImmGetDefaultIMEWnd(nint hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern nint SendMessageTimeoutW(nint hWnd, int msg, nint wParam, nint lParam, uint flags, uint timeout, out nint result);
-
-    [DllImport("user32.dll")]
     private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, nuint dwExtraInfo);
 
     private const byte VK_LWIN = 0x5B;
@@ -225,6 +213,24 @@ public sealed class SystemMetricsCollector : ISystemMetricsCollector
 
     public void ToggleIme()
     {
+        var snap = InputMethodHelper.QuerySnapshot(0);
+        if (snap.Profiles.Count > 1)
+        {
+            int idx = 0;
+            for (int i = 0; i < snap.Profiles.Count; i++)
+            {
+                if (snap.Profiles[i].IsActive) { idx = i; break; }
+            }
+            var next = snap.Profiles[(idx + 1) % snap.Profiles.Count];
+            if (InputMethodHelper.ActivateProfile(next, snap.TargetForegroundHwnd))
+                return;
+        }
+        else if (snap.IsChineseLanguage)
+        {
+            if (InputMethodHelper.SetChineseNativeMode(!snap.IsChineseNativeMode, snap.TargetForegroundHwnd))
+                return;
+        }
+
         keybd_event(VK_LWIN, 0, 0, 0);
         keybd_event(VK_SPACE, 0, 0, 0);
         keybd_event(VK_SPACE, 0, KEYEVENTF_KEYUP, 0);
@@ -460,40 +466,5 @@ public sealed class SystemMetricsCollector : ISystemMetricsCollector
         }
     }
 
-    private static ImeStatus SampleIme(nint hwnd)
-    {
-        try
-        {
-            uint tid = hwnd != 0 ? GetWindowThreadProcessId(hwnd, out _) : 0;
-            nint hkl = GetKeyboardLayout(tid);
-            int langId = (int)(hkl.ToInt64() & 0xFFFF);
-            var culture = CultureInfo.GetCultureInfo(langId);
-            bool isZhLang = culture.TwoLetterISOLanguageName.Equals("zh", StringComparison.OrdinalIgnoreCase);
-
-            bool chineseNativeMode = isZhLang;
-            if (isZhLang && hwnd != 0)
-            {
-                nint imeWnd = ImmGetDefaultIMEWnd(hwnd);
-                if (imeWnd != 0)
-                {
-                    if (SendMessageTimeoutW(imeWnd, Win32Constants.WM_IME_CONTROL, Win32Constants.IMC_GETCONVERSIONMODE, 0, 0x0002, 60, out nint conv) != 0)
-                    {
-                        chineseNativeMode = (conv.ToInt64() & 0x0001) != 0;
-                    }
-                }
-            }
-
-            return new ImeStatus
-            {
-                LangCode = culture.Name,
-                ShortLabel = chineseNativeMode ? "中" : "EN",
-                FullName = culture.DisplayName,
-                IsChinese = chineseNativeMode
-            };
-        }
-        catch
-        {
-            return new ImeStatus();
-        }
-    }
+    private static ImeStatus SampleIme(nint hwnd) => InputMethodHelper.SampleCompactStatus(hwnd);
 }

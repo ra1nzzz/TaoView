@@ -79,12 +79,18 @@ public sealed class MagicInspectDialog : Window
         Grid.SetRow(header, 0);
         rootGrid.Children.Add(header);
 
-        // Compact metadata & permissions pills
+        // Compact metadata & permissions badges
         var metaPanel = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
         string shortDigest = info.Digest.Length > 12 ? info.Digest[..12] : info.Digest;
+        string surfaceText = info.Entry.Surface switch
+        {
+            MagicSurface.TopBar => "顶栏组件",
+            MagicSurface.Dock => "Dock 图标",
+            _ => info.Entry.Size.ToDisplayLabel()
+        };
         metaPanel.Children.Add(new TextBlock
         {
-            Text = $"引擎: {info.Entry.Provider} · 尺寸: {info.Entry.Size.ToDisplayLabel()} · 摘要: {shortDigest}",
+            Text = $"引擎: {info.Entry.Provider} · 位置: {surfaceText} · 摘要: {shortDigest}",
             FontSize = 11.5,
             Foreground = MutedText,
             Margin = new Thickness(0, 0, 0, 8)
@@ -92,15 +98,23 @@ public sealed class MagicInspectDialog : Window
 
         var capsWrap = new WrapPanel();
         var caps = info.Permissions.Capabilities;
-        if (caps.IsDefaultOrEmpty || (caps.Length == 1 && string.Equals(caps[0], "clock", StringComparison.OrdinalIgnoreCase)))
+        bool hasLoopback = !info.Permissions.LoopbackGrants.IsDefaultOrEmpty;
+        if ((caps.IsDefaultOrEmpty || (caps.Length == 1 && string.Equals(caps[0], "clock", StringComparison.OrdinalIgnoreCase))) && !hasLoopback)
         {
             capsWrap.Children.Add(MakePill("纯本地 · 零网络", MintText, MintBg));
         }
         else
         {
-            foreach (var c in caps)
+            if (!caps.IsDefaultOrEmpty)
             {
-                capsWrap.Children.Add(MakePill(c, AccentText, AccentBg));
+                foreach (var c in caps)
+                {
+                    capsWrap.Children.Add(MakePill(c, AccentText, AccentBg));
+                }
+            }
+            if (hasLoopback)
+            {
+                capsWrap.Children.Add(MakePill("本机接口白名单", AccentText, AccentBg));
             }
         }
         metaPanel.Children.Add(capsWrap);
@@ -115,6 +129,19 @@ public sealed class MagicInspectDialog : Window
                 Foreground = SecondaryText,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 6, 0, 0)
+            });
+        }
+
+        if (hasLoopback)
+        {
+            var grants = string.Join(" · ", info.Permissions.LoopbackGrants.Select(g => $"127.0.0.1:{g.Port} {g.Method} {g.PathPrefix}"));
+            metaPanel.Children.Add(new TextBlock
+            {
+                Text = $"本机白名单: {grants}",
+                FontSize = 11.5,
+                Foreground = SecondaryText,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 5, 0, 0)
             });
         }
         Grid.SetRow(metaPanel, 1);

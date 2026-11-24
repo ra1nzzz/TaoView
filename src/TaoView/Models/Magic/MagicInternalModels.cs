@@ -28,6 +28,7 @@ internal sealed record MagicSourceFieldSpec(
     object DefaultValue);
 
 internal enum MagicDataSourceFormat { Json, Rss }
+internal enum MagicDataSourceKind { PublicHttps, LoopbackHttp, BuiltinSmtc }
 
 internal sealed record MagicFeedItemRecord(
     string SourceId,
@@ -47,7 +48,9 @@ internal sealed record MagicDataSourceSpec(
     MagicDataSourceFormat Format = MagicDataSourceFormat.Json,
     string? RawItemsPath = null,
     ImmutableArray<MagicJsonPathSegment> ItemsSegments = default,
-    ImmutableDictionary<string, ImmutableArray<MagicJsonPathSegment>>? ItemFieldSegments = null);
+    ImmutableDictionary<string, ImmutableArray<MagicJsonPathSegment>>? ItemFieldSegments = null,
+    MagicDataSourceKind Kind = MagicDataSourceKind.PublicHttps,
+    string? RawUrlTemplate = null);
 
 internal sealed record MagicDynamicValue(
     bool IsExpression,
@@ -72,7 +75,9 @@ internal enum MagicActionOp
     TimerSet,
     RefreshSource,
     CopyText,
-    OpenUrl
+    OpenUrl,
+    HttpRequest,
+    MediaControl
 }
 
 internal sealed record MagicActionSpec(
@@ -86,7 +91,11 @@ internal sealed record MagicActionSpec(
     MagicDynamicValue? Seconds = null,
     string? SourceId = null,
     MagicDynamicValue? Text = null,
-    Uri? OpenUrl = null);
+    Uri? OpenUrl = null,
+    string? HttpMethod = null,
+    string? HttpUrl = null,
+    string? HttpBodyJson = null,
+    string? MediaCommand = null);
 
 internal sealed record MagicNodePlan(
     string Id,
@@ -144,7 +153,11 @@ internal sealed record MagicCompiledPlan(
     MagicNodePlan Root,
     ImmutableDictionary<string, MagicNodePlan> NodesById,
     MagicTickRequirement BaseTickRequirement,
-    bool HasTimers);
+    bool HasTimers,
+    MagicSurface Surface = MagicSurface.Widget,
+    MagicTopBarSlot TopBarSlot = MagicTopBarSlot.CenterLeft,
+    MagicDockItemSpec? DockSpec = null,
+    bool HasFastLocalSources = false);
 
 internal sealed class MagicTimerValue
 {
@@ -244,11 +257,12 @@ internal sealed class MagicSourceDataSnapshot
     public DateTimeOffset? LastSuccessUtc { get; init; }
     public string? LastError { get; init; }
     public int ConsecutiveFailures { get; init; }
+    public string? LastResolvedUrl { get; init; }
 }
 
 internal sealed class MagicWidgetMeta
 {
-    public int MetaVersion { get; set; } = 1;
+    public int MetaVersion { get; set; } = 2;
     public string WidgetId { get; set; } = string.Empty;
     public string CardId { get; set; } = string.Empty;
     public long Revision { get; set; } = 1;
@@ -258,6 +272,15 @@ internal sealed class MagicWidgetMeta
     public string Icon { get; set; } = "Sparkles";
     public string AccentColor { get; set; } = "#3D7FFF";
     public MagicSize Size { get; set; } = MagicSize.Wide17x8;
+    public MagicSurface Surface { get; set; } = MagicSurface.Widget;
+    public bool Enabled { get; set; } = true;
+    public MagicTopBarSlot TopBarSlot { get; set; } = MagicTopBarSlot.CenterLeft;
+    public int Order { get; set; } = 0;
+    public string? DockAssetFile { get; set; }
+    public MagicDockFrameStyle DockFrameStyle { get; set; } = MagicDockFrameStyle.Squircle;
+    public bool DockIsAnimatedGif { get; set; }
+    public string? DockTooltip { get; set; }
+    public string? DockBadge { get; set; }
     public MagicProvider Provider { get; set; } = MagicProvider.Auto;
     public string? ProviderVersion { get; set; }
     public string? LastRequirement { get; set; }

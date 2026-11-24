@@ -22,14 +22,14 @@ namespace TaoView.Views.Magic;
 /// </summary>
 public partial class MagicStudioWindow : Window
 {
-    private static readonly (string Label, string Prompt)[] QuickIdeas =
+    private static readonly (string Label, string Prompt, MagicSurface? Surface)[] QuickIdeas =
     {
-        ("番茄钟 25m", "做一个 25 分钟番茄钟倒计时，带圆环进度、开始/暂停与重置按钮，记录完成轮数"),
-        ("每日喝水", "做一个每日 8 杯水打卡方卡，显示已喝杯数进度环和 +1 / 重置按钮"),
-        ("BTC / ETH 行情", "做一个 BTC 与 ETH 实时价格看板（CoinGecko），显示美元价格与 24h 涨跌幅"),
-        ("极简待办", "做一个桌面待办清单，支持输入框新增事项、勾选完成、清理已完成"),
-        ("倒数日", "做一个元旦倒数日卡片，显示距离 2027-01-01 剩余天数与今日日期"),
-        ("世界时钟", "做一个多时区世界时钟，同屏显示北京、东京、伦敦、纽约当前时间")
+        ("FomoPlay 顶栏歌词", "帮我把 FomoPlay 的歌词和播放控件添加到顶栏", MagicSurface.TopBar),
+        ("24h AI 资讯", "帮我做一个滚动的24小时AI资讯小组件，每3小时自动更新。", MagicSurface.Widget),
+        ("番茄钟 25m", "做一个 25 分钟番茄钟倒计时，带圆环进度、开始/暂停与重置按钮，记录完成轮数", MagicSurface.Widget),
+        ("每日喝水", "做一个每日 8 杯水打卡方卡，显示已喝杯数进度环和 +1 / 重置按钮", MagicSurface.Widget),
+        ("Dock 动图装饰", "在 Dock 增加一个可爱的动图装饰图标", MagicSurface.Dock),
+        ("极简待办", "做一个桌面待办清单，支持输入框新增事项、勾选完成、清理已完成", MagicSurface.Widget)
     };
 
     private static readonly Brush MintFg = Freeze(Color.FromRgb(0x3A, 0xD2, 0x9F));
@@ -50,6 +50,9 @@ public partial class MagicStudioWindow : Window
     private Guid? _editWidgetId;
     private MagicDraft? _activeDraft;
     private MagicCardHost? _previewHost;
+    private MagicTopBarHost? _previewTopBarHost;
+    private MagicGifImage? _previewDockGif;
+    private string? _stagedDockAssetPath;
     private CancellationTokenSource? _genCts;
     private bool _isGenerating;
     private bool _hasReadyCli;
@@ -82,18 +85,36 @@ public partial class MagicStudioWindow : Window
         if (_editWidgetId.HasValue)
         {
             var entry = _services.MagicWidgets.Installed.FirstOrDefault(x => x.WidgetId == _editWidgetId.Value);
-            StudioHeaderTitle.Text = entry != null ? $"微调 · {entry.Title}" : "微调 Magic 小组件";
+            StudioHeaderTitle.Text = entry != null ? $"微调 · {entry.Title}" : "微调魔法组件";
             LblRequirement.Text = "输入微调需求";
             TxtGenerateBtn.Text = "重新生成";
             BtnCommit.Content = "应用更新";
-            if (entry != null) SelectSizeRadio(entry.Size);
+            if (entry != null)
+            {
+                SelectSurfaceRadio(entry.Surface);
+                SelectSizeRadio(entry.Size);
+                RadSlotLeft.IsChecked = entry.TopBarSlot == MagicTopBarSlot.CenterLeft;
+                RadSlotRight.IsChecked = entry.TopBarSlot != MagicTopBarSlot.CenterLeft;
+                if (entry.DockSpec != null)
+                {
+                    RadDockRaw.IsChecked = entry.DockSpec.FrameStyle == MagicDockFrameStyle.Raw;
+                    RadDockSquircle.IsChecked = entry.DockSpec.FrameStyle != MagicDockFrameStyle.Raw;
+                    if (!string.IsNullOrWhiteSpace(entry.DockSpec.AssetFullPath))
+                    {
+                        _stagedDockAssetPath = entry.DockSpec.AssetFullPath;
+                        TxtDockAssetName.Text = System.IO.Path.GetFileName(entry.DockSpec.AssetFullPath);
+                        BtnClearDockAsset.Visibility = Visibility.Visible;
+                    }
+                }
+            }
             _ = PrefillEditRequirementAsync(_editWidgetId.Value);
         }
         else
         {
-            StudioHeaderTitle.Text = "Magic 小组件";
-            LblRequirement.Text = "描述想要的小组件";
+            StudioHeaderTitle.Text = "魔法面板";
+            LblRequirement.Text = "描述想要的效果";
             TxtGenerateBtn.Text = "开始生成";
+            SelectSurfaceRadio(launch?.InitialSurface);
             UpdateCommitButtonLabel();
         }
 
@@ -135,9 +156,10 @@ public partial class MagicStudioWindow : Window
     private void BuildIdeaChips()
     {
         IdeaChipsPanel.Children.Clear();
-        foreach (var (label, prompt) in QuickIdeas)
+        foreach (var (label, prompt, surface) in QuickIdeas)
         {
             var p = prompt;
+            var s = surface;
             var chip = new Button
             {
                 Content = label,
@@ -148,12 +170,85 @@ public partial class MagicStudioWindow : Window
             };
             chip.Click += (_, _) =>
             {
+                SelectSurfaceRadio(s);
                 TxtRequirement.Text = p;
                 TxtRequirement.Focus();
                 TxtRequirement.CaretIndex = TxtRequirement.Text.Length;
             };
             IdeaChipsPanel.Children.Add(chip);
         }
+    }
+
+    private MagicSurface? GetSelectedSurface()
+    {
+        if (RadSurfaceWidget.IsChecked == true) return MagicSurface.Widget;
+        if (RadSurfaceTopBar.IsChecked == true) return MagicSurface.TopBar;
+        if (RadSurfaceDock.IsChecked == true) return MagicSurface.Dock;
+        return null;
+    }
+
+    private void SelectSurfaceRadio(MagicSurface? surface)
+    {
+        RadSurfaceAuto.IsChecked = surface == null;
+        RadSurfaceWidget.IsChecked = surface == MagicSurface.Widget;
+        RadSurfaceTopBar.IsChecked = surface == MagicSurface.TopBar;
+        RadSurfaceDock.IsChecked = surface == MagicSurface.Dock;
+        UpdateSurfaceOptionPanels();
+    }
+
+    private void UpdateSurfaceOptionPanels()
+    {
+        if (WidgetSizeOptionsPanel == null || TopBarOptionsPanel == null || DockOptionsPanel == null) return;
+        var s = GetSelectedSurface();
+        WidgetSizeOptionsPanel.Visibility = (s == null || s == MagicSurface.Widget) ? Visibility.Visible : Visibility.Collapsed;
+        TopBarOptionsPanel.Visibility = s == MagicSurface.TopBar ? Visibility.Visible : Visibility.Collapsed;
+        DockOptionsPanel.Visibility = s == MagicSurface.Dock ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SurfaceRadio_Checked(object sender, RoutedEventArgs e) => UpdateSurfaceOptionPanels();
+
+    private void DockStyleRadio_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_activeDraft?.Surface == MagicSurface.Dock)
+        {
+            RenderDockPreview(_activeDraft);
+        }
+    }
+
+    private async void PickDockAsset_Click(object sender, RoutedEventArgs e)
+    {
+        string? picked = _services.Shell.PickDockAssetFile();
+        if (string.IsNullOrWhiteSpace(picked)) return;
+
+        BtnPickDockAsset.IsEnabled = false;
+        try
+        {
+            var res = await _services.MagicWidgets.ValidateAndStageDockAssetAsync(picked);
+            if (res.IsValid && !string.IsNullOrWhiteSpace(res.StagedPath))
+            {
+                _stagedDockAssetPath = res.StagedPath;
+                TxtDockAssetName.Text = System.IO.Path.GetFileName(picked) + (res.IsAnimatedGif ? " (GIF)" : "");
+                TxtDockAssetName.ToolTip = picked;
+                BtnClearDockAsset.Visibility = Visibility.Visible;
+                ShowProgressBanner("已加载本地动图/图标资源", isWarning: false);
+            }
+            else
+            {
+                ShowProgressBanner(res.ErrorMessage ?? "图片格式不支持或超出 4MB 限制", isWarning: true);
+            }
+        }
+        finally
+        {
+            BtnPickDockAsset.IsEnabled = true;
+        }
+    }
+
+    private void ClearDockAsset_Click(object sender, RoutedEventArgs e)
+    {
+        _stagedDockAssetPath = null;
+        TxtDockAssetName.Text = "可选：附加本地 GIF/PNG";
+        TxtDockAssetName.ToolTip = null;
+        BtnClearDockAsset.Visibility = Visibility.Collapsed;
     }
 
     private void OnClisChanged(ImmutableArray<AgentCliInfo> clis) => Dispatcher.BeginInvoke(() => BindProviders(clis));
@@ -215,10 +310,11 @@ public partial class MagicStudioWindow : Window
 
             SelectProviderCombo(currentSelected);
 
-            ZeroCliBanner.Visibility = _hasReadyCli ? Visibility.Collapsed : Visibility.Visible;
+            bool anyProbing = clis.IsDefaultOrEmpty || clis.Any(c => c.Availability == MagicAvailability.Probing);
+            ZeroCliBanner.Visibility = (_hasReadyCli || anyProbing) ? Visibility.Collapsed : Visibility.Visible;
             CliStatusShortText.Text = _hasReadyCli
                 ? $"{readyCount} 个可用"
-                : "无可用 CLI";
+                : (anyProbing ? "检测中…" : "无可用 CLI");
             CliStatusShortText.Foreground = _hasReadyCli ? MintFg : WarnFg;
             UpdateGenerateEnabled();
         }
@@ -273,11 +369,16 @@ public partial class MagicStudioWindow : Window
         if (_editWidgetId.HasValue)
         {
             BtnCommit.Content = "应用更新";
+            return;
         }
-        else
+
+        var surface = _activeDraft?.Surface ?? GetSelectedSurface() ?? MagicSurface.Widget;
+        BtnCommit.Content = surface switch
         {
-            BtnCommit.Content = _services.Config.Current.Widgets.Enabled ? "添加到桌面" : "启用小组件并添加到桌面";
-        }
+            MagicSurface.TopBar => "添加到顶栏",
+            MagicSurface.Dock => "添加到 Dock",
+            _ => _services.Config.Current.Widgets.Enabled ? "添加到桌面" : "启用小组件并添加到桌面"
+        };
     }
 
     private void ShowProgressBanner(string message, bool isWarning)
@@ -291,11 +392,16 @@ public partial class MagicStudioWindow : Window
 
     private async void GenerateBtn_Click(object sender, RoutedEventArgs e)
     {
+        await RunGenerationFlowAsync(allowReaDeepAnalysis: false, allowSmtcOnlyFallback: false);
+    }
+
+    private async Task RunGenerationFlowAsync(bool allowReaDeepAnalysis, bool allowSmtcOnlyFallback)
+    {
         if (_isGenerating) return;
         string reqText = TxtRequirement.Text.Trim();
         if (string.IsNullOrEmpty(reqText))
         {
-            ShowProgressBanner("请先描述想要的小组件", isWarning: true);
+            ShowProgressBanner("请先描述想要的效果", isWarning: true);
             TxtRequirement.Focus();
             return;
         }
@@ -311,15 +417,27 @@ public partial class MagicStudioWindow : Window
         _genWatch.Restart();
         _elapsedTimer.Start();
         TxtProgressElapsed.Text = "0.0s";
-        ShowProgressBanner("正在准备引擎…", isWarning: false);
+        ShowProgressBanner(allowReaDeepAnalysis ? "正在准备深度分析…" : "正在准备引擎…", isWarning: false);
 
         var provider = GetSelectedProviderOrDefault("auto");
+        var surface = GetSelectedSurface();
+        MagicTopBarSlot? slot = surface == MagicSurface.TopBar
+            ? (RadSlotLeft.IsChecked == true ? MagicTopBarSlot.CenterLeft : MagicTopBarSlot.CenterRight)
+            : null;
+        var dockFrame = RadDockRaw.IsChecked == true ? MagicDockFrameStyle.Raw : MagicDockFrameStyle.Squircle;
+
         var req = new MagicGenerateRequest(
             RequestId: Guid.NewGuid(),
             Provider: provider,
             RequestedSize: GetSelectedSize(),
             Requirement: reqText,
-            ReplaceWidgetId: _editWidgetId);
+            ReplaceWidgetId: _editWidgetId,
+            RequestedSurface: surface,
+            TopBarSlot: slot,
+            LocalAssetPath: _stagedDockAssetPath,
+            DockFrameStyle: dockFrame,
+            AllowReaDeepAnalysis: allowReaDeepAnalysis,
+            AllowSmtcOnlyFallback: allowSmtcOnlyFallback);
 
         var progress = new Progress<MagicGenerationProgress>(p =>
         {
@@ -327,6 +445,7 @@ public partial class MagicStudioWindow : Window
             ShowProgressBanner(string.IsNullOrWhiteSpace(p.StatusMessage) ? $"阶段: {p.Phase}" : p.StatusMessage, isWarning: false);
         });
 
+        MagicReaConsentRequest? pendingReaConsent = null;
         try
         {
             var result = await _services.MagicWidgets.GenerateAsync(req, progress, _genCts.Token);
@@ -335,6 +454,10 @@ public partial class MagicStudioWindow : Window
                 _activeDraft = result.Draft;
                 ShowProgressBanner($"生成完成（{result.Draft.GeneratedBy.ToString().ToLowerInvariant()}）", isWarning: false);
                 await MountPreviewAsync(result.Draft);
+            }
+            else if (result.Outcome == MagicOutcome.NeedsReaConsent && result.ReaConsent != null && !allowReaDeepAnalysis)
+            {
+                pendingReaConsent = result.ReaConsent;
             }
             else if (result.Outcome == MagicOutcome.Cancelled)
             {
@@ -364,6 +487,23 @@ public partial class MagicStudioWindow : Window
             BtnCancel.Visibility = Visibility.Collapsed;
             UpdateGenerateEnabled();
         }
+
+        if (pendingReaConsent != null)
+        {
+            var choice = MagicReaConsentDialog.ShowPrompt(this, pendingReaConsent);
+            if (choice == ReaConsentChoice.ProceedWithRea)
+            {
+                await RunGenerationFlowAsync(allowReaDeepAnalysis: true, allowSmtcOnlyFallback: false);
+            }
+            else if (choice == ReaConsentChoice.SmtcOnly)
+            {
+                await RunGenerationFlowAsync(allowReaDeepAnalysis: false, allowSmtcOnlyFallback: true);
+            }
+            else
+            {
+                ShowProgressBanner("已取消深度分析", isWarning: false);
+            }
+        }
     }
 
     private void CancelBtn_Click(object sender, RoutedEventArgs e)
@@ -373,38 +513,53 @@ public partial class MagicStudioWindow : Window
 
     private async Task MountPreviewAsync(MagicDraft draft)
     {
-        double u = Math.Clamp(_services.Config.Current.DesktopZones.MicroGridUnitDip, 14.0, 22.0);
-        var (spanCols, spanRows) = draft.Size.ToGridSpan();
-        PreviewGlassFrame.Width = Math.Round(spanCols * u);
-        PreviewGlassFrame.Height = Math.Round(spanRows * u);
-
-        var host = new MagicCardHost(_services.MagicWidgets, draft.WidgetId, isPreview: true);
-        _previewHost = host;
-        PreviewGlassFrame.Child = host;
         PreviewEmptyState.Visibility = Visibility.Collapsed;
-        PreviewStageScroll.Visibility = Visibility.Visible;
+        PreviewStageScroll.Visibility = Visibility.Collapsed;
+        PreviewTopBarStage.Visibility = Visibility.Collapsed;
+        PreviewDockStage.Visibility = Visibility.Collapsed;
 
-        PreviewMetaText.Text = $"{draft.Title} · {draft.Size.ToDisplayLabel()}";
+        string surfaceLabel = draft.Surface switch
+        {
+            MagicSurface.TopBar => "顶栏组件",
+            MagicSurface.Dock => "Dock 图标",
+            _ => draft.Size.ToDisplayLabel()
+        };
+        PreviewMetaText.Text = $"{draft.Title} · {surfaceLabel}";
         PreviewMetaText.ToolTip = PreviewMetaText.Text;
 
-        // Compact permission badges
+        // Compact permission badges (HTTPS / Loopback / SMTC / Pure Local)
         PermissionsBadgesPanel.Children.Clear();
-        bool hasNet = !draft.Permissions.ApprovedUrls.IsDefaultOrEmpty;
-        if (!hasNet)
+        bool hasHttps = !draft.Permissions.ApprovedUrls.IsDefaultOrEmpty;
+        bool hasLoopback = !draft.Permissions.LoopbackGrants.IsDefaultOrEmpty;
+        bool hasSmtc = !draft.Permissions.Capabilities.IsDefaultOrEmpty &&
+            draft.Permissions.Capabilities.Any(c => string.Equals(c, "smtc", StringComparison.OrdinalIgnoreCase) || string.Equals(c, "media", StringComparison.OrdinalIgnoreCase));
+
+        var details = new List<string>();
+        if (!hasHttps && !hasLoopback)
         {
             PermissionsBadgesPanel.Children.Add(MakeBadge("纯本地 · 零网络", MintFg, MintBg));
             BtnTestSources.Visibility = Visibility.Collapsed;
-            PermissionsDetailText.Visibility = Visibility.Collapsed;
-            PermissionsDetailText.ToolTip = null;
         }
         else
         {
-            PermissionsBadgesPanel.Children.Add(MakeBadge("HTTPS 只读", AccentFg, AccentBg));
-            BtnTestSources.Visibility = Visibility.Visible;
-            var hosts = string.Join(" · ", draft.Permissions.ApprovedUrls.Select(x => x.Host).Distinct(StringComparer.OrdinalIgnoreCase));
-            PermissionsDetailText.Text = $"域名: {hosts}";
-            PermissionsDetailText.ToolTip = PermissionsDetailText.Text;
-            PermissionsDetailText.Visibility = Visibility.Visible;
+            if (hasHttps)
+            {
+                PermissionsBadgesPanel.Children.Add(MakeBadge("HTTPS 只读", AccentFg, AccentBg));
+                var hosts = string.Join(" · ", draft.Permissions.ApprovedUrls.Select(x => x.Host).Distinct(StringComparer.OrdinalIgnoreCase));
+                details.Add($"域名: {hosts}");
+            }
+            if (hasLoopback)
+            {
+                PermissionsBadgesPanel.Children.Add(MakeBadge("本机接口授权", WarnFg, WarnBg));
+                var grants = string.Join(" · ", draft.Permissions.LoopbackGrants.Select(g => $"127.0.0.1:{g.Port} {g.Method} {g.PathPrefix}"));
+                details.Add($"本机: {grants}");
+            }
+            BtnTestSources.Visibility = draft.Surface != MagicSurface.Dock ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        if (hasSmtc)
+        {
+            PermissionsBadgesPanel.Children.Add(MakeBadge("系统媒体", MintFg, MintBg));
         }
 
         if (!draft.ResetStateKeys.IsDefaultOrEmpty)
@@ -412,12 +567,99 @@ public partial class MagicStudioWindow : Window
             PermissionsBadgesPanel.Children.Add(MakeBadge($"重置状态: {string.Join(", ", draft.ResetStateKeys)}", WarnFg, WarnBg));
         }
 
+        if (details.Count > 0)
+        {
+            PermissionsDetailText.Text = string.Join(" | ", details);
+            PermissionsDetailText.ToolTip = PermissionsDetailText.Text;
+            PermissionsDetailText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            PermissionsDetailText.Visibility = Visibility.Collapsed;
+            PermissionsDetailText.ToolTip = null;
+        }
+
         PermissionsStrip.Visibility = Visibility.Visible;
         BtnDiscard.Visibility = Visibility.Visible;
         UpdateCommitButtonLabel();
         BtnCommit.IsEnabled = true;
 
-        await host.AttachPreviewAsync(draft.Ticket);
+        if (draft.Surface == MagicSurface.TopBar)
+        {
+            var tbHost = new MagicTopBarHost(_services.MagicWidgets, draft.WidgetId, isPreview: true, slot: draft.TopBarSlot);
+            _previewTopBarHost = tbHost;
+            PreviewTopBarHostContainer.Content = tbHost;
+            PreviewTopBarStage.Visibility = Visibility.Visible;
+            await tbHost.AttachPreviewAsync(draft.Ticket);
+        }
+        else if (draft.Surface == MagicSurface.Dock)
+        {
+            RenderDockPreview(draft);
+            PreviewDockStage.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            double u = Math.Clamp(_services.Config.Current.DesktopZones.MicroGridUnitDip, 14.0, 22.0);
+            var (spanCols, spanRows) = draft.Size.ToGridSpan();
+            PreviewGlassFrame.Width = Math.Round(spanCols * u);
+            PreviewGlassFrame.Height = Math.Round(spanRows * u);
+
+            var host = new MagicCardHost(_services.MagicWidgets, draft.WidgetId, isPreview: true);
+            _previewHost = host;
+            PreviewGlassFrame.Child = host;
+            PreviewStageScroll.Visibility = Visibility.Visible;
+            await host.AttachPreviewAsync(draft.Ticket);
+        }
+    }
+
+    private void RenderDockPreview(MagicDraft draft)
+    {
+        _previewDockGif?.Dispose();
+        _previewDockGif = null;
+
+        var style = RadDockRaw.IsChecked == true
+            ? MagicDockFrameStyle.Raw
+            : (draft.DockSpec?.FrameStyle ?? MagicDockFrameStyle.Squircle);
+        bool isRaw = style == MagicDockFrameStyle.Raw;
+
+        PreviewDockIconFrame.CornerRadius = new CornerRadius(isRaw ? 0 : 13);
+        PreviewDockIconFrame.Background = isRaw ? System.Windows.Media.Brushes.Transparent : Freeze(Color.FromArgb(0x2F, 0x88, 0x88, 0x88));
+        PreviewDockIconFrame.BorderBrush = isRaw ? System.Windows.Media.Brushes.Transparent : Freeze(Color.FromArgb(0x42, 0xFF, 0xFF, 0xFF));
+        PreviewDockIconFrame.BorderThickness = new Thickness(isRaw ? 0 : 1);
+        PreviewDockIconFrame.ClipToBounds = !isRaw;
+
+        string? assetPath = draft.DockSpec?.AssetFullPath ?? _stagedDockAssetPath;
+        bool loaded = false;
+        if (!string.IsNullOrWhiteSpace(assetPath))
+        {
+            var gif = new MagicGifImage { Padding = isRaw ? new Thickness(0) : new Thickness(5) };
+            if (gif.LoadFromFile(assetPath))
+            {
+                _previewDockGif = gif;
+                PreviewDockIconFrame.Child = gif;
+                loaded = true;
+            }
+            else
+            {
+                gif.Dispose();
+            }
+        }
+
+        if (!loaded)
+        {
+            PreviewDockIconFrame.Child = new MorphIcon
+            {
+                IconName = string.IsNullOrWhiteSpace(draft.Icon) ? "Sparkles" : draft.Icon,
+                IconSize = 24,
+                Foreground = Freeze(MagicWidgetRenderer.ParseHexColor(draft.AccentColor, Color.FromRgb(0x59, 0xA4, 0xFF))),
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+
+        PreviewDockTipText.Text = !string.IsNullOrWhiteSpace(draft.DockSpec?.Tooltip)
+            ? draft.DockSpec.Tooltip
+            : draft.Title;
     }
 
     private void ClearPreview(bool discardDraft)
@@ -427,8 +669,22 @@ public partial class MagicStudioWindow : Window
             _ = _previewHost.DetachAsync();
             _previewHost = null;
         }
+        if (_previewTopBarHost != null)
+        {
+            _ = _previewTopBarHost.DetachAsync();
+            _previewTopBarHost = null;
+        }
+        if (_previewDockGif != null)
+        {
+            _previewDockGif.Dispose();
+            _previewDockGif = null;
+        }
         PreviewGlassFrame.Child = null;
+        PreviewTopBarHostContainer.Content = null;
+        PreviewDockIconFrame.Child = null;
         PreviewStageScroll.Visibility = Visibility.Collapsed;
+        PreviewTopBarStage.Visibility = Visibility.Collapsed;
+        PreviewDockStage.Visibility = Visibility.Collapsed;
         PreviewEmptyState.Visibility = Visibility.Visible;
         PermissionsStrip.Visibility = Visibility.Collapsed;
         BtnDiscard.Visibility = Visibility.Collapsed;
@@ -444,7 +700,7 @@ public partial class MagicStudioWindow : Window
 
     private async void TestSourcesBtn_Click(object sender, RoutedEventArgs e)
     {
-        var session = _previewHost?.Session;
+        var session = _previewHost?.Session ?? _previewTopBarHost?.Session;
         if (session == null) return;
         BtnTestSources.IsEnabled = false;
         BtnTestSources.Content = "拉取中…";
@@ -471,7 +727,19 @@ public partial class MagicStudioWindow : Window
         BtnCommit.IsEnabled = false;
         try
         {
-            var res = await _services.MagicWidgets.CommitAsync(new MagicCommitRequest(_activeDraft.Ticket, EnableWidgetsIfDisabled: true));
+            MagicTopBarSlot? overrideSlot = _activeDraft.Surface == MagicSurface.TopBar
+                ? (RadSlotLeft.IsChecked == true ? MagicTopBarSlot.CenterLeft : MagicTopBarSlot.CenterRight)
+                : null;
+            MagicDockFrameStyle? overrideDockStyle = _activeDraft.Surface == MagicSurface.Dock
+                ? (RadDockRaw.IsChecked == true ? MagicDockFrameStyle.Raw : MagicDockFrameStyle.Squircle)
+                : null;
+
+            var res = await _services.MagicWidgets.CommitAsync(new MagicCommitRequest(
+                Ticket: _activeDraft.Ticket,
+                EnableWidgetsIfDisabled: true,
+                ApproveLoopbackGrants: true,
+                OverrideTopBarSlot: overrideSlot,
+                OverrideDockFrameStyle: overrideDockStyle));
             if (res.Outcome == MagicOutcome.Ok)
             {
                 _activeDraft = null;

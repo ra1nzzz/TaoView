@@ -1043,7 +1043,7 @@ internal sealed class MagicSourceBroker : IDisposable
         return builder.ToImmutable();
     }
 
-    private static bool TryResolveJsonPath(JsonElement root, ImmutableArray<MagicJsonPathSegment> segments, out JsonElement result)
+    internal static bool TryResolveJsonPath(JsonElement root, ImmutableArray<MagicJsonPathSegment> segments, out JsonElement result)
     {
         result = root;
         foreach (var seg in segments)

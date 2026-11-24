@@ -1652,7 +1652,7 @@ public partial class WidgetsWindow : Window
                 }
                 else
                 {
-                    content = new TextBlock { Text = "无效 Magic 小组件", FontSize = 11.5, Foreground = MutedText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                    content = new TextBlock { Text = "无效魔法组件", FontSize = 11.5, Foreground = MutedText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
                 }
                 break;
 
@@ -3500,7 +3500,7 @@ public partial class WidgetsWindow : Window
 
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         titleRow.Children.Add(new MorphIcon { IconName = "Sparkles", IconSize = 13.5, Foreground = AccentBlue, Margin = new Thickness(0, 0, 6, 0) });
-        titleRow.Children.Add(new TextBlock { Text = "Magic 小组件", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText, VerticalAlignment = VerticalAlignment.Center });
+        titleRow.Children.Add(new TextBlock { Text = "魔法面板", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText, VerticalAlignment = VerticalAlignment.Center });
         header.Children.Add(titleRow);
 
         Grid.SetRow(header, 0);
@@ -3520,7 +3520,7 @@ public partial class WidgetsWindow : Window
         var inputHost = new Grid();
         _magicCreatorPlaceholder = new TextBlock
         {
-            Text = "输入想法，回车生成小组件…",
+            Text = "输入指令，生成桌面/顶栏/Dock 组件…",
             FontSize = 12,
             Foreground = MutedText,
             IsHitTestVisible = false,
@@ -3945,8 +3945,16 @@ public partial class WidgetsWindow : Window
             _magicCreatorCastingFooter.Visibility = Visibility.Collapsed;
             _magicCreatorNetAuthFooter.Visibility = Visibility.Visible;
             if (_magicCreatorInputBox != null) _magicCreatorInputBox.IsEnabled = true;
-            var hosts = string.Join(", ", _magicCreatorPendingNetDraft.Permissions.ApprovedUrls.Select(u => u.Host).Distinct(StringComparer.OrdinalIgnoreCase));
-            if (_magicCreatorNetAuthText != null) _magicCreatorNetAuthText.Text = $"联网: {hosts}";
+            var hosts = _magicCreatorPendingNetDraft.Permissions.ApprovedUrls.IsDefaultOrEmpty
+                ? Array.Empty<string>()
+                : _magicCreatorPendingNetDraft.Permissions.ApprovedUrls.Select(u => u.Host).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var loopbacks = _magicCreatorPendingNetDraft.Permissions.LoopbackGrants.IsDefaultOrEmpty
+                ? Array.Empty<string>()
+                : _magicCreatorPendingNetDraft.Permissions.LoopbackGrants.Select(g => $"127.0.0.1:{g.Port}").Distinct().ToArray();
+            string label = loopbacks.Length > 0 && hosts.Length == 0
+                ? $"本机接口: {string.Join(", ", loopbacks)}"
+                : $"联网: {string.Join(", ", hosts.Concat(loopbacks))}";
+            if (_magicCreatorNetAuthText != null) _magicCreatorNetAuthText.Text = label;
             StopCreatorGlowPulse();
         }
         else
@@ -4006,7 +4014,10 @@ public partial class WidgetsWindow : Window
         _magicCreatorGlowBorder.Visibility = Visibility.Collapsed;
     }
 
-    private async Task CastMagicFromDesktopCardAsync()
+    private Task CastMagicFromDesktopCardAsync() =>
+        CastMagicFromDesktopCardCoreAsync(allowReaDeepAnalysis: false, allowSmtcOnlyFallback: false);
+
+    private async Task CastMagicFromDesktopCardCoreAsync(bool allowReaDeepAnalysis, bool allowSmtcOnlyFallback)
     {
         if (_isMagicCreatorCasting) return;
         string prompt = (_magicCreatorInputBox?.Text ?? _magicCreatorPromptDraft).Trim();
@@ -4030,7 +4041,7 @@ public partial class WidgetsWindow : Window
         _magicCreatorElapsedTimer.Start();
         if (_magicCreatorStatusText != null)
         {
-            _magicCreatorStatusText.Text = "正在施法…";
+            _magicCreatorStatusText.Text = allowReaDeepAnalysis ? "深度分析中…" : "正在施法…";
             _magicCreatorStatusText.Foreground = DropTargetLabelBrush;
         }
         if (_magicCreatorElapsedText != null) _magicCreatorElapsedText.Text = "0.0s";
@@ -4041,13 +4052,18 @@ public partial class WidgetsWindow : Window
             RequestId: Guid.NewGuid(),
             Provider: provider,
             RequestedSize: null,
-            Requirement: prompt);
+            Requirement: prompt,
+            AllowReaDeepAnalysis: allowReaDeepAnalysis,
+            AllowSmtcOnlyFallback: allowSmtcOnlyFallback);
 
         var progress = new Progress<MagicGenerationProgress>(p =>
         {
             if (!_isMagicCreatorCasting || _magicCreatorStatusText == null) return;
             _magicCreatorStatusText.Text = p.Phase switch
             {
+                MagicPhase.DiscoveringApp => "检索本机应用…",
+                MagicPhase.ReaSetup => "配置分析工具…",
+                MagicPhase.ReaAnalyzing => "深度分析接口…",
                 MagicPhase.Repairing => "微调结构…",
                 MagicPhase.FallingBack => "切换引擎…",
                 MagicPhase.Validating => "安全校验…",
@@ -4055,6 +4071,7 @@ public partial class WidgetsWindow : Window
             };
         });
 
+        MagicReaConsentRequest? pendingReaConsent = null;
         try
         {
             var res = await _services.MagicWidgets.GenerateAsync(req, progress, _magicCreatorCts.Token);
@@ -4064,8 +4081,9 @@ public partial class WidgetsWindow : Window
 
             if (res.Outcome == MagicOutcome.Ok && res.Draft != null)
             {
-                bool needsNetworkApproval = !res.Draft.Permissions.ApprovedUrls.IsDefaultOrEmpty;
-                if (needsNetworkApproval)
+                bool needsApproval = !res.Draft.Permissions.ApprovedUrls.IsDefaultOrEmpty
+                    || !res.Draft.Permissions.LoopbackGrants.IsDefaultOrEmpty;
+                if (needsApproval)
                 {
                     _magicCreatorPendingNetDraft = res.Draft;
                     SyncMagicCreatorFooterState();
@@ -4074,6 +4092,11 @@ public partial class WidgetsWindow : Window
                 {
                     await CommitAndRevealMagicDraftAsync(res.Draft);
                 }
+            }
+            else if (res.Outcome == MagicOutcome.NeedsReaConsent && res.ReaConsent != null && !allowReaDeepAnalysis)
+            {
+                pendingReaConsent = res.ReaConsent;
+                SyncMagicCreatorFooterState();
             }
             else if (res.Outcome == MagicOutcome.Cancelled)
             {
@@ -4098,6 +4121,23 @@ public partial class WidgetsWindow : Window
             _magicCreatorWatch.Stop();
             SyncMagicCreatorFooterState(ex.Message);
         }
+
+        if (pendingReaConsent != null)
+        {
+            var choice = Magic.MagicReaConsentDialog.ShowPrompt(this, pendingReaConsent);
+            if (choice == Magic.ReaConsentChoice.ProceedWithRea)
+            {
+                await CastMagicFromDesktopCardCoreAsync(allowReaDeepAnalysis: true, allowSmtcOnlyFallback: false);
+            }
+            else if (choice == Magic.ReaConsentChoice.SmtcOnly)
+            {
+                await CastMagicFromDesktopCardCoreAsync(allowReaDeepAnalysis: false, allowSmtcOnlyFallback: true);
+            }
+            else
+            {
+                ShowMagicCreatorBriefNotice("已取消深度分析", isWarning: false);
+            }
+        }
     }
 
     private DispatcherTimer CreateMagicCreatorElapsedTimer()
@@ -4115,26 +4155,41 @@ public partial class WidgetsWindow : Window
 
     private async Task CommitAndRevealMagicDraftAsync(MagicDraft draft)
     {
-        // Capture creator card center BEFORE CommitAsync triggers synchronous RebuildCanvas()!
-        Point origin = new(ActualWidth * 0.65, ActualHeight * 0.45);
-        if (_magicCreatorCardFrame != null)
+        if (draft.Surface == MagicSurface.Widget)
         {
-            double cx = Canvas.GetLeft(_magicCreatorCardFrame);
-            double cy = Canvas.GetTop(_magicCreatorCardFrame);
-            if (!double.IsNaN(cx) && !double.IsNaN(cy))
+            // Capture creator card center BEFORE CommitAsync triggers synchronous RebuildCanvas()!
+            Point origin = new(ActualWidth * 0.65, ActualHeight * 0.45);
+            if (_magicCreatorCardFrame != null)
             {
-                origin = new Point(cx + _magicCreatorCardFrame.Width * 0.5, cy + _magicCreatorCardFrame.Height * 0.5);
+                double cx = Canvas.GetLeft(_magicCreatorCardFrame);
+                double cy = Canvas.GetTop(_magicCreatorCardFrame);
+                if (!double.IsNaN(cx) && !double.IsNaN(cy))
+                {
+                    origin = new Point(cx + _magicCreatorCardFrame.Width * 0.5, cy + _magicCreatorCardFrame.Height * 0.5);
+                }
             }
+            _pendingMagicReveal = (draft.WidgetId, origin, draft.AccentColor);
         }
 
-        _pendingMagicReveal = (draft.WidgetId, origin, draft.AccentColor);
         _magicCreatorPromptDraft = string.Empty;
+        if (_magicCreatorInputBox != null) _magicCreatorInputBox.Text = string.Empty;
 
-        var commitRes = await _services.MagicWidgets.CommitAsync(new MagicCommitRequest(draft.Ticket, EnableWidgetsIfDisabled: true));
+        var commitRes = await _services.MagicWidgets.CommitAsync(new MagicCommitRequest(
+            draft.Ticket,
+            EnableWidgetsIfDisabled: true,
+            ApproveLoopbackGrants: true));
         if (commitRes.Outcome != MagicOutcome.Ok)
         {
             _pendingMagicReveal = null;
             SyncMagicCreatorFooterState(commitRes.ErrorMessage ?? "添加失败");
+        }
+        else if (draft.Surface == MagicSurface.TopBar)
+        {
+            ShowMagicCreatorBriefNotice("已添加到顶栏", isWarning: false);
+        }
+        else if (draft.Surface == MagicSurface.Dock)
+        {
+            ShowMagicCreatorBriefNotice("已添加到 Dock", isWarning: false);
         }
     }
 
@@ -4451,7 +4506,7 @@ public partial class WidgetsWindow : Window
         var menu = new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
         var st = (Style)FindResource("TaoMenuItemStyle");
 
-        var magicMi = new MenuItem { Header = "Magic 小组件 (AI 定制)...", Style = st };
+        var magicMi = new MenuItem { Header = "魔法面板...", Style = st };
         magicMi.Click += (_, _) => _services.Shell.OpenMagicStudio();
         menu.Items.Add(magicMi);
 
@@ -4523,7 +4578,7 @@ public partial class WidgetsWindow : Window
             };
             menu.Items.Add(inspectMi);
 
-            var newMagicMi = new MenuItem { Header = "新建 Magic 小组件...", Style = st };
+            var newMagicMi = new MenuItem { Header = "新建魔法组件...", Style = st };
             newMagicMi.Click += (_, _) => _services.Shell.OpenMagicStudio();
             menu.Items.Add(newMagicMi);
 

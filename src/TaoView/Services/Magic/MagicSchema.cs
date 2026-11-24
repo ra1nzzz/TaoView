@@ -33,23 +33,43 @@ internal static class MagicSchema
         string userRequirement,
         MagicSize? requestedSize,
         string? existingManifestJson,
-        bool wrapInTransportObject)
+        bool wrapInTransportObject,
+        MagicSurface? requestedSurface = null,
+        MagicTopBarSlot? topBarSlot = null,
+        string? localAppApiContext = null,
+        bool smtcOnlyMode = false)
     {
-        var sb = new StringBuilder(3400);
+        var sb = new StringBuilder(4000);
         sb.AppendLine("CRITICAL: Output ONLY raw JSON in a single turn. NEVER call tools, shell commands, file reads, or web searches.");
         sb.AppendLine("Return one valid JSON object for schemaVersion \"magic-widget-v1\" (or {\"unsupported\":true} only if OS/shell/file access is required). No markdown fences, no prose.");
 
         sb.AppendLine();
         sb.AppendLine("UX & VISUAL RULES:");
-        sb.AppendLine("- Win11 dark frosted desktop card. Data/interaction first, ultra-concise Chinese labels (2-6 chars), ZERO Emoji, ZERO filler.");
-        sb.AppendLine("- Icons: Sparkles, rss, globe, newspaper, timer, clock, flame, droplet, heart, star, bell, trendingup, trendingdown, coins, copy, rotateccw, listtodo, plus, play, pause, check, refreshcw, calendar, sun.");
+        sb.AppendLine("- Win11 dark frosted desktop UI. Data/interaction first, ultra-concise Chinese labels (2-6 chars), ZERO Emoji, ZERO filler.");
+        sb.AppendLine("- Icons: Sparkles, music, skipback, skipforward, disc, rss, globe, newspaper, timer, clock, flame, droplet, heart, star, bell, trendingup, trendingdown, coins, copy, rotateccw, listtodo, plus, play, pause, check, refreshcw, calendar, sun.");
         sb.AppendLine("- sizePreset: 8x8 (139x139), 17x8 (295x139), 17x17 (295x295), 8x17 (139x295).");
         if (requestedSize.HasValue)
             sb.AppendLine($"- MUST use sizePreset: \"{requestedSize.Value.ToPresetString()}\".");
 
+        bool includeExtendedSurfaceOrLocal =
+            requestedSurface is MagicSurface.TopBar or MagicSurface.Dock ||
+            smtcOnlyMode ||
+            !string.IsNullOrWhiteSpace(localAppApiContext);
+
+        if (requestedSurface == MagicSurface.TopBar)
+        {
+            string slotStr = topBarSlot == MagicTopBarSlot.CenterRight ? "centerRight" : "centerLeft";
+            sb.AppendLine($"- TARGET SURFACE: TopBar! MUST set \"surface\":\"topbar\", \"topBarSlot\":\"{slotStr}\".");
+            sb.AppendLine("- TopBar layout MUST be a single compact horizontal hstack (height <= 24px, <= 16 nodes, depth <= 3): e.g. icon + single-line text + optional subtle iconButtons.");
+        }
+        else if (requestedSurface == MagicSurface.Dock)
+        {
+            sb.AppendLine("- TARGET SURFACE: Dock! MUST set \"surface\":\"dock\" and \"dockSpec\":{\"frameStyle\":\"squircle\"|\"raw\",\"tooltip\":\"...\",\"badge\"?:\"...\"}; root can be a concise status/click view.");
+        }
+
         sb.AppendLine();
         sb.AppendLine("DSL (magic-widget-v1):");
-        sb.AppendLine("- Top: schemaVersion:\"magic-widget-v1\", title(1..48), subtitle?, icon, sizePreset, accentColor(\"#RRGGBB\"), capabilities?([\"clock\"|\"network\"|\"clipboardWrite\"|\"openHttps\"]), state?, dataSources?, root.");
+        sb.AppendLine("- Top: schemaVersion:\"magic-widget-v1\", title(1..48), subtitle?, icon, sizePreset, accentColor(\"#RRGGBB\"), capabilities?, state?, dataSources?, root.");
         sb.AppendLine("- state (<=24 keys): string/number/boolean {\"type\":\"...\",\"default\":...} | object {\"type\":\"object\",\"default\":{...}} | list {\"type\":\"list\",\"of\":{...},\"default\":[]} | timer {\"type\":\"timer\",\"mode\":\"countdown\"|\"stopwatch\",\"durationSeconds\":1500}.");
         sb.AppendLine("- dataSources (<=2, public https://, refreshSeconds 30..86400):");
         sb.AppendLine("  JSON scalar: {\"id\":\"s\",\"url\":\"https://...\",\"refreshSeconds\":120,\"fields\":{\"v\":{\"path\":\"$.a\",\"type\":\"number\",\"default\":0}},\"seriesPath\"?:\"$.p\"}");
@@ -62,6 +82,27 @@ internal static class MagicSchema
         sb.AppendLine("- tones: primary|muted|accent|success|warning|danger. Expr {\"expr\":\"...\"}: ?:, ||, &&, == != < <= > >=, + - * / %, !, state.<k>, source.<id>.<f>, item.<f>, event.text, event.checked.");
         sb.AppendLine("- Funcs: now(), formatTime(fmt,tz?), formatDuration(s), daysUntil(yyyy-MM-dd), daysSince(yyyy-MM-dd), elapsed/remaining/duration/isRunning(state.t), formatNumber(n,d?), fixed(n,d?), clamp/round/abs/min/max/length/string/countWhere.");
         sb.AppendLine("- Actions: set, increment, toggle, cycleChoice, randomPick, appendItem, toggleItem, removeItem, clearCompleted, timerStart/Pause/Toggle/Reset/Set, refreshSource(source), copyText(text), openUrl(url).");
+
+        if (includeExtendedSurfaceOrLocal)
+        {
+            sb.AppendLine("- Local/Media extensions: dataSources also allow builtin://smtc (title,artist,album,isPlaying,positionSeconds,durationSeconds) or http://127.0.0.1:<port>/... (refreshSeconds 1..3600, supports {{source.<id>.<field>}}). Func: currentLyric(lrcText,positionSec). Actions: mediaControl(command:\"playPause\"|\"prev\"|\"next\"), httpRequest(method:\"GET\"|\"POST\",url:\"http://127.0.0.1:<port>/...\",body?:{...}).");
+        }
+
+        if (smtcOnlyMode)
+        {
+            sb.AppendLine();
+            sb.AppendLine("SMTC MEDIA SPEC (USE builtin://smtc + mediaControl):");
+            sb.AppendLine("- dataSources: [{\"id\":\"smtc\",\"url\":\"builtin://smtc\",\"refreshSeconds\":1}]");
+            sb.AppendLine("- Fields: source.smtc.title, source.smtc.artist, source.smtc.isPlaying, source.smtc.positionSeconds, source.smtc.durationSeconds.");
+            sb.AppendLine("- Controls: {\"op\":\"mediaControl\",\"command\":\"prev\"|\"playPause\"|\"next\"}.");
+        }
+        else if (!string.IsNullOrWhiteSpace(localAppApiContext))
+        {
+            sb.AppendLine();
+            sb.AppendLine("DISCOVERED LOCAL APP API (USE DIRECTLY VIA http://127.0.0.1:<port> & currentLyric(lrc, pos)):");
+            sb.AppendLine(localAppApiContext.Length > 2400 ? localAppApiContext[..2400] : localAppApiContext);
+            sb.AppendLine("- For live lyrics: source 1 polls status (refreshSeconds:1), source 2 fetches lyric via URL template e.g. http://127.0.0.1:8899/api/lyric?id={{source.st.songId}}, and text uses currentLyric(source.lrc.text, source.st.position).");
+        }
 
         if (IsNewsOrFeedRequirement(userRequirement))
         {

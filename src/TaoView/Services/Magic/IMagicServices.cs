@@ -28,6 +28,16 @@ public interface IMagicWidgetService
 
     Task<MagicResult<IMagicSession>> OpenInstalledAsync(Guid widgetId, CancellationToken ct = default);
     Task<MagicResult<IMagicSession>> OpenPreviewAsync(Guid ticket, CancellationToken ct = default);
+
+    Task<MagicDockAssetValidationResult> ValidateAndStageDockAssetAsync(string sourceFilePath, CancellationToken ct = default);
+    MagicResult<MagicEntry> PushExternalState(Guid widgetId, IReadOnlyDictionary<string, object?> updates, bool persist = false);
+    Task<MagicResult<MagicDraft>> StageManifestDraftAsync(
+        string rawManifestJson,
+        MagicSurface? surfaceOverride = null,
+        MagicTopBarSlot? topBarSlot = null,
+        string? localAssetPath = null,
+        MagicDockFrameStyle dockFrameStyle = MagicDockFrameStyle.Squircle,
+        CancellationToken ct = default);
 }
 
 public interface IMagicSession : IAsyncDisposable

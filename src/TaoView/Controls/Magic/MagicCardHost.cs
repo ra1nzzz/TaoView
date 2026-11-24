@@ -84,13 +84,13 @@ public sealed class MagicCardHost : Grid
             }
             else
             {
-                RenderRecoveryView("Magic 小组件", res.ErrorMessage ?? "加载失败");
+                RenderRecoveryView("魔法面板", res.ErrorMessage ?? "加载失败");
             }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (!_disposed) RenderRecoveryView("Magic 小组件", ex.Message);
+            if (!_disposed) RenderRecoveryView("魔法面板", ex.Message);
         }
     }
 
@@ -437,7 +437,7 @@ public sealed class MagicCardHost : Grid
         });
         header.Children.Add(new TextBlock
         {
-            Text = string.IsNullOrWhiteSpace(title) ? "Magic 小组件" : title,
+            Text = string.IsNullOrWhiteSpace(title) ? "魔法面板" : title,
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             Foreground = PrimaryBrush,

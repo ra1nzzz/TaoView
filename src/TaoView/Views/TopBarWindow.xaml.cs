@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -6,6 +7,7 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using TaoView.Controls;
+using TaoView.Controls.Magic;
 using TaoView.Models;
 using TaoView.Native;
 using TaoView.Services;
@@ -29,6 +31,10 @@ public partial class TopBarWindow : Window
     private int _currentVolume = 50;
     private int _currentBrightness = 100;
     private TopBarStatusSnapshot _latestTopBarStatus = new();
+    private InputMethodSnapshot? _latestImeSnapshot;
+    private readonly List<MagicTopBarHost> _magicTopBarHosts = new();
+    private string _lastMagicTopBarSignature = string.Empty;
+    private bool _isFullscreenPaused;
 
     private static readonly Brush TodayCellBg = FreezeBrush(Color.FromArgb(0x61, 0xFF, 0xFF, 0xFF));
     private static readonly Brush TodayCellBorder = FreezeBrush(Color.FromArgb(0x88, 0x3D, 0x7F, 0xFF));
@@ -36,6 +42,7 @@ public partial class TopBarWindow : Window
     private static readonly Brush PrimaryFg = FreezeBrush(Color.FromRgb(0xFF, 0xFF, 0xFF));
     private static readonly Brush SoftWhiteFg = FreezeBrush(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF));
     private static readonly Brush SecondaryFg = FreezeBrush(Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush DimIconFg = FreezeBrush(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF));
     private static readonly Brush MutedFg = FreezeBrush(Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF));
     private static readonly Brush AccentFg = FreezeBrush(Color.FromRgb(0x3D, 0x7F, 0xFF));
     private static readonly Brush AccentLightFg = FreezeBrush(Color.FromRgb(0x59, 0xA4, 0xFF));
@@ -67,12 +74,16 @@ public partial class TopBarWindow : Window
         ApplyConfig(_services.Config.Current);
         ApplyMetrics(_services.SystemMonitor.Latest);
         ApplyTopBarStatus(_services.TopBarStatus.Latest);
+        ApplyInputMethodSnapshot(_services.InputMethods.Latest);
         ApplyActiveWindowIcon(_services.Windows.RunningWindows);
+        RebuildTopBarMagicItems(_services.MagicWidgets.Installed);
         UpdateClock();
 
         _services.Config.ConfigChanged += OnConfigChanged;
         _services.SystemMonitor.MetricsUpdated += OnMetricsUpdated;
         _services.TopBarStatus.StatusUpdated += OnTopBarStatusUpdated;
+        _services.InputMethods.Changed += OnInputMethodsChanged;
+        _services.MagicWidgets.InstalledChanged += OnMagicInstalledChanged;
         _services.Windows.WindowsChanged += OnWindowsChanged;
         _services.Shell.PrimaryDisplayChanged += OnPrimaryDisplayChanged;
         _services.Shell.StatusChanged += OnStatusChanged;
@@ -94,9 +105,12 @@ public partial class TopBarWindow : Window
     {
         _clockTimer.Stop();
         HubFluidOrb.IsAnimating = false;
+        DetachAllMagicTopBarHosts();
         _services.Config.ConfigChanged -= OnConfigChanged;
         _services.SystemMonitor.MetricsUpdated -= OnMetricsUpdated;
         _services.TopBarStatus.StatusUpdated -= OnTopBarStatusUpdated;
+        _services.InputMethods.Changed -= OnInputMethodsChanged;
+        _services.MagicWidgets.InstalledChanged -= OnMagicInstalledChanged;
         _services.Windows.WindowsChanged -= OnWindowsChanged;
         _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
         _services.Shell.StatusChanged -= OnStatusChanged;
@@ -106,6 +120,8 @@ public partial class TopBarWindow : Window
     private void OnConfigChanged(TaoViewConfig cfg) => Dispatcher.BeginInvoke(() => ApplyConfig(cfg));
     private void OnMetricsUpdated(SystemMetrics m) => Dispatcher.BeginInvoke(() => ApplyMetrics(m));
     private void OnTopBarStatusUpdated(TopBarStatusSnapshot snap) => Dispatcher.BeginInvoke(() => ApplyTopBarStatus(snap));
+    private void OnInputMethodsChanged(InputMethodSnapshot snap) => Dispatcher.BeginInvoke(() => ApplyInputMethodSnapshot(snap));
+    private void OnMagicInstalledChanged(ImmutableArray<MagicEntry> entries) => Dispatcher.BeginInvoke(() => RebuildTopBarMagicItems(entries));
     private void OnWindowsChanged(IReadOnlyList<WindowItem> wins) => Dispatcher.BeginInvoke(() => ApplyActiveWindowIcon(wins));
     private void OnPrimaryDisplayChanged(DisplayInfo info) => Dispatcher.BeginInvoke(() => ApplyDisplayBounds(info));
     private void OnStatusChanged(AppRuntimeStatus status) => Dispatcher.BeginInvoke(() => UpdateStatusHints(status));
@@ -171,6 +187,71 @@ public partial class TopBarWindow : Window
     private void UpdateStatusHints(AppRuntimeStatus status)
     {
         PopupStatusSub.Text = $"v{status.Version} · 内存 {status.WorkingSetMb:F0} MB";
+        if (_isFullscreenPaused != status.IsFullscreenDetected)
+        {
+            _isFullscreenPaused = status.IsFullscreenDetected;
+            foreach (var host in _magicTopBarHosts)
+            {
+                host.SetActivity(Visibility == Visibility.Visible, _isFullscreenPaused);
+            }
+        }
+    }
+
+    private void RebuildTopBarMagicItems(ImmutableArray<MagicEntry> entries)
+    {
+        var active = entries.IsDefaultOrEmpty
+            ? new List<MagicEntry>()
+            : entries
+                .Where(e => e.Surface == MagicSurface.TopBar && e.Enabled)
+                .OrderBy(e => e.Order)
+                .ThenBy(e => e.UpdatedUtc)
+                .Take(2)
+                .ToList();
+
+        string sig = string.Join("|", active.Select(e => $"{e.WidgetId}:{e.Revision}:{e.TopBarSlot}:{e.Order}:{e.Health}"));
+        if (sig == _lastMagicTopBarSignature) return;
+        _lastMagicTopBarSignature = sig;
+
+        DetachAllMagicTopBarHosts();
+
+        bool hasLeft = false;
+        foreach (var entry in active)
+        {
+            var host = new MagicTopBarHost(
+                _services.MagicWidgets,
+                entry.WidgetId,
+                isPreview: false,
+                slot: entry.TopBarSlot,
+                shell: _services.Shell);
+            host.Margin = new Thickness(0, 0, 6, 0);
+            host.SetActivity(Visibility == Visibility.Visible, _isFullscreenPaused);
+
+            if (entry.TopBarSlot == MagicTopBarSlot.CenterLeft)
+            {
+                TopBarMagicLeftHost.Children.Add(host);
+                hasLeft = true;
+            }
+            else
+            {
+                TopBarMagicRightHost.Children.Add(host);
+            }
+
+            _magicTopBarHosts.Add(host);
+            _ = host.AttachInstalledAsync(entry.WidgetId);
+        }
+
+        ActiveWindowPanel.MaxWidth = hasLeft ? 240 : 360;
+    }
+
+    private void DetachAllMagicTopBarHosts()
+    {
+        foreach (var host in _magicTopBarHosts)
+        {
+            _ = host.DetachAsync();
+        }
+        _magicTopBarHosts.Clear();
+        TopBarMagicLeftHost.Children.Clear();
+        TopBarMagicRightHost.Children.Clear();
     }
 
     private void ApplyMetrics(SystemMetrics m)
@@ -203,14 +284,148 @@ public partial class TopBarWindow : Window
             _isSyncingVolumeSlider = false;
         }
 
-        ImeTextBlock.Text = string.IsNullOrWhiteSpace(m.Ime.ShortLabel) ? "EN" : m.Ime.ShortLabel;
+        if (_latestImeSnapshot == null || _latestImeSnapshot.Profiles.Count == 0)
+        {
+            ImeTextBlock.Text = string.IsNullOrWhiteSpace(m.Ime.ShortLabel) ? "EN" : m.Ime.ShortLabel;
+        }
+    }
+
+    private void ApplyInputMethodSnapshot(InputMethodSnapshot snap)
+    {
+        _latestImeSnapshot = snap;
+        if (!string.IsNullOrWhiteSpace(snap.ActiveShortLabel))
+        {
+            ImeTextBlock.Text = snap.ActiveShortLabel;
+        }
+
+        string modeLabel = snap.IsChineseLanguage
+            ? (snap.IsChineseNativeMode ? "中文模式" : "英文模式")
+            : string.Empty;
+        string display = string.IsNullOrWhiteSpace(snap.ActiveDisplayName) ? "输入法" : snap.ActiveDisplayName;
+        ImeButton.ToolTip = string.IsNullOrEmpty(modeLabel) ? display : $"{display} · {modeLabel}";
+
+        if (ImePopup.IsOpen)
+        {
+            RenderImePopup(snap);
+        }
+    }
+
+    private void RenderImePopup(InputMethodSnapshot snap)
+    {
+        ImePopupModeHint.Text = snap.IsChineseLanguage
+            ? (snap.IsChineseNativeMode ? "中文" : "英文")
+            : (snap.ActiveProfile?.LanguageTag ?? string.Empty);
+
+        ImeProfilesPanel.Children.Clear();
+        if (snap.Profiles.Count == 0)
+        {
+            ImeProfilesPanel.Children.Add(new TextBlock
+            {
+                Text = "未检测到已安装输入法",
+                FontSize = 12,
+                Foreground = MutedFg,
+                Margin = new Thickness(4, 6, 4, 6)
+            });
+        }
+        else
+        {
+            var rowBtnStyle = (Style)FindResource("TaoTopBarButtonStyle");
+            foreach (var profile in snap.Profiles)
+            {
+                var p = profile;
+                var rowContent = new Grid();
+                rowContent.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                rowContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                rowContent.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var badgeBorder = new Border
+                {
+                    MinWidth = 26,
+                    Height = 20,
+                    CornerRadius = new CornerRadius(5),
+                    Background = p.IsActive ? AccentTintBg : SubtleBg,
+                    BorderBrush = p.IsActive ? AccentTileBorder : SubtleBorder,
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(5, 0, 5, 0),
+                    Margin = new Thickness(0, 0, 9, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = string.IsNullOrWhiteSpace(p.ShortBadge) ? "EN" : p.ShortBadge,
+                        FontSize = 10.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = p.IsActive ? AccentLightFg : SoftWhiteFg,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                };
+                Grid.SetColumn(badgeBorder, 0);
+                rowContent.Children.Add(badgeBorder);
+
+                var nameTb = new TextBlock
+                {
+                    Text = p.DisplayName,
+                    ToolTip = p.DisplayName,
+                    FontSize = 12.5,
+                    FontWeight = p.IsActive ? FontWeights.SemiBold : FontWeights.Normal,
+                    Foreground = p.IsActive ? PrimaryFg : SoftWhiteFg,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 8, 0)
+                };
+                Grid.SetColumn(nameTb, 1);
+                rowContent.Children.Add(nameTb);
+
+                if (p.IsActive)
+                {
+                    var check = new MorphIcon
+                    {
+                        IconName = "Check",
+                        IconSize = 13,
+                        Foreground = AccentLightFg,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    Grid.SetColumn(check, 2);
+                    rowContent.Children.Add(check);
+                }
+
+                var btn = new System.Windows.Controls.Button
+                {
+                    Style = rowBtnStyle,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Padding = new Thickness(8, 6, 8, 6),
+                    Margin = new Thickness(0, 0, 0, 4),
+                    Background = p.IsActive ? AccentTileBg : Brushes.Transparent,
+                    Content = rowContent
+                };
+                btn.Click += (_, _) =>
+                {
+                    ImePopup.IsOpen = false;
+                    _services.InputMethods.ActivateProfile(p.Id);
+                };
+                ImeProfilesPanel.Children.Add(btn);
+            }
+        }
+
+        if (snap.IsChineseLanguage)
+        {
+            ImeChineseModePanel.Visibility = Visibility.Visible;
+            BtnImeModeZh.Background = snap.IsChineseNativeMode ? AccentTileBg : SubtleBg;
+            BtnImeModeZh.BorderBrush = snap.IsChineseNativeMode ? AccentTileBorder : SubtleBorder;
+            BtnImeModeEn.Background = !snap.IsChineseNativeMode ? AccentTileBg : SubtleBg;
+            BtnImeModeEn.BorderBrush = !snap.IsChineseNativeMode ? AccentTileBorder : SubtleBorder;
+        }
+        else
+        {
+            ImeChineseModePanel.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void ApplyTopBarStatus(TopBarStatusSnapshot snap)
     {
         _latestTopBarStatus = snap;
 
-        // 1. Network icon & tooltip
+        // 1. Network icon & tooltip (strictly monochrome icon + brightness, zero color dots)
         var net = snap.Network;
         string netIcon = net.PrimaryKind switch
         {
@@ -219,8 +434,7 @@ public partial class TopBarWindow : Window
             _ => "WifiOff"
         };
         NetworkMorphIcon.IconName = netIcon;
-        NetworkMorphIcon.Foreground = net.IsConnected ? SoftWhiteFg : MutedFg;
-        NetworkVpnDot.Visibility = net.HasVpnTunnel ? Visibility.Visible : Visibility.Collapsed;
+        NetworkMorphIcon.Foreground = net.IsConnected ? SoftWhiteFg : DimIconFg;
 
         string netTip = net.IsConnected
             ? (string.IsNullOrWhiteSpace(net.Ipv4Address) ? net.SummaryText : $"{net.SummaryText} · {net.Ipv4Address}")
@@ -229,32 +443,15 @@ public partial class TopBarWindow : Window
             netTip += $" · {net.VpnName}";
         NetworkButton.ToolTip = netTip;
 
-        // 2. Bluetooth icon & tooltip
+        // 2. Bluetooth icon & tooltip (strictly monochrome icon + brightness, zero color tint or dots)
         var bt = snap.Bluetooth;
-        BluetoothMorphIcon.Foreground = bt.IsEnabled
-            ? (bt.ConnectedCount > 0 ? AccentLightFg : SoftWhiteFg)
-            : MutedFg;
-        BluetoothConnectedDot.Visibility = (bt.IsEnabled && bt.ConnectedCount > 0) ? Visibility.Visible : Visibility.Collapsed;
+        BluetoothMorphIcon.Foreground = bt.IsEnabled ? SoftWhiteFg : DimIconFg;
         BluetoothButton.ToolTip = bt.SummaryText;
 
-        // 3. Notification bell icon, dot & tooltip
+        // 3. Notification bell icon & tooltip (strictly monochrome Bell / Moon, zero color dots)
         var notif = snap.Notifications;
         NotificationMorphIcon.IconName = notif.IsDoNotDisturb ? "Moon" : "Bell";
         NotificationMorphIcon.Foreground = notif.IsDoNotDisturb ? SecondaryFg : SoftWhiteFg;
-        if (notif.UnreadCount > 0)
-        {
-            NotificationBadgeDot.Fill = AccentFg;
-            NotificationBadgeDot.Visibility = Visibility.Visible;
-        }
-        else if (notif.IsDoNotDisturb)
-        {
-            NotificationBadgeDot.Fill = WarnFg;
-            NotificationBadgeDot.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            NotificationBadgeDot.Visibility = Visibility.Collapsed;
-        }
         NotificationButton.ToolTip = string.IsNullOrWhiteSpace(notif.SummaryText) ? "通知中心" : notif.SummaryText;
 
         // 4. Refresh open popups in-place
@@ -665,6 +862,7 @@ public partial class TopBarWindow : Window
         if (NetworkPopup != keep) NetworkPopup.IsOpen = false;
         if (BluetoothPopup != keep) BluetoothPopup.IsOpen = false;
         if (QuickPanelPopup != keep) QuickPanelPopup.IsOpen = false;
+        if (ImePopup != keep) ImePopup.IsOpen = false;
     }
 
     // ==================== Event Handlers ====================
@@ -736,7 +934,36 @@ public partial class TopBarWindow : Window
     private void WallpaperToggleBtn_Click(object sender, RoutedEventArgs e) => _services.Shell.ToggleModule("wallpaper");
     private void WidgetsToggleBtn_Click(object sender, RoutedEventArgs e) => _services.Shell.ToggleModule("widgets");
     private void NativeIconsToggleBtn_Click(object sender, RoutedEventArgs e) => _services.Shell.ToggleModule("zones");
-    private void ImeButton_Click(object sender, RoutedEventArgs e) => _services.SystemMonitor.ToggleIme();
+    private void ImeButton_Click(object sender, RoutedEventArgs e)
+    {
+        bool open = !ImePopup.IsOpen;
+        CloseAllPopupsExcept(ImePopup);
+        if (open)
+        {
+            var snap = _services.InputMethods.RefreshNow();
+            ApplyInputMethodSnapshot(snap);
+            RenderImePopup(snap);
+        }
+        ImePopup.IsOpen = open;
+    }
+
+    private void ImeModeZh_Click(object sender, RoutedEventArgs e)
+    {
+        ImePopup.IsOpen = false;
+        _services.InputMethods.SetChineseNativeMode(true);
+    }
+
+    private void ImeModeEn_Click(object sender, RoutedEventArgs e)
+    {
+        ImePopup.IsOpen = false;
+        _services.InputMethods.SetChineseNativeMode(false);
+    }
+
+    private void ImeOpenSettings_Click(object sender, RoutedEventArgs e)
+    {
+        ImePopup.IsOpen = false;
+        _services.InputMethods.OpenLanguageSettings();
+    }
     private void SettingsButton_Click(object sender, RoutedEventArgs e) => _services.Shell.OpenSettings(SettingsTab.General);
 
     private void VolumeButton_Click(object sender, RoutedEventArgs e)

@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using TaoView.Models;
+using TaoView.Native;
 using TaoView.Native.Magic;
 using TaoView.Services.Magic;
 
@@ -23,6 +24,8 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
 {
     public const int MaxInstalledWidgets = 64;
     public const int MaxEnabledWidgets = 12;
+    public const int MaxEnabledTopBarItems = 2;
+    public const int MaxEnabledDockItems = 4;
     private const int PrimaryAttemptTimeoutMs = 38_000;
     private const int RepairAttemptTimeoutMs = 25_000;
     private const int TotalRequestTimeoutMs = 80_000;
@@ -48,6 +51,26 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         @"(sk-[A-Za-z0-9_\-]{8,}|Bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9_.\-]{16,}|gh[pousr]_[A-Za-z0-9_]{10,})",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex TopBarSurfaceIntentRegex = new(
+        @"顶栏|顶部栏|状态栏|topbar|top\s*bar|菜单栏",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex DockSurfaceIntentRegex = new(
+        @"\bdock\b|程序坞|底部栏|底座|贴纸|动图|\bgif\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    internal static MagicSurface InferTargetSurface(MagicSurface? requested, string requirement, string? localAssetPath)
+    {
+        if (requested.HasValue) return requested.Value;
+        if (!string.IsNullOrWhiteSpace(localAssetPath)) return MagicSurface.Dock;
+        if (!string.IsNullOrWhiteSpace(requirement))
+        {
+            if (TopBarSurfaceIntentRegex.IsMatch(requirement)) return MagicSurface.TopBar;
+            if (DockSurfaceIntentRegex.IsMatch(requirement)) return MagicSurface.Dock;
+        }
+        return MagicSurface.Widget;
+    }
+
     private enum AttemptFailureKind { None, AuthFail, IncompatibleCli, ToolLoop, Timeout, ExtractFail, ValidationFail, Other }
 
     private sealed record AttemptDiagRecord(
@@ -69,6 +92,10 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         public required MagicWidgetStateBag InitialState { get; init; }
         public required string Requirement { get; init; }
         public Guid? ReplaceWidgetId { get; init; }
+        public string? StagedDockAssetPath { get; init; }
+        public MagicDockFrameStyle DockFrameStyle { get; init; } = MagicDockFrameStyle.Squircle;
+        public MagicSurface Surface { get; init; } = MagicSurface.Widget;
+        public MagicTopBarSlot TopBarSlot { get; init; } = MagicTopBarSlot.CenterLeft;
     }
 
     private sealed class InstalledRecord
@@ -94,6 +121,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
     private readonly IMagicProcessRunner _runner;
     private readonly MagicStore _store;
     private readonly MagicSourceBroker _broker;
+    private readonly MagicLoopbackBroker _loopbackBroker;
 
     private readonly object _lock = new();
     private readonly Dictionary<Guid, InstalledRecord> _records = new();
@@ -137,6 +165,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         _runner = runner;
         _store = new MagicStore(config.DataDirectory);
         _broker = new MagicSourceBroker();
+        _loopbackBroker = new MagicLoopbackBroker(() => _config.Current.LocalApi.Port);
 
         _coordinatorTimer = new System.Threading.Timer(_ => OnCoordinatorTick(), null, Timeout.Infinite, Timeout.Infinite);
         _stateFlushTimer = new System.Threading.Timer(_ => FlushDirtyStates(), null, Timeout.Infinite, Timeout.Infinite);
@@ -248,6 +277,113 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 return new MagicGenerationResult(MagicOutcome.Unavailable, null, zeroMsg, ImmutableArray<MagicAttempt>.Empty, ImmutableArray<MagicIssue>.Empty);
             }
 
+            MagicSurface effectiveSurface = InferTargetSurface(request.RequestedSurface, trimmedReq, request.LocalAssetPath);
+            MagicTopBarSlot effectiveTopBarSlot = request.TopBarSlot ?? MagicTopBarSlot.CenterLeft;
+
+            // Validate optional Dock GIF/PNG asset early before invoking CLI
+            MagicDockAssetValidationResult? stagedDockAsset = null;
+            if (!string.IsNullOrWhiteSpace(request.LocalAssetPath))
+            {
+                stagedDockAsset = MagicDockAssetHelper.ValidateAndStage(request.LocalAssetPath, _config.DataDirectory);
+                if (!stagedDockAsset.IsValid)
+                {
+                    string assetErr = stagedDockAsset.ErrorMessage ?? "本地图标素材校验失败";
+                    Report(null, 0, MagicPhase.Failed, false, assetErr);
+                    finalOutcome = MagicOutcome.Invalid;
+                    return new MagicGenerationResult(MagicOutcome.Invalid, null, assetErr, ImmutableArray<MagicAttempt>.Empty, ImmutableArray<MagicIssue>.Empty);
+                }
+            }
+
+            // Stage A: Local app discovery + explicit-consent REA gate (NEVER silent setup!)
+            string? localAppApiContext = null;
+            MagicLocalAppProbe? appProbe = null;
+            bool smtcOnlyMode = request.AllowSmtcOnlyFallback;
+
+            if (!smtcOnlyMode && LocalAppDiscoveryService.HasLocalAppIntegrationIntent(trimmedReq))
+            {
+                var primaryProvider = candidates[0].Provider;
+                Report(primaryProvider, 0, MagicPhase.DiscoveringApp, false, "检索本机应用与本地接口…");
+                var discovery = LocalAppDiscoveryService.Discover(trimmedReq, primaryProvider);
+                appProbe = discovery.Probe;
+
+                if (discovery.Probe.HasStaticApiHints && !string.IsNullOrWhiteSpace(discovery.SanitizedApiContext))
+                {
+                    localAppApiContext = discovery.SanitizedApiContext;
+                }
+                else if (discovery.NeedsReaConsent)
+                {
+                    if (!request.AllowReaDeepAnalysis)
+                    {
+                        var consentReq = LocalAppDiscoveryService.BuildConsentRequest(
+                            discovery.Probe, primaryProvider, canFallbackToSmtc: discovery.IsMediaAppIntent);
+                        finalOutcome = MagicOutcome.NeedsReaConsent;
+                        return new MagicGenerationResult(
+                            MagicOutcome.NeedsReaConsent,
+                            null,
+                            "未检出明文接口文档，请选择授权深度分析或改用系统媒体接口",
+                            ImmutableArray<MagicAttempt>.Empty,
+                            ImmutableArray<MagicIssue>.Empty,
+                            ReaConsent: consentReq,
+                            AppProbe: appProbe);
+                    }
+
+                    // User explicitly approved REA deep analysis
+                    var reaEnv = LocalAppDiscoveryService.CheckReaEnvironment(primaryProvider);
+                    if (reaEnv.Status == ReaEnvStatus.NeedsSetup)
+                    {
+                        Report(primaryProvider, 0, MagicPhase.ReaSetup, false, "正在后台配置 REA 工具…");
+                        var (setupOk, setupMsg) = await LocalAppDiscoveryService.RunReaSetupAsync(_runner, primaryProvider, token).ConfigureAwait(false);
+                        if (!setupOk)
+                        {
+                            if (discovery.IsMediaAppIntent)
+                            {
+                                smtcOnlyMode = true;
+                                Report(primaryProvider, 0, MagicPhase.FallingBack, false, $"{setupMsg}，已降级为系统媒体接口");
+                            }
+                            else
+                            {
+                                Report(primaryProvider, 0, MagicPhase.Failed, false, setupMsg);
+                                finalOutcome = MagicOutcome.Unavailable;
+                                return new MagicGenerationResult(MagicOutcome.Unavailable, null, setupMsg, ImmutableArray<MagicAttempt>.Empty, ImmutableArray<MagicIssue>.Empty, AppProbe: appProbe);
+                            }
+                        }
+                    }
+                    else if (reaEnv.Status == ReaEnvStatus.MissingNode)
+                    {
+                        if (discovery.IsMediaAppIntent)
+                        {
+                            smtcOnlyMode = true;
+                        }
+                        else
+                        {
+                            const string noNodeMsg = "未检测到 Node.js / npx，无法运行 REA 深度分析";
+                            Report(primaryProvider, 0, MagicPhase.Failed, false, noNodeMsg);
+                            finalOutcome = MagicOutcome.Unavailable;
+                            return new MagicGenerationResult(MagicOutcome.Unavailable, null, noNodeMsg, ImmutableArray<MagicAttempt>.Empty, ImmutableArray<MagicIssue>.Empty, AppProbe: appProbe);
+                        }
+                    }
+
+                    if (!smtcOnlyMode)
+                    {
+                        Report(primaryProvider, 0, MagicPhase.ReaAnalyzing, false, "正在分析本机应用…");
+                        if (!string.IsNullOrWhiteSpace(discovery.Probe.InstallDir))
+                        {
+                            localAppApiContext = $"LOCAL APP TARGET: {discovery.Probe.AppDisplayName ?? discovery.Probe.AppQuery} at {discovery.Probe.InstallDir}. " +
+                                (discovery.Probe.ListeningPorts.Length > 0 ? $"Listening ports: {string.Join(", ", discovery.Probe.ListeningPorts)}. " : "") +
+                                "Prefer builtin://smtc if no confirmed loopback API port is known.";
+                        }
+                        else if (discovery.IsMediaAppIntent)
+                        {
+                            smtcOnlyMode = true;
+                        }
+                    }
+                }
+                else if (discovery.IsMediaAppIntent && string.IsNullOrWhiteSpace(discovery.Probe.AppQuery))
+                {
+                    smtcOnlyMode = true;
+                }
+            }
+
             string? existingManifestJson = null;
             MagicWidgetStateBag? existingState = null;
             Guid targetWidgetId = request.ReplaceWidgetId ?? Guid.NewGuid();
@@ -259,6 +395,8 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                     {
                         existingManifestJson = rec.Plan.FormattedManifestJson;
                         existingState = rec.State.Clone();
+                        if (!request.RequestedSurface.HasValue) effectiveSurface = rec.Meta.Surface;
+                        if (!request.TopBarSlot.HasValue) effectiveTopBarSlot = rec.Meta.TopBarSlot;
                     }
                 }
             }
@@ -278,7 +416,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 {
                     Report(null, attemptCounter, MagicPhase.Cancelled, false, "已取消生成");
                     finalOutcome = MagicOutcome.Cancelled;
-                    return new MagicGenerationResult(MagicOutcome.Cancelled, null, "已取消生成", attempts.ToImmutable(), lastIssues);
+                    return new MagicGenerationResult(MagicOutcome.Cancelled, null, "已取消生成", attempts.ToImmutable(), lastIssues, AppProbe: appProbe);
                 }
 
                 long remainingBudget = TotalRequestTimeoutMs - totalSw.ElapsedMilliseconds;
@@ -293,18 +431,21 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
 
                 attemptCounter++;
                 bool useTransport = MagicProviderAdapters.UsesTransportSchema(cliInfo.Provider);
-                string prompt = MagicSchema.BuildGenerationPrompt(requirement, request.RequestedSize, existingManifestJson, useTransport);
+                string prompt = MagicSchema.BuildGenerationPrompt(
+                    requirement, request.RequestedSize, existingManifestJson, useTransport,
+                    effectiveSurface, effectiveTopBarSlot, localAppApiContext, smtcOnlyMode);
                 int primaryTimeout = (int)Math.Min(PrimaryAttemptTimeoutMs, Math.Max(5_000, remainingBudget));
 
                 var attemptRes = await ExecuteSingleAttemptAsync(
                     cliInfo, cliExec, prompt, targetWidgetId, request.RequestedSize,
+                    effectiveSurface, effectiveTopBarSlot,
                     attemptCounter, isRepair: false, primaryTimeout, attempts, diagAttempts, Report, token).ConfigureAwait(false);
 
                 if (ct.IsCancellationRequested)
                 {
                     Report(cliInfo.Provider, attemptCounter, MagicPhase.Cancelled, false, "已取消生成");
                     finalOutcome = MagicOutcome.Cancelled;
-                    return new MagicGenerationResult(MagicOutcome.Cancelled, null, "已取消生成", attempts.ToImmutable(), lastIssues);
+                    return new MagicGenerationResult(MagicOutcome.Cancelled, null, "已取消生成", attempts.ToImmutable(), lastIssues, AppProbe: appProbe);
                 }
 
                 if (attemptRes.Unsupported)
@@ -312,7 +453,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                     const string unsupMsg = "该需求超出安全桌面小组件边界";
                     Report(cliInfo.Provider, attemptCounter, MagicPhase.Failed, false, unsupMsg);
                     finalOutcome = MagicOutcome.UnsupportedRequest;
-                    return new MagicGenerationResult(MagicOutcome.UnsupportedRequest, null, unsupMsg, attempts.ToImmutable(), attemptRes.Issues);
+                    return new MagicGenerationResult(MagicOutcome.UnsupportedRequest, null, unsupMsg, attempts.ToImmutable(), attemptRes.Issues, AppProbe: appProbe);
                 }
 
                 // Update provider health counters on failure/success
@@ -351,20 +492,21 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
 
                     attemptRes = await ExecuteSingleAttemptAsync(
                         cliInfo, cliExec, repairPrompt, targetWidgetId, request.RequestedSize,
+                        effectiveSurface, effectiveTopBarSlot,
                         attemptCounter, isRepair: true, repairTimeout, attempts, diagAttempts, Report, token).ConfigureAwait(false);
 
                     if (ct.IsCancellationRequested)
                     {
                         Report(cliInfo.Provider, attemptCounter, MagicPhase.Cancelled, true, "已取消生成");
                         finalOutcome = MagicOutcome.Cancelled;
-                        return new MagicGenerationResult(MagicOutcome.Cancelled, null, "已取消生成", attempts.ToImmutable(), lastIssues);
+                        return new MagicGenerationResult(MagicOutcome.Cancelled, null, "已取消生成", attempts.ToImmutable(), lastIssues, AppProbe: appProbe);
                     }
                     if (attemptRes.Unsupported)
                     {
                         const string unsupMsg = "该需求超出安全桌面小组件边界";
                         Report(cliInfo.Provider, attemptCounter, MagicPhase.Failed, true, unsupMsg);
                         finalOutcome = MagicOutcome.UnsupportedRequest;
-                        return new MagicGenerationResult(MagicOutcome.UnsupportedRequest, null, unsupMsg, attempts.ToImmutable(), attemptRes.Issues);
+                        return new MagicGenerationResult(MagicOutcome.UnsupportedRequest, null, unsupMsg, attempts.ToImmutable(), attemptRes.Issues, AppProbe: appProbe);
                     }
                     if (!attemptRes.Ok)
                     {
@@ -379,6 +521,19 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                     var nowUtc = DateTimeOffset.UtcNow;
                     var (initialState, resetKeys) = MagicReducer.MigrateState(plan, existingState, nowUtc);
                     var ticket = Guid.NewGuid();
+
+                    MagicDockItemSpec? draftDockSpec = plan.DockSpec;
+                    if (effectiveSurface == MagicSurface.Dock)
+                    {
+                        draftDockSpec = new MagicDockItemSpec(
+                            FrameStyle: request.DockFrameStyle,
+                            AssetFileName: stagedDockAsset is not null ? Path.GetFileName(stagedDockAsset.StagedPath) : plan.DockSpec?.AssetFileName,
+                            AssetFullPath: stagedDockAsset?.StagedPath ?? plan.DockSpec?.AssetFullPath,
+                            Tooltip: plan.DockSpec?.Tooltip ?? plan.Title,
+                            BadgeText: plan.DockSpec?.BadgeText,
+                            IsAnimatedGif: stagedDockAsset?.IsAnimatedGif ?? false);
+                    }
+
                     var draft = new MagicDraft(
                         Ticket: ticket,
                         WidgetId: plan.WidgetId,
@@ -391,7 +546,10 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                         GeneratedBy: cliInfo.Provider,
                         ProviderVersion: cliInfo.Version,
                         ExpiresUtc: nowUtc.Add(DraftTtl),
-                        ResetStateKeys: resetKeys);
+                        ResetStateKeys: resetKeys,
+                        Surface: effectiveSurface,
+                        TopBarSlot: effectiveTopBarSlot,
+                        DockSpec: draftDockSpec);
 
                     lock (_lock)
                     {
@@ -402,13 +560,17 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                             Plan = plan,
                             InitialState = initialState,
                             Requirement = requirement,
-                            ReplaceWidgetId = request.ReplaceWidgetId
+                            ReplaceWidgetId = request.ReplaceWidgetId,
+                            StagedDockAssetPath = stagedDockAsset?.StagedPath,
+                            DockFrameStyle = request.DockFrameStyle,
+                            Surface = effectiveSurface,
+                            TopBarSlot = effectiveTopBarSlot
                         };
                     }
 
                     Report(cliInfo.Provider, attemptCounter, MagicPhase.PreviewReady, false, $"已由 {cliInfo.Provider} 生成就绪");
                     finalOutcome = MagicOutcome.Ok;
-                    return new MagicGenerationResult(MagicOutcome.Ok, draft, null, attempts.ToImmutable(), ImmutableArray<MagicIssue>.Empty);
+                    return new MagicGenerationResult(MagicOutcome.Ok, draft, null, attempts.ToImmutable(), ImmutableArray<MagicIssue>.Empty, AppProbe: appProbe);
                 }
 
                 lastIssues = attemptRes.Issues;
@@ -506,6 +668,8 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         string prompt,
         Guid widgetId,
         MagicSize? requestedSize,
+        MagicSurface requestedSurface,
+        MagicTopBarSlot requestedTopBarSlot,
         int attemptNum,
         bool isRepair,
         int timeoutMs,
@@ -595,7 +759,8 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             }
 
             report(cliInfo.Provider, attemptNum, MagicPhase.Validating, isRepair, "校验安全边界…");
-            var validated = MagicValidator.ValidateAndCompile(candidateJson, widgetId, requestedSize);
+            var validated = MagicValidator.ValidateAndCompile(
+                candidateJson, widgetId, requestedSize, requestedSurface, requestedTopBarSlot, _config.Current.LocalApi.Port);
             if (validated.Outcome != MagicOutcome.Ok || validated.Value is null)
             {
                 string vErr = validated.ErrorMessage ?? "结构校验失败";
@@ -699,6 +864,127 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         return RedactSecretRegex.Replace(tail, "***").Trim();
     }
 
+    public Task<MagicDockAssetValidationResult> ValidateAndStageDockAssetAsync(string sourceFilePath, CancellationToken ct = default)
+        => Task.FromResult(MagicDockAssetHelper.ValidateAndStage(sourceFilePath, _config.DataDirectory));
+
+    public MagicResult<MagicEntry> PushExternalState(Guid widgetId, IReadOnlyDictionary<string, object?> updates, bool persist = false)
+    {
+        InstalledRecord? rec;
+        List<MagicSessionImpl> sessions;
+        bool anyChanged = false;
+
+        lock (_lock)
+        {
+            if (!_records.TryGetValue(widgetId, out rec))
+                return new MagicResult<MagicEntry>(MagicOutcome.NotFound, null, "未找到小组件");
+            if (rec.Health == MagicHealth.Tripped)
+                return new MagicResult<MagicEntry>(MagicOutcome.Invalid, null, "小组件已安全隔离");
+
+            foreach (var (key, rawVal) in updates)
+            {
+                if (!rec.Plan.StateSpecs.TryGetValue(key, out var spec)) continue;
+                if (spec.Kind is not (MagicValueKind.String or MagicValueKind.Number or MagicValueKind.Boolean)) continue;
+
+                object coerced = MagicValidator.CoerceScalar(rawVal ?? spec.DefaultValue, spec.Kind);
+                if (coerced is string str)
+                {
+                    str = MagicValidator.StripControlChars(str);
+                    if (str.Length > MagicValidator.MaxStringLen) str = str[..MagicValidator.MaxStringLen];
+                    coerced = str;
+                }
+                rec.State.Values[key] = coerced;
+                anyChanged = true;
+            }
+
+            if (anyChanged && persist)
+            {
+                rec.StateDirty = true;
+                _stateFlushTimer.Change(250, Timeout.Infinite);
+            }
+            sessions = _activeSessions.Where(s => !s.IsPreview && s.WidgetId == widgetId).ToList();
+        }
+
+        if (anyChanged)
+        {
+            foreach (var s in sessions) s.RefreshAndBroadcast();
+        }
+        return new MagicResult<MagicEntry>(MagicOutcome.Ok, BuildEntry(rec));
+    }
+
+    public Task<MagicResult<MagicDraft>> StageManifestDraftAsync(
+        string rawManifestJson,
+        MagicSurface? surfaceOverride = null,
+        MagicTopBarSlot? topBarSlot = null,
+        string? localAssetPath = null,
+        MagicDockFrameStyle dockFrameStyle = MagicDockFrameStyle.Squircle,
+        CancellationToken ct = default)
+    {
+        Guid widgetId = Guid.NewGuid();
+        var validated = MagicValidator.ValidateAndCompile(
+            rawManifestJson, widgetId, null, surfaceOverride, topBarSlot, _config.Current.LocalApi.Port);
+        if (validated.Outcome != MagicOutcome.Ok || validated.Value is null)
+            return Task.FromResult(new MagicResult<MagicDraft>(MagicOutcome.Invalid, null, validated.ErrorMessage, validated.Issues));
+
+        var plan = validated.Value;
+        MagicSurface effectiveSurface = surfaceOverride ?? plan.Surface;
+        MagicTopBarSlot effectiveSlot = topBarSlot ?? plan.TopBarSlot;
+        MagicDockItemSpec? dockSpec = plan.DockSpec;
+        string? stagedAssetPath = null;
+
+        if (!string.IsNullOrWhiteSpace(localAssetPath))
+        {
+            var staged = MagicDockAssetHelper.ValidateAndStage(localAssetPath, _config.DataDirectory);
+            if (!staged.IsValid)
+                return Task.FromResult(new MagicResult<MagicDraft>(MagicOutcome.Invalid, null, staged.ErrorMessage));
+            stagedAssetPath = staged.StagedPath;
+            dockSpec = new MagicDockItemSpec(
+                FrameStyle: dockFrameStyle,
+                AssetFileName: Path.GetFileName(staged.StagedPath),
+                AssetFullPath: staged.StagedPath,
+                Tooltip: plan.DockSpec?.Tooltip ?? plan.Title,
+                BadgeText: plan.DockSpec?.BadgeText,
+                IsAnimatedGif: staged.IsAnimatedGif);
+        }
+
+        var nowUtc = DateTimeOffset.UtcNow;
+        var initialState = MagicReducer.CreateDefaultState(plan, nowUtc);
+        var ticket = Guid.NewGuid();
+        var draft = new MagicDraft(
+            Ticket: ticket,
+            WidgetId: plan.WidgetId,
+            Digest: plan.Digest,
+            Size: plan.Size,
+            Title: plan.Title,
+            Icon: plan.Icon,
+            AccentColor: plan.AccentColor,
+            Permissions: plan.Permissions,
+            GeneratedBy: MagicProvider.Auto,
+            ProviderVersion: "local-api",
+            ExpiresUtc: nowUtc.Add(DraftTtl),
+            ResetStateKeys: ImmutableArray<string>.Empty,
+            Surface: effectiveSurface,
+            TopBarSlot: effectiveSlot,
+            DockSpec: dockSpec);
+
+        lock (_lock)
+        {
+            PruneExpiredDraftsLocked();
+            _drafts[ticket] = new DraftEntry
+            {
+                Draft = draft,
+                Plan = plan,
+                InitialState = initialState,
+                Requirement = "local-api",
+                StagedDockAssetPath = stagedAssetPath,
+                DockFrameStyle = dockFrameStyle,
+                Surface = effectiveSurface,
+                TopBarSlot = effectiveSlot
+            };
+        }
+
+        return Task.FromResult(new MagicResult<MagicDraft>(MagicOutcome.Ok, draft));
+    }
+
     public void DiscardDraft(Guid ticket)
     {
         lock (_lock)
@@ -719,22 +1005,56 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
 
         Guid widgetId = draftEntry.Plan.WidgetId;
         string cardId = "magic-" + widgetId.ToString("N")[..12];
+        MagicSurface surface = draftEntry.Surface;
+        MagicTopBarSlot topBarSlot = commit.OverrideTopBarSlot ?? draftEntry.TopBarSlot;
+        MagicDockFrameStyle dockFrameStyle = commit.OverrideDockFrameStyle ?? draftEntry.DockFrameStyle;
+
+        if (!draftEntry.Plan.Permissions.LoopbackGrants.IsDefaultOrEmpty &&
+            draftEntry.Plan.Permissions.LoopbackGrants.Length > 0 &&
+            !commit.ApproveLoopbackGrants)
+        {
+            return Task.FromResult(new MagicResult<MagicEntry>(MagicOutcome.Invalid, null, "需明确允许本机应用接口访问权限后再启用"));
+        }
+
         bool isUpdate;
+        int nextOrder = 0;
 
         lock (_lock)
         {
             isUpdate = _records.ContainsKey(widgetId);
             if (!isUpdate && _records.Count >= MaxInstalledWidgets)
-                return Task.FromResult(new MagicResult<MagicEntry>(MagicOutcome.LimitReached, null, $"已达 Magic 小组件数量上限 ({MaxInstalledWidgets})"));
+                return Task.FromResult(new MagicResult<MagicEntry>(MagicOutcome.LimitReached, null, $"已达魔法项数量上限 ({MaxInstalledWidgets})"));
 
-            int enabledCount = _config.Current.Widgets.Cards.Count(c => c.Type == WidgetCardType.MagicWidget && c.Enabled);
-            if (!isUpdate && enabledCount >= MaxEnabledWidgets)
-                return Task.FromResult(new MagicResult<MagicEntry>(MagicOutcome.LimitReached, null, $"桌面最多同时启用 {MaxEnabledWidgets} 张 Magic 小组件"));
+            if (!isUpdate)
+            {
+                if (surface == MagicSurface.Widget)
+                {
+                    int enabledCount = _config.Current.Widgets.Cards.Count(c => c.Type == WidgetCardType.MagicWidget && c.Enabled);
+                    if (enabledCount >= MaxEnabledWidgets)
+                        return Task.FromResult(new MagicResult<MagicEntry>(MagicOutcome.LimitReached, null, $"桌面最多同时启用 {MaxEnabledWidgets} 张魔法卡片"));
+                }
+                else if (surface == MagicSurface.TopBar)
+                {
+                    int enabledTopBar = _records.Values.Count(r => r.Meta.Surface == MagicSurface.TopBar && r.Meta.Enabled);
+                    if (enabledTopBar >= MaxEnabledTopBarItems)
+                        return Task.FromResult(new MagicResult<MagicEntry>(MagicOutcome.LimitReached, null, $"顶栏最多同时启用 {MaxEnabledTopBarItems} 个魔法位"));
+                }
+                else if (surface == MagicSurface.Dock)
+                {
+                    int enabledDock = _records.Values.Count(r => r.Meta.Surface == MagicSurface.Dock && r.Meta.Enabled);
+                    if (enabledDock >= MaxEnabledDockItems)
+                        return Task.FromResult(new MagicResult<MagicEntry>(MagicOutcome.LimitReached, null, $"Dock 最多同时启用 {MaxEnabledDockItems} 个魔法图标"));
+                }
+
+                nextOrder = _records.Values.Count(r => r.Meta.Surface == surface);
+            }
         }
 
         var nowUtc = DateTimeOffset.UtcNow;
         long nextRevision = 1;
         DateTimeOffset createdUtc = nowUtc;
+        string? existingDockAsset = null;
+        bool existingDockIsGif = false;
         lock (_lock)
         {
             if (_records.TryGetValue(widgetId, out var existing))
@@ -742,11 +1062,34 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 nextRevision = existing.Meta.Revision + 1;
                 createdUtc = existing.Meta.CreatedUtc;
                 cardId = existing.Meta.CardId;
+                nextOrder = existing.Meta.Order;
+                existingDockAsset = existing.Meta.DockAssetFile;
+                existingDockIsGif = existing.Meta.DockIsAnimatedGif;
             }
+        }
+
+        // Persist optional Dock GIF/PNG asset atomically inside widget directory BEFORE saving meta/config
+        string? committedDockAsset = existingDockAsset;
+        bool committedDockIsGif = existingDockIsGif;
+        if (surface == MagicSurface.Dock && !string.IsNullOrWhiteSpace(draftEntry.StagedDockAssetPath))
+        {
+            if (!MagicDockAssetHelper.TryCommitAssetToWidgetDir(
+                draftEntry.StagedDockAssetPath,
+                _store.GetWidgetDir(widgetId),
+                _config.DataDirectory,
+                out string assetFile,
+                out bool isGif,
+                out string assetErr))
+            {
+                return Task.FromResult(new MagicResult<MagicEntry>(MagicOutcome.StorageFailure, null, $"保存 Dock 图标素材失败：{assetErr}"));
+            }
+            committedDockAsset = assetFile;
+            committedDockIsGif = isGif;
         }
 
         var meta = new MagicWidgetMeta
         {
+            MetaVersion = 2,
             WidgetId = widgetId.ToString("N"),
             CardId = cardId,
             Revision = nextRevision,
@@ -756,6 +1099,15 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             Icon = draftEntry.Plan.Icon,
             AccentColor = draftEntry.Plan.AccentColor,
             Size = draftEntry.Plan.Size,
+            Surface = surface,
+            Enabled = true,
+            TopBarSlot = topBarSlot,
+            Order = nextOrder,
+            DockAssetFile = committedDockAsset,
+            DockFrameStyle = dockFrameStyle,
+            DockIsAnimatedGif = committedDockIsGif,
+            DockTooltip = draftEntry.Plan.DockSpec?.Tooltip ?? draftEntry.Plan.Title,
+            DockBadge = draftEntry.Plan.DockSpec?.BadgeText,
             Provider = draftEntry.Draft.GeneratedBy,
             ProviderVersion = draftEntry.Draft.ProviderVersion,
             LastRequirement = draftEntry.Requirement,
@@ -789,58 +1141,62 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             sessionsToNotify = _activeSessions.Where(s => !s.IsPreview && s.WidgetId == widgetId).ToList();
         }
 
-        // 2. Update TaoViewConfig non-destructively (right-column-first placement for new cards)
-        var (spanCols, spanRows) = draftEntry.Plan.Size.ToGridSpan();
-        double widthDip = spanCols <= 8 ? 139 : 295;
-        double heightDip = spanRows <= 8 ? 139 : 295;
-
-        _config.Update(cfg =>
+        // 2. ONLY Widget surface touches TaoViewConfig.Widgets.Cards!
+        //    TopBar and Dock surfaces are strictly driven by meta.json so zero ghost desktop cards are ever created.
+        if (surface == MagicSurface.Widget)
         {
-            if (commit.EnableWidgetsIfDisabled && !cfg.Widgets.Enabled)
-                cfg.Widgets.Enabled = true;
+            var (spanCols, spanRows) = draftEntry.Plan.Size.ToGridSpan();
+            double widthDip = spanCols <= 8 ? 139 : 295;
+            double heightDip = spanRows <= 8 ? 139 : 295;
 
-            var existingCard = cfg.Widgets.Cards.FirstOrDefault(c =>
-                c.Type == WidgetCardType.MagicWidget &&
-                string.Equals(c.MagicWidgetId, widgetId.ToString("N"), StringComparison.OrdinalIgnoreCase));
-
-            if (existingCard is not null)
+            _config.Update(cfg =>
             {
-                bool sizeChanged = existingCard.SpanCols != spanCols || existingCard.SpanRows != spanRows;
-                existingCard.SpanCols = spanCols;
-                existingCard.SpanRows = spanRows;
-                existingCard.Width = widthDip;
-                existingCard.Height = heightDip;
-                existingCard.Enabled = true;
-                if (sizeChanged)
+                if (commit.EnableWidgetsIfDisabled && !cfg.Widgets.Enabled)
+                    cfg.Widgets.Enabled = true;
+
+                var existingCard = cfg.Widgets.Cards.FirstOrDefault(c =>
+                    c.Type == WidgetCardType.MagicWidget &&
+                    string.Equals(c.MagicWidgetId, widgetId.ToString("N"), StringComparison.OrdinalIgnoreCase));
+
+                if (existingCard is not null)
                 {
-                    var (page, col, row, sc, sr) = MagicPlacement.FindBestSlot(cfg, _shell.PrimaryDisplay, draftEntry.Plan.Size, existingCard.Id);
-                    existingCard.PageId = page;
-                    existingCard.Col = col;
-                    existingCard.Row = row;
-                    existingCard.SpanCols = sc;
-                    existingCard.SpanRows = sr;
+                    bool sizeChanged = existingCard.SpanCols != spanCols || existingCard.SpanRows != spanRows;
+                    existingCard.SpanCols = spanCols;
+                    existingCard.SpanRows = spanRows;
+                    existingCard.Width = widthDip;
+                    existingCard.Height = heightDip;
+                    existingCard.Enabled = true;
+                    if (sizeChanged)
+                    {
+                        var (page, col, row, sc, sr) = MagicPlacement.FindBestSlot(cfg, _shell.PrimaryDisplay, draftEntry.Plan.Size, existingCard.Id);
+                        existingCard.PageId = page;
+                        existingCard.Col = col;
+                        existingCard.Row = row;
+                        existingCard.SpanCols = sc;
+                        existingCard.SpanRows = sr;
+                    }
                 }
-            }
-            else
-            {
-                var (page, col, row, sc, sr) = MagicPlacement.FindBestSlot(cfg, _shell.PrimaryDisplay, draftEntry.Plan.Size);
-                cfg.Widgets.Cards.Add(new DesktopCardConfig
+                else
                 {
-                    Id = cardId,
-                    Type = WidgetCardType.MagicWidget,
-                    MagicWidgetId = widgetId.ToString("N"),
-                    Enabled = true,
-                    PageId = page,
-                    Col = col,
-                    Row = row,
-                    SpanCols = sc,
-                    SpanRows = sr,
-                    Width = widthDip,
-                    Height = heightDip,
-                    Opacity = 0.75
-                });
-            }
-        });
+                    var (page, col, row, sc, sr) = MagicPlacement.FindBestSlot(cfg, _shell.PrimaryDisplay, draftEntry.Plan.Size);
+                    cfg.Widgets.Cards.Add(new DesktopCardConfig
+                    {
+                        Id = cardId,
+                        Type = WidgetCardType.MagicWidget,
+                        MagicWidgetId = widgetId.ToString("N"),
+                        Enabled = true,
+                        PageId = page,
+                        Col = col,
+                        Row = row,
+                        SpanCols = sc,
+                        SpanRows = sr,
+                        Width = widthDip,
+                        Height = heightDip,
+                        Opacity = 0.75
+                    });
+                }
+            });
+        }
 
         RebuildInstalledListAndNotify();
 
@@ -872,31 +1228,132 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         switch (change.Edit)
         {
             case MagicEdit.Hide:
-                _config.Update(cfg =>
+                if (rec.Meta.Surface == MagicSurface.Widget)
                 {
-                    var c = FindCard(cfg, change.WidgetId);
-                    if (c is not null) c.Enabled = false;
-                });
+                    _config.Update(cfg =>
+                    {
+                        var c = FindCard(cfg, change.WidgetId);
+                        if (c is not null) c.Enabled = false;
+                    });
+                }
+                lock (_lock)
+                {
+                    rec.Meta.Enabled = false;
+                    rec.Meta.UpdatedUtc = DateTimeOffset.UtcNow;
+                    _store.SaveMetaSafe(rec.WidgetId, rec.Meta);
+                }
                 RebuildInstalledListAndNotify();
                 RecomputeCoordinatorSchedule();
                 return new MagicResult<MagicEntry>(MagicOutcome.Ok, BuildEntry(rec));
 
             case MagicEdit.Show:
             {
-                int enabledCount = _config.Current.Widgets.Cards.Count(c =>
-                    c.Type == WidgetCardType.MagicWidget &&
-                    c.Enabled &&
-                    !string.Equals(c.MagicWidgetId, change.WidgetId.ToString("N"), StringComparison.OrdinalIgnoreCase));
-                if (enabledCount >= MaxEnabledWidgets)
-                    return new MagicResult<MagicEntry>(MagicOutcome.LimitReached, null, $"桌面最多同时启用 {MaxEnabledWidgets} 张 Magic 小组件");
-
-                _config.Update(cfg =>
+                if (rec.Meta.Surface == MagicSurface.Widget)
                 {
-                    var c = FindCard(cfg, change.WidgetId);
-                    if (c is not null) c.Enabled = true;
-                });
+                    int enabledCount = _config.Current.Widgets.Cards.Count(c =>
+                        c.Type == WidgetCardType.MagicWidget &&
+                        c.Enabled &&
+                        !string.Equals(c.MagicWidgetId, change.WidgetId.ToString("N"), StringComparison.OrdinalIgnoreCase));
+                    if (enabledCount >= MaxEnabledWidgets)
+                        return new MagicResult<MagicEntry>(MagicOutcome.LimitReached, null, $"桌面最多同时启用 {MaxEnabledWidgets} 张魔法卡片");
+
+                    _config.Update(cfg =>
+                    {
+                        var c = FindCard(cfg, change.WidgetId);
+                        if (c is not null) c.Enabled = true;
+                    });
+                }
+                else
+                {
+                    lock (_lock)
+                    {
+                        int limit = rec.Meta.Surface == MagicSurface.TopBar ? MaxEnabledTopBarItems : MaxEnabledDockItems;
+                        int enabledCount = _records.Values.Count(r =>
+                            r.WidgetId != change.WidgetId &&
+                            r.Meta.Surface == rec.Meta.Surface &&
+                            r.Meta.Enabled);
+                        if (enabledCount >= limit)
+                        {
+                            string surfLabel = rec.Meta.Surface == MagicSurface.TopBar ? "顶栏" : "Dock";
+                            return new MagicResult<MagicEntry>(MagicOutcome.LimitReached, null, $"{surfLabel}最多同时启用 {limit} 个魔法项");
+                        }
+                    }
+                }
+
+                lock (_lock)
+                {
+                    rec.Meta.Enabled = true;
+                    rec.Meta.UpdatedUtc = DateTimeOffset.UtcNow;
+                    _store.SaveMetaSafe(rec.WidgetId, rec.Meta);
+                }
                 RebuildInstalledListAndNotify();
                 RecomputeCoordinatorSchedule();
+                return new MagicResult<MagicEntry>(MagicOutcome.Ok, BuildEntry(rec));
+            }
+
+            case MagicEdit.ToggleDockFrame:
+            {
+                List<MagicSessionImpl> sessions;
+                lock (_lock)
+                {
+                    rec.Meta.DockFrameStyle = change.DockFrameStyle ??
+                        (rec.Meta.DockFrameStyle == MagicDockFrameStyle.Squircle ? MagicDockFrameStyle.Raw : MagicDockFrameStyle.Squircle);
+                    rec.Meta.UpdatedUtc = DateTimeOffset.UtcNow;
+                    _store.SaveMetaSafe(rec.WidgetId, rec.Meta);
+                    sessions = _activeSessions.Where(s => !s.IsPreview && s.WidgetId == change.WidgetId).ToList();
+                }
+                foreach (var s in sessions) s.RefreshAndBroadcast();
+                RebuildInstalledListAndNotify();
+                return new MagicResult<MagicEntry>(MagicOutcome.Ok, BuildEntry(rec));
+            }
+
+            case MagicEdit.SetTopBarSlot:
+            {
+                List<MagicSessionImpl> sessions;
+                lock (_lock)
+                {
+                    rec.Meta.TopBarSlot = change.TopBarSlot ??
+                        (rec.Meta.TopBarSlot == MagicTopBarSlot.CenterLeft ? MagicTopBarSlot.CenterRight : MagicTopBarSlot.CenterLeft);
+                    rec.Meta.UpdatedUtc = DateTimeOffset.UtcNow;
+                    _store.SaveMetaSafe(rec.WidgetId, rec.Meta);
+                    sessions = _activeSessions.Where(s => !s.IsPreview && s.WidgetId == change.WidgetId).ToList();
+                }
+                foreach (var s in sessions) s.RefreshAndBroadcast();
+                RebuildInstalledListAndNotify();
+                return new MagicResult<MagicEntry>(MagicOutcome.Ok, BuildEntry(rec));
+            }
+
+            case MagicEdit.MoveOrder:
+            {
+                int delta = change.OrderDelta ?? 0;
+                if (delta != 0)
+                {
+                    lock (_lock)
+                    {
+                        var siblings = _records.Values
+                            .Where(r => r.Meta.Surface == rec.Meta.Surface)
+                            .OrderBy(r => r.Meta.Order)
+                            .ThenBy(r => r.Meta.CreatedUtc)
+                            .ToList();
+                        int curIdx = siblings.FindIndex(r => r.WidgetId == rec.WidgetId);
+                        if (curIdx >= 0)
+                        {
+                            int nextIdx = Math.Clamp(curIdx + delta, 0, siblings.Count - 1);
+                            if (nextIdx != curIdx)
+                            {
+                                var moved = siblings[curIdx];
+                                siblings.RemoveAt(curIdx);
+                                siblings.Insert(nextIdx, moved);
+                                for (int i = 0; i < siblings.Count; i++)
+                                {
+                                    siblings[i].Meta.Order = i;
+                                    _store.SaveMetaSafe(siblings[i].WidgetId, siblings[i].Meta);
+                                }
+                            }
+                        }
+                    }
+                    RebuildInstalledListAndNotify();
+                }
                 return new MagicResult<MagicEntry>(MagicOutcome.Ok, BuildEntry(rec));
             }
 
@@ -1070,6 +1527,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             WidgetId = draftEntry.Plan.WidgetId,
             Meta = new MagicWidgetMeta
             {
+                MetaVersion = 2,
                 WidgetId = draftEntry.Plan.WidgetId.ToString("N"),
                 CardId = "preview",
                 Revision = 1,
@@ -1079,6 +1537,14 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 Icon = draftEntry.Plan.Icon,
                 AccentColor = draftEntry.Plan.AccentColor,
                 Size = draftEntry.Plan.Size,
+                Surface = draftEntry.Surface,
+                Enabled = true,
+                TopBarSlot = draftEntry.TopBarSlot,
+                DockAssetFile = draftEntry.StagedDockAssetPath,
+                DockFrameStyle = draftEntry.DockFrameStyle,
+                DockIsAnimatedGif = draftEntry.Draft.DockSpec?.IsAnimatedGif ?? false,
+                DockTooltip = draftEntry.Draft.DockSpec?.Tooltip ?? draftEntry.Plan.Title,
+                DockBadge = draftEntry.Draft.DockSpec?.BadgeText,
                 Provider = draftEntry.Draft.GeneratedBy
             },
             Plan = draftEntry.Plan,
@@ -1113,7 +1579,8 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 if (_records.Count >= MaxInstalledWidgets) break;
                 if (!_store.TryLoadWidget(id, out string manifestJson, out var meta)) continue;
 
-                var compiled = MagicValidator.ValidateAndCompile(manifestJson, id);
+                var compiled = MagicValidator.ValidateAndCompile(
+                    manifestJson, id, null, meta.Surface, meta.TopBarSlot, _config.Current.LocalApi.Port);
                 if (compiled.Outcome != MagicOutcome.Ok || compiled.Value is null) continue;
 
                 var plan = compiled.Value;
@@ -1157,7 +1624,9 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         lock (_lock)
         {
             list = _records.Values
-                .OrderByDescending(r => r.Meta.UpdatedUtc)
+                .OrderBy(r => r.Meta.Surface)
+                .ThenBy(r => r.Meta.Order)
+                .ThenByDescending(r => r.Meta.UpdatedUtc)
                 .Select(BuildEntry)
                 .ToImmutableArray();
         }
@@ -1167,7 +1636,11 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
 
     private MagicEntry BuildEntry(InstalledRecord rec)
     {
-        var card = FindCard(_config.Current, rec.WidgetId);
+        var card = rec.Meta.Surface == MagicSurface.Widget ? FindCard(_config.Current, rec.WidgetId) : null;
+        bool enabled = rec.Meta.Surface == MagicSurface.Widget
+            ? (card?.Enabled ?? false)
+            : rec.Meta.Enabled;
+
         return new MagicEntry(
             WidgetId: rec.WidgetId,
             CardId: card?.Id ?? rec.Meta.CardId,
@@ -1177,11 +1650,45 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             Icon: rec.Plan.Icon,
             AccentColor: rec.Plan.AccentColor,
             Size: rec.Plan.Size,
-            Enabled: card?.Enabled ?? false,
+            Enabled: enabled,
             Health: rec.Health,
             HasDataSources: rec.Plan.DataSources.Count > 0,
             Provider: rec.Meta.Provider,
-            UpdatedUtc: rec.Meta.UpdatedUtc);
+            UpdatedUtc: rec.Meta.UpdatedUtc,
+            Surface: rec.Meta.Surface,
+            TopBarSlot: rec.Meta.TopBarSlot,
+            Order: rec.Meta.Order,
+            DockSpec: BuildDockSpec(rec, isPreview: false));
+    }
+
+    private MagicDockItemSpec? BuildDockSpec(InstalledRecord rec, bool isPreview)
+    {
+        if (rec.Meta.Surface != MagicSurface.Dock) return null;
+
+        string? assetFullPath = null;
+        string? assetFileName = null;
+        if (!string.IsNullOrWhiteSpace(rec.Meta.DockAssetFile))
+        {
+            if (isPreview && Path.IsPathRooted(rec.Meta.DockAssetFile))
+            {
+                assetFullPath = File.Exists(rec.Meta.DockAssetFile) ? rec.Meta.DockAssetFile : null;
+                assetFileName = Path.GetFileName(rec.Meta.DockAssetFile);
+            }
+            else
+            {
+                assetFileName = Path.GetFileName(rec.Meta.DockAssetFile);
+                string candidate = Path.Combine(_store.GetWidgetDir(rec.WidgetId), assetFileName);
+                assetFullPath = File.Exists(candidate) ? candidate : null;
+            }
+        }
+
+        return new MagicDockItemSpec(
+            FrameStyle: rec.Meta.DockFrameStyle,
+            AssetFileName: assetFileName,
+            AssetFullPath: assetFullPath,
+            Tooltip: rec.Meta.DockTooltip ?? rec.Plan.DockSpec?.Tooltip ?? rec.Plan.Title,
+            BadgeText: rec.Meta.DockBadge ?? rec.Plan.DockSpec?.BadgeText,
+            IsAnimatedGif: rec.Meta.DockIsAnimatedGif || (assetFileName?.EndsWith(".gif", StringComparison.OrdinalIgnoreCase) ?? false));
     }
 
     private static DesktopCardConfig? FindCard(TaoViewConfig cfg, Guid widgetId) =>
@@ -1212,6 +1719,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
 
                 var plan = sess.Record.Plan;
                 if (plan.BaseTickRequirement == MagicTickRequirement.HighFreq1Hz ||
+                    plan.HasFastLocalSources ||
                     MagicReducer.HasActiveRunningTimer(sess.Record.State))
                 {
                     desiredMs = 1000;
@@ -1278,7 +1786,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 sess.RefreshAndBroadcast();
             }
 
-            if (is15sBeat && !sess.IsPreview && rec.Plan.DataSources.Count > 0)
+            if (rec.Plan.DataSources.Count > 0 && (rec.Plan.HasFastLocalSources || (is15sBeat && !sess.IsPreview)))
             {
                 _ = RefreshSourcesForRecordAsync(rec, force: false, CancellationToken.None);
             }
@@ -1300,47 +1808,111 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 rec.Sources.TryGetValue(id, out var prev);
                 rec.LastSourceAttemptUtc.TryGetValue(id, out var lastTry);
 
+                int minInterval = spec.Kind is MagicDataSourceKind.BuiltinSmtc or MagicDataSourceKind.LoopbackHttp
+                    ? Math.Max(1, spec.RefreshSeconds)
+                    : (int)MinSourceRefreshInterval.TotalSeconds;
+
                 int cooldownSec = force
-                    ? (int)MinSourceRefreshInterval.TotalSeconds
-                    : prev is { ConsecutiveFailures: > 0 }
+                    ? minInterval
+                    : prev is { ConsecutiveFailures: > 0 } && spec.Kind == MagicDataSourceKind.PublicHttps
                         ? Math.Min(3600, Math.Max(spec.RefreshSeconds, 30 * (1 << Math.Min(prev.ConsecutiveFailures, 7))))
-                        : Math.Max((int)MinSourceRefreshInterval.TotalSeconds, spec.RefreshSeconds);
+                        : Math.Max(minInterval, spec.RefreshSeconds);
 
                 if (lastTry == default || (nowUtc - lastTry).TotalSeconds >= cooldownSec || (force && prev?.LastSuccessUtc is null))
                 {
                     rec.LastSourceAttemptUtc[id] = nowUtc;
-                    rec.Sources[id] = new MagicSourceDataSnapshot
+                    if (spec.Kind == MagicDataSourceKind.PublicHttps)
                     {
-                        SourceId = id,
-                        Fields = prev?.Fields ?? MagicSourceBroker.CreateDefaultSnapshot(spec, true).Fields,
-                        Series = prev?.Series ?? ImmutableArray<double>.Empty,
-                        Items = prev?.Items ?? ImmutableArray<MagicFeedItemRecord>.Empty,
-                        IsLoading = true,
-                        IsStale = prev?.IsStale ?? false,
-                        LastSuccessUtc = prev?.LastSuccessUtc,
-                        LastError = prev?.LastError,
-                        ConsecutiveFailures = prev?.ConsecutiveFailures ?? 0
-                    };
+                        rec.Sources[id] = new MagicSourceDataSnapshot
+                        {
+                            SourceId = id,
+                            Fields = prev?.Fields ?? MagicSourceBroker.CreateDefaultSnapshot(spec, true).Fields,
+                            Series = prev?.Series ?? ImmutableArray<double>.Empty,
+                            Items = prev?.Items ?? ImmutableArray<MagicFeedItemRecord>.Empty,
+                            IsLoading = true,
+                            IsStale = prev?.IsStale ?? false,
+                            LastSuccessUtc = prev?.LastSuccessUtc,
+                            LastError = prev?.LastError,
+                            ConsecutiveFailures = prev?.ConsecutiveFailures ?? 0,
+                            LastResolvedUrl = prev?.LastResolvedUrl
+                        };
+                    }
                     dueSpecs.Add(spec);
                 }
             }
         }
 
         if (dueSpecs.Count == 0) return;
-        BroadcastSessionsForRecord(rec);
+        if (dueSpecs.Any(s => s.Kind == MagicDataSourceKind.PublicHttps))
+            BroadcastSessionsForRecord(rec);
 
-        foreach (var spec in dueSpecs)
+        // Fetch non-templated sources first so templated sources (e.g. /api/lyric?id={{source.st.songId}}) see fresh values!
+        var orderedSpecs = dueSpecs
+            .OrderBy(s => s.RawUrlTemplate is not null && s.RawUrlTemplate.Contains("{{", StringComparison.Ordinal) ? 1 : 0)
+            .ToList();
+
+        foreach (var spec in orderedSpecs)
         {
             MagicSourceDataSnapshot? prev;
-            lock (_lock) rec.Sources.TryGetValue(spec.Id, out prev);
+            MagicWidgetStateBag stateSnap;
+            Dictionary<string, MagicSourceDataSnapshot> sourcesSnap;
+            ImmutableArray<MagicLoopbackGrant> grants;
+            lock (_lock)
+            {
+                rec.Sources.TryGetValue(spec.Id, out prev);
+                stateSnap = rec.State.Clone();
+                sourcesSnap = new Dictionary<string, MagicSourceDataSnapshot>(rec.Sources, StringComparer.Ordinal);
+                grants = rec.Plan.Permissions.LoopbackGrants;
+            }
 
-            var fetched = await _broker.FetchAsync(spec, prev, ct).ConfigureAwait(false);
+            MagicSourceDataSnapshot fetched;
+            if (spec.Kind == MagicDataSourceKind.BuiltinSmtc)
+            {
+                fetched = await FetchSmtcSnapshotAsync(spec, ct).ConfigureAwait(false);
+            }
+            else if (spec.Kind == MagicDataSourceKind.LoopbackHttp)
+            {
+                fetched = await _loopbackBroker.FetchSourceAsync(spec, grants, stateSnap, sourcesSnap, prev, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                fetched = await _broker.FetchAsync(spec, prev, ct).ConfigureAwait(false);
+            }
+
             lock (_lock)
             {
                 rec.Sources[spec.Id] = fetched;
             }
             BroadcastSessionsForRecord(rec);
         }
+    }
+
+    private static async Task<MagicSourceDataSnapshot> FetchSmtcSnapshotAsync(MagicDataSourceSpec spec, CancellationToken ct)
+    {
+        var smtc = await SmtcMediaHelper.GetCurrentSnapshotAsync(ct).ConfigureAwait(false);
+        var fields = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["title"] = smtc.Title,
+            ["artist"] = smtc.Artist,
+            ["album"] = smtc.Album,
+            ["isPlaying"] = smtc.IsPlaying,
+            ["positionSeconds"] = smtc.PositionSeconds,
+            ["durationSeconds"] = smtc.DurationSeconds,
+            ["sourceAppId"] = smtc.SourceAppId
+        };
+
+        return new MagicSourceDataSnapshot
+        {
+            SourceId = spec.Id,
+            Fields = fields,
+            Series = ImmutableArray<double>.Empty,
+            Items = ImmutableArray<MagicFeedItemRecord>.Empty,
+            IsLoading = false,
+            IsStale = false,
+            LastSuccessUtc = DateTimeOffset.UtcNow,
+            LastError = null,
+            ConsecutiveFailures = 0
+        };
     }
 
     private void BroadcastSessionsForRecord(InstalledRecord rec)
@@ -1450,6 +2022,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         _stateFlushTimer.Dispose();
         FlushDirtyStates();
         _broker.Dispose();
+        _loopbackBroker.Dispose();
     }
 
     private sealed class MagicSessionImpl : IMagicSession
@@ -1598,10 +2171,49 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 }
             }
 
+            if (!string.IsNullOrWhiteSpace(effects.MediaCommand))
+            {
+                if (_isPreview)
+                {
+                    banner = $"预览态媒体控制：{effects.MediaCommand}";
+                }
+                else
+                {
+                    _ = await SmtcMediaHelper.SendMediaCommandAsync(effects.MediaCommand, ct).ConfigureAwait(false);
+                }
+            }
+
+            if (!effects.HttpRequests.IsDefaultOrEmpty && effects.HttpRequests.Length > 0)
+            {
+                if (_isPreview)
+                {
+                    banner = $"预览态本机请求：{effects.HttpRequests[0].HttpMethod} {effects.HttpRequests[0].HttpUrl}";
+                }
+                else
+                {
+                    MagicWidgetStateBag stSnap;
+                    Dictionary<string, MagicSourceDataSnapshot> srcSnap;
+                    ImmutableArray<MagicLoopbackGrant> grants;
+                    lock (_owner._lock)
+                    {
+                        stSnap = _record.State.Clone();
+                        srcSnap = new Dictionary<string, MagicSourceDataSnapshot>(_record.Sources, StringComparer.Ordinal);
+                        grants = _record.Plan.Permissions.LoopbackGrants;
+                    }
+                    foreach (var httpAct in effects.HttpRequests)
+                    {
+                        var (ok, err) = await _owner._loopbackBroker.ExecuteActionAsync(httpAct, grants, stSnap, srcSnap, ct).ConfigureAwait(false);
+                        if (!ok && !string.IsNullOrEmpty(err))
+                            banner = err;
+                    }
+                }
+            }
+
             var snap = RefreshAndBroadcast(banner);
             _owner.RecomputeCoordinatorSchedule();
 
-            if (!effects.RefreshSourceIds.IsDefaultOrEmpty)
+            if (!effects.RefreshSourceIds.IsDefaultOrEmpty ||
+                (!_isPreview && (!string.IsNullOrWhiteSpace(effects.MediaCommand) || (!effects.HttpRequests.IsDefaultOrEmpty && effects.HttpRequests.Length > 0))))
             {
                 await _owner.RefreshSourcesForRecordAsync(_record, force: true, ct).ConfigureAwait(false);
                 snap = _current;
@@ -1670,7 +2282,10 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                         BannerNotice: _record.Meta.TrippedReason ?? "小组件已安全隔离",
                         Root: null,
                         Issues: _record.RecentIssues.TakeLast(6).ToImmutableArray(),
-                        Size: _record.Plan.Size);
+                        Size: _record.Plan.Size,
+                        Surface: _record.Meta.Surface,
+                        TopBarSlot: _record.Meta.TopBarSlot,
+                        DockSpec: _owner.BuildDockSpec(_record, _isPreview));
                 }
 
                 var (root, issues) = MagicReducer.ProjectViewTree(_record.Plan, _record.State, _record.Sources, nowUtc);
@@ -1692,7 +2307,10 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                             BannerNotice: issues[0].Message,
                             Root: null,
                             Issues: issues,
-                            Size: _record.Plan.Size);
+                            Size: _record.Plan.Size,
+                            Surface: _record.Meta.Surface,
+                            TopBarSlot: _record.Meta.TopBarSlot,
+                            DockSpec: _owner.BuildDockSpec(_record, _isPreview));
                     }
                     // Retain last good root on transient Degraded fault
                     root = _record.LastGoodRoot ?? root;
@@ -1722,7 +2340,10 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                     BannerNotice: notice,
                     Root: root,
                     Issues: issues,
-                    Size: _record.Plan.Size);
+                    Size: _record.Plan.Size,
+                    Surface: _record.Meta.Surface,
+                    TopBarSlot: _record.Meta.TopBarSlot,
+                    DockSpec: _owner.BuildDockSpec(_record, _isPreview));
             }
         }
 

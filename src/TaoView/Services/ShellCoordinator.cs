@@ -214,9 +214,9 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         window.Topmost = false;
     }
 
-    public void OpenMagicStudio(Guid? editWidgetId = null, string? initialPrompt = null)
+    public void OpenMagicStudio(Guid? editWidgetId = null, string? initialPrompt = null, MagicSurface? initialSurface = null)
     {
-        var req = new MagicStudioLaunchRequest(editWidgetId, initialPrompt);
+        var req = new MagicStudioLaunchRequest(editWidgetId, initialPrompt, initialSurface);
         DispatchUi(() => MagicStudioRequested?.Invoke(req));
     }
 
@@ -331,6 +331,17 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
             };
             return dlg.ShowDialog() == DialogResult.OK ? dlg.FileName : null;
         }
+    }
+
+    public string? PickDockAssetFile()
+    {
+        using var dlg = new System.Windows.Forms.OpenFileDialog
+        {
+            Title = "选择 Dock 魔法图标素材（GIF / PNG，≤4MB）",
+            Filter = "动图与图标 (*.gif;*.png)|*.gif;*.png|GIF 动图 (*.gif)|*.gif|PNG 图片 (*.png)|*.png",
+            CheckFileExists = true
+        };
+        return dlg.ShowDialog() == DialogResult.OK ? dlg.FileName : null;
     }
 
     public void NotifyDockInteraction(bool isPointerOver)

@@ -1,4 +1,5 @@
 using TaoView.Native;
+using TaoView.Services.Api;
 
 namespace TaoView.Services;
 
@@ -27,6 +28,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     private readonly SystemTrayService _systemTrayService;
     private readonly SystemMonitorService _systemMonitorService;
     private readonly TopBarStatusService _topBarStatusService;
+    private readonly InputMethodService _inputMethodService;
     private readonly WeatherService _weatherService;
     private readonly HerdrService _herdrService;
     private readonly CodingTokenUsageService _codingTokenUsageService;
@@ -35,6 +37,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     private readonly NotesService _notesService;
     private readonly AgentCliService _agentCliService;
     private readonly MagicWidgetService _magicWidgetService;
+    private readonly LocalApiService _localApiService;
     private readonly ShellCoordinator _shellCoordinator;
     private readonly TrayIconService _trayIconService;
 
@@ -44,6 +47,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     public ITrayService Tray => _systemTrayService;
     public ISystemMonitorService SystemMonitor => _systemMonitorService;
     public ITopBarStatusService TopBarStatus => _topBarStatusService;
+    public IInputMethodService InputMethods => _inputMethodService;
     public IGenieService Genie => _genieService;
     public IWeatherService Weather => _weatherService;
     public IHerdrService Herdr => _herdrService;
@@ -52,6 +56,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     public INotesService Notes => _notesService;
     public IAgentCliService AgentClis => _agentCliService;
     public IMagicWidgetService MagicWidgets => _magicWidgetService;
+    public ILocalApiService LocalApi => _localApiService;
     public IShellCoordinator Shell => _shellCoordinator;
 
     public TaoViewServices()
@@ -111,6 +116,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _desktopItemsService = new DesktopItemsService(_configService, _iconExtractor);
         _systemMonitorService = new SystemMonitorService(_configService, _metricsCollector, _windowEnumerator);
         _topBarStatusService = new TopBarStatusService(_taskbar);
+        _inputMethodService = new InputMethodService(_winEvents);
         _weatherService = new WeatherService();
         _herdrService = new HerdrService(_configService);
         _codingTokenUsageService = new CodingTokenUsageService(_configService);
@@ -119,6 +125,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _notesService = new NotesService(_configService, _gitHubNotesSyncService);
         _agentCliService = new AgentCliService(_configService);
         _magicWidgetService = new MagicWidgetService(_configService, _shellCoordinator, _desktopItemsService, _agentCliService);
+        _localApiService = new LocalApiService(_configService, _magicWidgetService);
 
         _winEvents.ForegroundChanged += _ => _windowTrackerService.RefreshNow();
         _winEvents.WindowMinimizeStarting += _ => _windowTrackerService.RefreshNow();
@@ -140,6 +147,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     public void Dispose()
     {
         _hotkeyService.Dispose();
+        _localApiService.Dispose();
         _magicWidgetService.Dispose();
         _agentCliService.Dispose();
         _notesService.Dispose();
@@ -150,6 +158,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _windowTrackerService.Dispose();
         _desktopItemsService.Dispose();
         _topBarStatusService.Dispose();
+        _inputMethodService.Dispose();
         _systemMonitorService.Dispose();
         _shellCoordinator.Dispose();
         _genieService.Dispose();

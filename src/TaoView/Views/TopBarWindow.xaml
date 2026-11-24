@@ -33,60 +33,75 @@
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
 
-                    <!-- ==================== LEFT: 16px STATIC VECTOR TaoBrandMark + TAOVIEW + ACTIVE WINDOW ==================== -->
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button x:Name="BrandButton"
-                                Style="{StaticResource TaoTopBarButtonStyle}"
-                                Padding="8,2"
-                                Click="BrandButton_Click"
-                                ToolTip="TaoView 空间中枢">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <controls:TaoBrandMark Width="16" Height="16" Margin="0,0,7,0" VerticalAlignment="Center" />
-                                <TextBlock x:Name="BrandTextBlock"
-                                           Text="TAOVIEW"
+                    <!-- ==================== LEFT: CORE BRAND + ACTIVE WINDOW (Auto) + MAGIC LEFT SLOT (*) ==================== -->
+                    <Grid Grid.Column="0" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="BrandButton"
+                                    Style="{StaticResource TaoTopBarButtonStyle}"
+                                    Padding="8,2"
+                                    Click="BrandButton_Click"
+                                    ToolTip="TaoView 空间中枢">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <controls:TaoBrandMark Width="16" Height="16" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="BrandTextBlock"
+                                               Text="TAOVIEW"
+                                               FontSize="12"
+                                               FontWeight="Bold"
+                                               Foreground="#FFFFFFFF"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Border x:Name="ActiveWinDivider"
+                                    Width="1" Height="12"
+                                    Background="#24FFFFFF"
+                                    Margin="6,0,8,0"
+                                    VerticalAlignment="Center" />
+
+                            <StackPanel x:Name="ActiveWindowPanel"
+                                        Orientation="Horizontal"
+                                        VerticalAlignment="Center"
+                                        MaxWidth="360">
+                                <Image x:Name="ActiveWindowIcon"
+                                       Width="15" Height="15"
+                                       Margin="0,0,6,0"
+                                       RenderOptions.BitmapScalingMode="HighQuality"
+                                       VerticalAlignment="Center"
+                                       Visibility="Collapsed" />
+                                <TextBlock x:Name="ActiveAppNameText"
+                                           Text="桌面"
                                            FontSize="12"
-                                           FontWeight="Bold"
-                                           Foreground="#FFFFFFFF"
+                                           FontWeight="SemiBold"
+                                           Foreground="#E6FFFFFF"
                                            VerticalAlignment="Center" />
+                                <TextBlock x:Name="ActiveTitleSepText"
+                                           Text=" · "
+                                           FontSize="12"
+                                           Foreground="#73FFFFFF"
+                                           VerticalAlignment="Center"
+                                           Visibility="Collapsed" />
+                                <TextBlock x:Name="ActiveWindowTitleText"
+                                           Text=""
+                                           FontSize="12"
+                                           Foreground="#8CFFFFFF"
+                                           VerticalAlignment="Center"
+                                           Visibility="Collapsed" />
                             </StackPanel>
-                        </Button>
-
-                        <Border x:Name="ActiveWinDivider"
-                                Width="1" Height="12"
-                                Background="#24FFFFFF"
-                                Margin="6,0,8,0"
-                                VerticalAlignment="Center" />
-
-                        <StackPanel x:Name="ActiveWindowPanel"
-                                    Orientation="Horizontal"
-                                    VerticalAlignment="Center"
-                                    MaxWidth="420">
-                            <Image x:Name="ActiveWindowIcon"
-                                   Width="15" Height="15"
-                                   Margin="0,0,6,0"
-                                   RenderOptions.BitmapScalingMode="HighQuality"
-                                   VerticalAlignment="Center"
-                                   Visibility="Collapsed" />
-                            <TextBlock x:Name="ActiveAppNameText"
-                                       Text="桌面"
-                                       FontSize="12"
-                                       FontWeight="SemiBold"
-                                       Foreground="#E6FFFFFF"
-                                       VerticalAlignment="Center" />
-                            <TextBlock x:Name="ActiveTitleSepText"
-                                       Text=" · "
-                                       FontSize="12"
-                                       Foreground="#73FFFFFF"
-                                       VerticalAlignment="Center"
-                                       Visibility="Collapsed" />
-                            <TextBlock x:Name="ActiveWindowTitleText"
-                                       Text=""
-                                       FontSize="12"
-                                       Foreground="#8CFFFFFF"
-                                       VerticalAlignment="Center"
-                                       Visibility="Collapsed" />
                         </StackPanel>
-                    </StackPanel>
+
+                        <StackPanel x:Name="TopBarMagicLeftHost"
+                                    Grid.Column="1"
+                                    Orientation="Horizontal"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    Margin="8,0,8,0"
+                                    ClipToBounds="True" />
+                    </Grid>
 
                     <!-- ==================== CENTER: DATE + TABULAR LIVE CLOCK ==================== -->
                     <Button x:Name="ClockButton"
@@ -112,11 +127,25 @@
                         </StackPanel>
                     </Button>
 
-                    <!-- ==================== RIGHT: METRICS, MODULE DOCK, VOLUME (WHEEL), IME, TAOVIEW SETTINGS ==================== -->
-                    <StackPanel Grid.Column="2"
-                                Orientation="Horizontal"
-                                HorizontalAlignment="Right"
-                                VerticalAlignment="Center">
+                    <!-- ==================== RIGHT: MAGIC RIGHT SLOT (*) + CORE METRICS/CONTROLS (Auto) ==================== -->
+                    <Grid Grid.Column="2" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel x:Name="TopBarMagicRightHost"
+                                    Grid.Column="0"
+                                    Orientation="Horizontal"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Center"
+                                    Margin="8,0,8,0"
+                                    ClipToBounds="True" />
+
+                        <StackPanel Grid.Column="1"
+                                    Orientation="Horizontal"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Center">
 
                         <!-- Tabular CPU · RAM Pill (fixed MinWidth prevents horizontal jitter) -->
                         <Button x:Name="SystemStatsButton"
@@ -177,42 +206,22 @@
 
                         <Border Width="1" Height="12" Background="#24FFFFFF" Margin="8,0,6,0" VerticalAlignment="Center" />
 
-                        <!-- Network Status Button -->
+                        <!-- Network Status Button (pure monochrome icon state, zero color dots) -->
                         <Button x:Name="NetworkButton"
                                 Style="{StaticResource TaoTopBarButtonStyle}"
                                 Width="28" Height="24" Padding="0" Margin="0,0,2,0"
                                 Click="NetworkButton_Click"
                                 ToolTip="网络">
-                            <Grid Width="18" Height="18">
-                                <controls:MorphIcon x:Name="NetworkMorphIcon" IconName="Wifi" IconSize="14.5" Foreground="#E6FFFFFF" Spring="Snappy" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                <Ellipse x:Name="NetworkVpnDot"
-                                         Width="5" Height="5"
-                                         Fill="#3AD29F"
-                                         Stroke="#FF141416"
-                                         StrokeThickness="0.8"
-                                         HorizontalAlignment="Right"
-                                         VerticalAlignment="Bottom"
-                                         Visibility="Collapsed" />
-                            </Grid>
+                            <controls:MorphIcon x:Name="NetworkMorphIcon" IconName="Wifi" IconSize="14.5" Foreground="#E6FFFFFF" Spring="Snappy" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Button>
 
-                        <!-- Bluetooth Status Button -->
+                        <!-- Bluetooth Status Button (pure monochrome icon state, zero color dots) -->
                         <Button x:Name="BluetoothButton"
                                 Style="{StaticResource TaoTopBarButtonStyle}"
                                 Width="28" Height="24" Padding="0" Margin="0,0,2,0"
                                 Click="BluetoothButton_Click"
                                 ToolTip="蓝牙">
-                            <Grid Width="18" Height="18">
-                                <controls:MorphIcon x:Name="BluetoothMorphIcon" IconName="Bluetooth" IconSize="14" Foreground="#80FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                <Ellipse x:Name="BluetoothConnectedDot"
-                                         Width="5" Height="5"
-                                         Fill="#3D7FFF"
-                                         Stroke="#FF141416"
-                                         StrokeThickness="0.8"
-                                         HorizontalAlignment="Right"
-                                         VerticalAlignment="Bottom"
-                                         Visibility="Collapsed" />
-                            </Grid>
+                            <controls:MorphIcon x:Name="BluetoothMorphIcon" IconName="Bluetooth" IconSize="14" Foreground="#66FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Button>
 
                         <!-- Volume Pill (MorphIcon Volume2<->VolumeX + MouseWheel +-4% + MiddleClick mute) -->
@@ -235,12 +244,12 @@
                             </StackPanel>
                         </Button>
 
-                        <!-- Input Method Pill -->
+                        <!-- Input Method Pill (click opens full TSF input method list popup) -->
                         <Button x:Name="ImeButton"
                                 Style="{StaticResource TaoTopBarButtonStyle}"
                                 Padding="5,1" Margin="2,0"
                                 Click="ImeButton_Click"
-                                ToolTip="切换输入法">
+                                ToolTip="点击展开输入法列表">
                             <Border Background="#18FFFFFF" BorderBrush="#26FFFFFF" BorderThickness="1" CornerRadius="6" Padding="6,1">
                                 <TextBlock x:Name="ImeTextBlock"
                                            Text="EN"
@@ -259,7 +268,7 @@
                             <controls:MorphIcon IconName="ControlCenter" IconSize="14.5" Foreground="#E6FFFFFF" />
                         </Button>
 
-                        <!-- Notification Center Button (Left-click: native Win11 notifications, Right-click: quick settings) -->
+                        <!-- Notification Center Button (pure monochrome Bell/Moon, zero color dots) -->
                         <Button x:Name="NotificationButton"
                                 Style="{StaticResource TaoTopBarButtonStyle}"
                                 Width="28" Height="24" Padding="0" Margin="0,0,0,0"
@@ -272,17 +281,7 @@
                                     <MenuItem Header="勿扰与专注时段" Style="{StaticResource TaoMenuItemStyle}" Click="NotifMenuQuietHours_Click" />
                                 </ContextMenu>
                             </Button.ContextMenu>
-                            <Grid Width="18" Height="18">
-                                <controls:MorphIcon x:Name="NotificationMorphIcon" IconName="Bell" IconSize="14" Foreground="#E6FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                <Ellipse x:Name="NotificationBadgeDot"
-                                         Width="5.5" Height="5.5"
-                                         Fill="#3D7FFF"
-                                         Stroke="#FF141416"
-                                         StrokeThickness="0.8"
-                                         HorizontalAlignment="Right"
-                                         VerticalAlignment="Top"
-                                         Visibility="Collapsed" />
-                            </Grid>
+                            <controls:MorphIcon x:Name="NotificationMorphIcon" IconName="Bell" IconSize="14" Foreground="#E6FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Button>
 
                         <!-- Fallback TaoView Settings Button (shown only if Quick Panel is disabled in Settings) -->
@@ -294,7 +293,8 @@
                                 Visibility="Collapsed">
                             <controls:MorphIcon IconName="SlidersHorizontal" IconSize="14.5" Foreground="#E6FFFFFF" />
                         </Button>
-                    </StackPanel>
+                        </StackPanel>
+                    </Grid>
                 </Grid>
             </Grid>
         </Border>
@@ -902,6 +902,75 @@
                             </StackPanel>
                         </Button>
                     </Grid>
+                </StackPanel>
+            </Border>
+        </Popup>
+
+        <!-- ==================== POPUP 7: INPUT METHOD PICKER (L3 #F0161618) ==================== -->
+        <Popup x:Name="ImePopup"
+               PlacementTarget="{Binding ElementName=ImeButton}"
+               Placement="Bottom"
+               VerticalOffset="6"
+               StaysOpen="False"
+               AllowsTransparency="True"
+               PopupAnimation="Fade">
+            <Border Width="272"
+                    Background="#F0161618"
+                    BorderBrush="#38FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="12"
+                    Margin="10,4,10,14"
+                    Effect="{StaticResource TaoPopupShadow}">
+                <StackPanel>
+                    <DockPanel Margin="2,0,2,10">
+                        <TextBlock x:Name="ImePopupModeHint"
+                                   DockPanel.Dock="Right"
+                                   Text=""
+                                   FontSize="11"
+                                   Foreground="#8CFFFFFF"
+                                   VerticalAlignment="Center" />
+                        <TextBlock Text="输入法" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                    </DockPanel>
+
+                    <ScrollViewer MaxHeight="240"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="ImeProfilesPanel" />
+                    </ScrollViewer>
+
+                    <!-- Chinese / English Mode Quick Switch (shown only when active profile is Chinese) -->
+                    <StackPanel x:Name="ImeChineseModePanel" Visibility="Collapsed" Margin="0,6,0,0">
+                        <Border Height="1" Background="#1AFFFFFF" Margin="2,0,2,8" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="BtnImeModeZh"
+                                    Grid.Column="0"
+                                    Content="中文模式"
+                                    Style="{StaticResource TaoGlassButtonStyle}"
+                                    Padding="8,5"
+                                    FontSize="11.5"
+                                    Click="ImeModeZh_Click" />
+                            <Button x:Name="BtnImeModeEn"
+                                    Grid.Column="2"
+                                    Content="英文模式"
+                                    Style="{StaticResource TaoGlassButtonStyle}"
+                                    Padding="8,5"
+                                    FontSize="11.5"
+                                    Click="ImeModeEn_Click" />
+                        </Grid>
+                    </StackPanel>
+
+                    <Border Height="1" Background="#1AFFFFFF" Margin="2,10,2,8" />
+                    <Button Content="语言与输入法设置"
+                            Style="{StaticResource TaoGlassButtonStyle}"
+                            Padding="10,6"
+                            FontSize="11.5"
+                            Click="ImeOpenSettings_Click" />
                 </StackPanel>
             </Border>
         </Popup>

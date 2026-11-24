@@ -73,7 +73,8 @@ internal static class MagicExpressionEngine
         ["max"] = (2, 2),
         ["length"] = (1, 1),
         ["string"] = (1, 1),
-        ["countWhere"] = (3, 3)
+        ["countWhere"] = (3, 3),
+        ["currentLyric"] = (2, 2)
     };
 
     public static bool TryCompile(
@@ -225,22 +226,22 @@ internal static class MagicExpressionEngine
 
     private static object? EvalBinary(BinaryExpr bin, MagicEvalContext ctx, ref int steps, out string error)
     {
-        // Short-circuit boolean operators
+        // Short-circuit boolean/fallback operators (JS-style operand value semantics so `title || "未播放"` returns title!)
         if (bin.Op == MagicExprTokenKind.AndAnd)
         {
             var left = EvalNode(bin.Left, ctx, ref steps, out error);
             if (!string.IsNullOrEmpty(error)) return null;
-            if (!ToBool(left)) return false;
+            if (!ToBool(left)) return left;
             var right = EvalNode(bin.Right, ctx, ref steps, out error);
-            return string.IsNullOrEmpty(error) ? ToBool(right) : null;
+            return string.IsNullOrEmpty(error) ? right : null;
         }
         if (bin.Op == MagicExprTokenKind.OrOr)
         {
             var left = EvalNode(bin.Left, ctx, ref steps, out error);
             if (!string.IsNullOrEmpty(error)) return null;
-            if (ToBool(left)) return true;
+            if (ToBool(left)) return left;
             var right = EvalNode(bin.Right, ctx, ref steps, out error);
-            return string.IsNullOrEmpty(error) ? ToBool(right) : null;
+            return string.IsNullOrEmpty(error) ? right : null;
         }
 
         var l = EvalNode(bin.Left, ctx, ref steps, out error);
@@ -499,10 +500,131 @@ internal static class MagicExpressionEngine
                 return (double)count;
             }
 
+            case "currentLyric":
+            {
+                string lrcRaw = args[0] as string ?? ToDisplayString(args[0]);
+                double posSec = Math.Max(0, ToDouble(args[1]));
+                return EvalCurrentLyric(lrcRaw, posSec);
+            }
+
             default:
                 error = $"不支持的函数：{call.Name}";
                 return null;
         }
+    }
+
+    /// <summary>
+    /// Parses standard LRC lyric text ([mm:ss.xx] / [mm:ss.xxx] / [mm:ss], including multi-timestamp lines)
+    /// and returns the active lyric line at positionSec via binary search.
+    /// </summary>
+    internal static string EvalCurrentLyric(string? lrcText, double positionSec)
+    {
+        if (string.IsNullOrWhiteSpace(lrcText)) return string.Empty;
+
+        var entries = new List<(double TimeSec, string Text)>(64);
+        int i = 0;
+        int len = lrcText.Length;
+
+        while (i < len)
+        {
+            int lineEnd = lrcText.IndexOf('\n', i);
+            if (lineEnd < 0) lineEnd = len;
+            ReadOnlySpan<char> line = lrcText.AsSpan(i, lineEnd - i).Trim();
+            i = lineEnd + 1;
+
+            if (line.Length < 4 || line[0] != '[') continue;
+
+            // Collect one or more leading [mm:ss(.xx)] tags on this line
+            var lineTimes = new List<double>(2);
+            int pos = 0;
+            while (pos < line.Length && line[pos] == '[')
+            {
+                int close = line[pos..].IndexOf(']');
+                if (close <= 1) break;
+                ReadOnlySpan<char> tag = line.Slice(pos + 1, close - 1);
+                if (TryParseLrcTimestamp(tag, out double sec))
+                {
+                    lineTimes.Add(sec);
+                    pos += close + 1;
+                }
+                else
+                {
+                    // Metadata tag like [ti:...], [ar:...], [offset:...]
+                    lineTimes.Clear();
+                    break;
+                }
+            }
+
+            if (lineTimes.Count == 0) continue;
+
+            string lyricLine = line[pos..].Trim().ToString();
+            if (lyricLine.Length == 0) continue;
+            if (lyricLine.Length > 128) lyricLine = lyricLine[..128];
+
+            foreach (double t in lineTimes)
+                entries.Add((t, lyricLine));
+        }
+
+        if (entries.Count == 0) return string.Empty;
+
+        entries.Sort((a, b) => a.TimeSec.CompareTo(b.TimeSec));
+
+        // Binary search for greatest timestamp <= positionSec + 0.05s tolerance
+        double target = positionSec + 0.05;
+        int lo = 0, hi = entries.Count - 1, ans = -1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (entries[mid].TimeSec <= target)
+            {
+                ans = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+
+        return ans >= 0 ? entries[ans].Text : entries[0].Text;
+    }
+
+    private static bool TryParseLrcTimestamp(ReadOnlySpan<char> tag, out double seconds)
+    {
+        seconds = 0;
+        int colon = tag.IndexOf(':');
+        if (colon <= 0 || colon >= tag.Length - 1) return false;
+
+        if (!int.TryParse(tag[..colon], NumberStyles.None, CultureInfo.InvariantCulture, out int mins) || mins < 0 || mins > 999)
+            return false;
+
+        ReadOnlySpan<char> secPart = tag[(colon + 1)..];
+        int dot = secPart.IndexOf('.');
+        if (dot < 0)
+        {
+            if (!int.TryParse(secPart, NumberStyles.None, CultureInfo.InvariantCulture, out int secs) || secs < 0 || secs >= 60)
+                return false;
+            seconds = mins * 60.0 + secs;
+            return true;
+        }
+
+        if (!int.TryParse(secPart[..dot], NumberStyles.None, CultureInfo.InvariantCulture, out int wholeSec) || wholeSec < 0 || wholeSec >= 60)
+            return false;
+
+        ReadOnlySpan<char> fracSpan = secPart[(dot + 1)..];
+        if (fracSpan.Length == 0 || fracSpan.Length > 4) return false;
+        if (!int.TryParse(fracSpan, NumberStyles.None, CultureInfo.InvariantCulture, out int fracVal))
+            return false;
+
+        double divisor = fracSpan.Length switch
+        {
+            1 => 10.0,
+            2 => 100.0,
+            3 => 1000.0,
+            _ => 10000.0
+        };
+        seconds = mins * 60.0 + wholeSec + (fracVal / divisor);
+        return true;
     }
 
     private static string FormatSafeTime(DateTimeOffset dt, string pattern)
