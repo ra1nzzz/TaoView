@@ -303,11 +303,11 @@ public sealed class HerdrService : IHerdrService, IDisposable
         });
 
         int working = agents.Count(a => a.State.Equals("working", StringComparison.OrdinalIgnoreCase));
-        int blocked = agents.Count(a => a.State.Equals("blocked", StringComparison.OrdinalIgnoreCase));
+        int blocked = agents.Count(AgentStageService.IsNeedsHelpSession);
         int idle = Math.Max(0, agents.Count - working - blocked);
 
         // 2. Live TOK/S & Collaboration Links from shared.json ("cc.termbar.tokens", "cc.termbar.links") + fallback tokcache
-        var (rate, isLive, rateAgent, linkCount) = ParseTermbarMetrics(sharedJson, tokCachePath);
+        var (rate, isLive, rateAgent, liveRatesByAgent, linkCount) = ParseTermbarMetrics(sharedJson, tokCachePath);
 
         return new HerdrAgentsSnapshot
         {
@@ -320,6 +320,7 @@ public sealed class HerdrService : IHerdrService, IDisposable
             LiveTokensPerSec = Math.Round(rate, 1),
             IsRateLive = isLive,
             ActiveRateAgent = rateAgent,
+            LiveRatesByAgent = liveRatesByAgent,
             CollabLinkCount = linkCount,
             Agents = agents,
             Timestamp = DateTime.Now
@@ -484,10 +485,11 @@ public sealed class HerdrService : IHerdrService, IDisposable
         };
     }
 
-    private static (double Rate, bool IsLive, string Agent, int LinkCount) ParseTermbarMetrics(string? sharedJson, string tokCachePath)
+    private static (double Rate, bool IsLive, string Agent, IReadOnlyDictionary<string, double> LiveRatesByAgent, int LinkCount) ParseTermbarMetrics(string? sharedJson, string tokCachePath)
     {
         double bestLiveRate = 0;
         string bestLiveAgent = string.Empty;
+        var liveRatesByAgent = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         double bestRecentRate = 0;
         long bestRecentAt = 0;
         string bestRecentAgent = string.Empty;
@@ -506,6 +508,8 @@ public sealed class HerdrService : IHerdrService, IDisposable
             {
                 bestLiveRate += r;
                 if (string.IsNullOrEmpty(bestLiveAgent)) bestLiveAgent = ag;
+                if (!string.IsNullOrWhiteSpace(ag))
+                    liveRatesByAgent[ag] = liveRatesByAgent.GetValueOrDefault(ag) + r;
             }
             else if (lastAt >= bestRecentAt)
             {
@@ -566,8 +570,8 @@ public sealed class HerdrService : IHerdrService, IDisposable
         }
 
         if (bestLiveRate > 0)
-            return (bestLiveRate, true, bestLiveAgent, linkCount);
-        return (bestRecentRate, false, bestRecentAgent, linkCount);
+            return (bestLiveRate, true, bestLiveAgent, liveRatesByAgent, linkCount);
+        return (bestRecentRate, false, bestRecentAgent, liveRatesByAgent, linkCount);
     }
 
     private static List<string> LoadProviderOrderFromTemplate()
@@ -619,14 +623,17 @@ public sealed class HerdrService : IHerdrService, IDisposable
         return $"{Math.Max(1, (int)span.TotalMinutes)}m";
     }
 
-    private static int StateRank(string state) => state.ToLowerInvariant() switch
+    private static int StateRank(string state)
     {
-        "working" => 0,
-        "blocked" => 1,
-        "idle" => 2,
-        "done" => 3,
-        _ => 4
-    };
+        if (AgentStageService.IsNeedsHelpState(state)) return 0;
+        return state.ToLowerInvariant() switch
+        {
+            "working" => 1,
+            "idle" => 2,
+            "done" => 3,
+            _ => 4
+        };
+    }
 
     private static string BuildQuotaSignature(HerdrQuotaSnapshot s)
     {

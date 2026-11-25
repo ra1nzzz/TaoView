@@ -118,20 +118,41 @@ public partial class WidgetsWindow : Window
     private int _lastRamPct = -1;
     private int _lastSsdPct = -1;
 
-    // Optional AI / Coding Agent widget live refs (HerdrQuota, HerdrAgents, CodingTokens)
+    // Optional AI / Coding Agent widget live refs (HerdrQuota, HerdrAgents Stage, CodingTokens)
+    private Border? _herdrQuotaCardFrame;
+    private Border? _herdrAgentsCardFrame;
+    private Border? _codingTokensCardFrame;
+    private Border? _tokensBarHost;
     private UniformGrid? _herdrQuotaGrid;
     private TextBlock? _herdrQuotaStatusText;
+    private readonly Dictionary<AgentRoleId, FrameworkElement> _quotaRoleAnchors = new();
     private Ellipse? _herdrAgentsDot;
     private TextBlock? _herdrAgentsWorkingText;
     private TextBlock? _herdrAgentsTotalText;
     private TextBlock? _herdrTokRateText;
-    private StackPanel? _herdrAgentsListPanel;
+    private MorphIcon? _herdrAgentsRefreshIcon;
+    private Border? _stageInstallHintPill;
+    private readonly Dictionary<AgentRoleId, AgentSpriteControl> _stageRoleSprites = new();
+    private readonly Dictionary<AgentRoleId, Border> _stageRoleSlots = new();
+    private readonly Dictionary<AgentRoleId, Border> _stageRoleChips = new();
+    private readonly Dictionary<AgentRoleId, TextBlock> _stageRoleChipTexts = new();
+    private readonly Dictionary<AgentRoleId, TextBlock> _stageRoleNameTexts = new();
+    private AgentStageSnapshot? _latestStageSnapshot;
+    private AgentRoleId? _hoveredStageRole;
+    private UIElement? _pendingPopoverAnchor;
+    private AgentRoleId? _pendingPopoverRole;
+    private bool _isStageDeepIdle;
+    private readonly DispatcherTimer _stageDeepIdleTimer;
+    private readonly DispatcherTimer _agentPopupShowTimer;
+    private readonly DispatcherTimer _agentPopupHideTimer;
     private TextBlock? _tokensScanHintText;
     private TextBlock? _tokensTodayText;
     private TextBlock? _tokensMonthText;
     private TextBlock? _tokensTotalText;
     private Grid? _tokensBarGrid;
     private WrapPanel? _tokensLegendPanel;
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Color, SolidColorBrush> FrozenBrushCache = new();
 
     private static readonly Brush[] AgentBarBrushes =
     {
@@ -246,6 +267,34 @@ public partial class WidgetsWindow : Window
         _albumTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(20) };
         _albumTimer.Tick += (_, _) => AdvanceAlbumImage();
 
+        _stageDeepIdleTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(10) };
+        _stageDeepIdleTimer.Tick += (_, _) =>
+        {
+            _stageDeepIdleTimer.Stop();
+            _isStageDeepIdle = true;
+            foreach (var sp in _stageRoleSprites.Values) sp.SetDeepIdle(true);
+        };
+
+        _agentPopupShowTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(130) };
+        _agentPopupShowTimer.Tick += (_, _) =>
+        {
+            _agentPopupShowTimer.Stop();
+            if (_hoveredStageRole.HasValue && _pendingPopoverRole == _hoveredStageRole && _pendingPopoverAnchor != null)
+            {
+                ShowAgentDetailPopoverImmediate(_pendingPopoverAnchor, _hoveredStageRole.Value);
+            }
+        };
+
+        _agentPopupHideTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(90) };
+        _agentPopupHideTimer.Tick += (_, _) =>
+        {
+            _agentPopupHideTimer.Stop();
+            if (_hoveredStageRole == null && AgentDetailPopup.IsOpen)
+            {
+                TaoMotion.ClosePopup(AgentDetailPopup, AgentDetailSurface, offsetY: 4.0);
+            }
+        };
+
         ApplyDisplayBounds(_services.Shell.PrimaryDisplay);
         RootLayer.ContextMenu = BuildDesktopEmptyContextMenu();
         RebuildCanvas();
@@ -254,7 +303,8 @@ public partial class WidgetsWindow : Window
         _services.DesktopItems.ItemsChanged += OnDesktopItemsChanged;
         _services.SystemMonitor.MetricsUpdated += OnMetricsUpdated;
         _services.Herdr.QuotaUpdated += OnHerdrQuotaUpdated;
-        _services.Herdr.AgentsUpdated += OnHerdrAgentsUpdated;
+        _services.AgentStage.StageUpdated += OnAgentStageUpdated;
+        _services.AgentStage.FlowPulseEmitted += OnAgentFlowPulseEmitted;
         _services.CodingTokens.UsageUpdated += OnCodingTokensUpdated;
         _services.Notes.ActiveNoteChanged += OnNotesActiveChanged;
         _services.Notes.HistoryChanged += OnNotesHistoryChanged;
@@ -271,6 +321,7 @@ public partial class WidgetsWindow : Window
         TaoMotion.ApplyHighContrastFallback(FileCardPopupSurface);
         TaoMotion.ApplyHighContrastFallback(NotesHistorySurface);
         TaoMotion.ApplyHighContrastFallback(MagicCreatorAgentSurface);
+        TaoMotion.ApplyHighContrastFallback(AgentDetailSurface);
         IsVisibleChanged += (_, _) => SyncDesktopTimers();
         SyncDesktopTimers();
         _ = RefreshWeatherAsync(force: false);
@@ -279,18 +330,28 @@ public partial class WidgetsWindow : Window
     private void SyncDesktopTimers()
     {
         bool active = Visibility == Visibility.Visible && IsVisible && !_isFullscreenPaused;
+        AgentFlowLayer.SetActivity(active);
+        foreach (var sp in _stageRoleSprites.Values)
+        {
+            sp.SetActivity(active);
+        }
+
         if (active)
         {
             UpdateClockWidget();
             if (!_clockTimer.IsEnabled) _clockTimer.Start();
             if (!_weatherTimer.IsEnabled) _weatherTimer.Start();
             if (_albumFiles.Count > 1 && !_isAlbumHovered && !_albumTimer.IsEnabled) _albumTimer.Start();
+            if (_latestStageSnapshot != null) UpdateAgentCollabFilaments(_latestStageSnapshot);
         }
         else
         {
             if (_clockTimer.IsEnabled) _clockTimer.Stop();
             if (_weatherTimer.IsEnabled) _weatherTimer.Stop();
             if (_albumTimer.IsEnabled) _albumTimer.Stop();
+            if (_stageDeepIdleTimer.IsEnabled) _stageDeepIdleTimer.Stop();
+            _hoveredStageRole = null;
+            if (AgentDetailPopup.IsOpen) AgentDetailPopup.IsOpen = false;
         }
     }
 
@@ -320,6 +381,12 @@ public partial class WidgetsWindow : Window
         _clockTimer.Stop();
         _weatherTimer.Stop();
         _albumTimer.Stop();
+        _stageDeepIdleTimer.Stop();
+        _agentPopupShowTimer.Stop();
+        _agentPopupHideTimer.Stop();
+        _pendingPopoverRole = null;
+        _pendingPopoverAnchor = null;
+        AgentFlowLayer.ClearAllEffects();
         _ramFeedbackResetTimer?.Stop();
         _ssdFeedbackResetTimer?.Stop();
         _notesIconResetTimer?.Stop();
@@ -346,7 +413,8 @@ public partial class WidgetsWindow : Window
         _services.DesktopItems.ItemsChanged -= OnDesktopItemsChanged;
         _services.SystemMonitor.MetricsUpdated -= OnMetricsUpdated;
         _services.Herdr.QuotaUpdated -= OnHerdrQuotaUpdated;
-        _services.Herdr.AgentsUpdated -= OnHerdrAgentsUpdated;
+        _services.AgentStage.StageUpdated -= OnAgentStageUpdated;
+        _services.AgentStage.FlowPulseEmitted -= OnAgentFlowPulseEmitted;
         _services.CodingTokens.UsageUpdated -= OnCodingTokensUpdated;
         _services.Notes.ActiveNoteChanged -= OnNotesActiveChanged;
         _services.Notes.HistoryChanged -= OnNotesHistoryChanged;
@@ -418,7 +486,8 @@ public partial class WidgetsWindow : Window
     });
     private void OnMetricsUpdated(SystemMetrics metrics) => Dispatcher.BeginInvoke(() => UpdateMetricsWidgets(metrics));
     private void OnHerdrQuotaUpdated(HerdrQuotaSnapshot snap) => Dispatcher.BeginInvoke(() => UpdateHerdrQuotaCard(snap));
-    private void OnHerdrAgentsUpdated(HerdrAgentsSnapshot snap) => Dispatcher.BeginInvoke(() => UpdateHerdrAgentsCard(snap));
+    private void OnAgentStageUpdated(AgentStageSnapshot snap) => Dispatcher.BeginInvoke(() => UpdateAgentStageCard(snap));
+    private void OnAgentFlowPulseEmitted(AgentFlowPulse pulse) => Dispatcher.BeginInvoke(() => HandleAgentFlowPulse(pulse));
     private void OnCodingTokensUpdated(CodingTokenUsageSnapshot snap) => Dispatcher.BeginInvoke(() => UpdateCodingTokensCard(snap));
     private void OnPrimaryDisplayChanged(DisplayInfo info) => Dispatcher.BeginInvoke(() =>
     {
@@ -627,12 +696,21 @@ public partial class WidgetsWindow : Window
         UpdateMetricsWidgets(_services.SystemMonitor.Latest);
         if (_latestWeather != null) ApplyWeatherToUi(_latestWeather);
         if (_herdrQuotaGrid != null) UpdateHerdrQuotaCard(_services.Herdr.LatestQuota);
-        if (_herdrAgentsListPanel != null) UpdateHerdrAgentsCard(_services.Herdr.LatestAgents);
+        if (_stageRoleSprites.Count > 0) UpdateAgentStageCard(_services.AgentStage.Latest);
         if (_tokensTodayText != null) UpdateCodingTokensCard(_services.CodingTokens.Latest);
     }
 
     private void ClearWidgetRefs()
     {
+        AgentFlowLayer.ClearAllEffects();
+        _hoveredStageRole = null;
+        if (AgentDetailPopup.IsOpen) AgentDetailPopup.IsOpen = false;
+        _stageDeepIdleTimer.Stop();
+        _agentPopupShowTimer.Stop();
+        _agentPopupHideTimer.Stop();
+        _pendingPopoverRole = null;
+        _pendingPopoverAnchor = null;
+
         _clockTimeText = null;
         _clockDateText = null;
         _clockWeekText = null;
@@ -664,13 +742,24 @@ public partial class WidgetsWindow : Window
         _notesCardAnchor = null;
         _albumImage = null;
         _isAlbumHovered = false;
+        _herdrQuotaCardFrame = null;
+        _herdrAgentsCardFrame = null;
+        _codingTokensCardFrame = null;
+        _tokensBarHost = null;
         _herdrQuotaGrid = null;
         _herdrQuotaStatusText = null;
+        _quotaRoleAnchors.Clear();
         _herdrAgentsDot = null;
         _herdrAgentsWorkingText = null;
         _herdrAgentsTotalText = null;
         _herdrTokRateText = null;
-        _herdrAgentsListPanel = null;
+        _herdrAgentsRefreshIcon = null;
+        _stageInstallHintPill = null;
+        _stageRoleSprites.Clear();
+        _stageRoleSlots.Clear();
+        _stageRoleChips.Clear();
+        _stageRoleChipTexts.Clear();
+        _stageRoleNameTexts.Clear();
         _tokensScanHintText = null;
         _tokensTodayText = null;
         _tokensMonthText = null;
@@ -1937,8 +2026,8 @@ public partial class WidgetsWindow : Window
                 break;
 
             case WidgetCardType.HerdrAgents:
-                padding = new Thickness(14, 11, 14, 10);
-                content = BuildHerdrAgentsWideCard();
+                padding = new Thickness(10, 7, 10, 6);
+                content = BuildHerdrAgentsWideCard(cardW, cardH);
                 break;
 
             case WidgetCardType.CodingTokens:
@@ -1975,6 +2064,18 @@ public partial class WidgetsWindow : Window
         if (card.Type is WidgetCardType.WeatherClock or WidgetCardType.ClockCalendar or WidgetCardType.Weather)
         {
             _weatherCardRoot = frame;
+        }
+        else if (card.Type == WidgetCardType.HerdrQuota)
+        {
+            _herdrQuotaCardFrame = frame;
+        }
+        else if (card.Type == WidgetCardType.HerdrAgents)
+        {
+            _herdrAgentsCardFrame = frame;
+        }
+        else if (card.Type == WidgetCardType.CodingTokens)
+        {
+            _codingTokensCardFrame = frame;
         }
         else if (card.Type == WidgetCardType.MagicCreator)
         {
@@ -3276,6 +3377,7 @@ public partial class WidgetsWindow : Window
     {
         if (_herdrQuotaGrid == null) return;
         _herdrQuotaGrid.Children.Clear();
+        _quotaRoleAnchors.Clear();
 
         if (!snap.IsInstalled)
         {
@@ -3432,6 +3534,11 @@ public partial class WidgetsWindow : Window
             }
 
             _herdrQuotaGrid.Children.Add(col);
+            if (AgentStageService.TryResolveRole(p.ProviderId, out var matchedRole) ||
+                AgentStageService.TryResolveRole(p.DisplayName, out matchedRole))
+            {
+                _quotaRoleAnchors[matchedRole] = ringBox;
+            }
         }
     }
 
@@ -3442,17 +3549,22 @@ public partial class WidgetsWindow : Window
         return isInner ? SuccessMint : AccentBlue;
     }
 
-    // ---------- Card 9: Herdr Multi-Agent Collaboration + Working Count + Live TOK/S ----------
-    private UIElement BuildHerdrAgentsWideCard()
+    private bool _isStageLargeWorkshop;
+
+    // ---------- Card 9: 5-Mascot Anime Agent Glass Stage + Cross-Card Energy Flow (#312 / #313 / #320 / #322) ----------
+    private UIElement BuildHerdrAgentsWideCard(double cardW, double cardH)
     {
+        bool isLargeWorkshop = cardH >= 200.0;
+        _isStageLargeWorkshop = isLargeWorkshop;
+        double spriteSize = isLargeWorkshop ? 70.0 : 50.0;
+
         var grid = new Grid();
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+        // Row 0: Minimal Top Status Bar (Live dot + working count + live tok/s + Refresh + Herdr link)
+        var header = new DockPanel { Margin = new Thickness(2, 0, 2, isLargeWorkshop ? 8 : 0) };
 
-        // Right: Live TOK/S pill + Launch Herdr
         var rightStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var ratePill = new Border
         {
@@ -3460,18 +3572,35 @@ public partial class WidgetsWindow : Window
             BorderBrush = FreezeBrush(Color.FromArgb(0x36, 0x3D, 0x7F, 0xFF)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(6, 1.5, 6, 1.5),
-            Margin = new Thickness(0, 0, 6, 0)
+            Padding = new Thickness(6, 1, 6, 1),
+            Margin = new Thickness(0, 0, 4, 0)
         };
         _herdrTokRateText = new TextBlock
         {
-            Text = "0.0 tok/s",
-            FontSize = 10.5,
+            Text = "0.0 t/s",
+            FontSize = 10,
             FontWeight = FontWeights.SemiBold,
             Foreground = MutedText
         };
         Typography.SetNumeralAlignment(_herdrTokRateText, FontNumeralAlignment.Tabular);
         ratePill.Child = _herdrTokRateText;
+
+        _herdrAgentsRefreshIcon = new MorphIcon { IconName = "RefreshCw", IconSize = 11, Foreground = SecondaryText };
+        var refreshBtn = new Button
+        {
+            Style = (Style)FindResource("TaoTopBarButtonStyle"),
+            Width = 20,
+            Height = 20,
+            Padding = new Thickness(0),
+            Margin = new Thickness(0, 0, 2, 0),
+            ToolTip = "刷新 Agent 舞台状态",
+            Content = _herdrAgentsRefreshIcon
+        };
+        refreshBtn.Click += (_, _) =>
+        {
+            if (_herdrAgentsRefreshIcon != null) TaoMotion.SpinOnce(_herdrAgentsRefreshIcon);
+            _services.AgentStage.RefreshNow();
+        };
 
         var openHit = new Border
         {
@@ -3479,7 +3608,7 @@ public partial class WidgetsWindow : Window
             Padding = new Thickness(2, 1, 2, 1),
             Cursor = Cursors.Hand,
             ToolTip = "打开 Herdr 协作视图",
-            Child = new MorphIcon { IconName = "ExternalLink", IconSize = 12, Foreground = SecondaryText }
+            Child = new MorphIcon { IconName = "ExternalLink", IconSize = 11.5, Foreground = SecondaryText }
         };
         openHit.MouseLeftButtonUp += (_, e) =>
         {
@@ -3489,16 +3618,16 @@ public partial class WidgetsWindow : Window
         };
 
         rightStack.Children.Add(ratePill);
+        rightStack.Children.Add(refreshBtn);
         rightStack.Children.Add(openHit);
         DockPanel.SetDock(rightStack, Dock.Right);
         header.Children.Add(rightStack);
 
-        // Left: Live dot + Working count + Total live
         var leftStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _herdrAgentsDot = new Ellipse { Width = 7, Height = 7, Fill = MutedText, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
-        _herdrAgentsWorkingText = new TextBlock { Text = "0 工作中", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
+        _herdrAgentsDot = new Ellipse { Width = 6.5, Height = 6.5, Fill = MutedText, Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
+        _herdrAgentsWorkingText = new TextBlock { Text = "全部待命", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
         Typography.SetNumeralAlignment(_herdrAgentsWorkingText, FontNumeralAlignment.Tabular);
-        _herdrAgentsTotalText = new TextBlock { Text = "· 共 0", FontSize = 11, Foreground = MutedText, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        _herdrAgentsTotalText = new TextBlock { Text = "", FontSize = 10, Foreground = MutedText, Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         Typography.SetNumeralAlignment(_herdrAgentsTotalText, FontNumeralAlignment.Tabular);
         leftStack.Children.Add(_herdrAgentsDot);
         leftStack.Children.Add(_herdrAgentsWorkingText);
@@ -3508,125 +3637,564 @@ public partial class WidgetsWindow : Window
         Grid.SetRow(header, 0);
         grid.Children.Add(header);
 
-        var sep = new Border { Height = 1, Background = SubtleDivider, Margin = new Thickness(0, 0, 0, 6) };
-        Grid.SetRow(sep, 1);
-        grid.Children.Add(sep);
+        // Row 1: Dual-Layer Miniature Glass Stage (Recessed translucent deck + 5 interactive Chibi Mascot slots)
+        var stageHost = new Grid { ClipToBounds = false };
 
-        _herdrAgentsListPanel = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetRow(_herdrAgentsListPanel, 2);
-        grid.Children.Add(_herdrAgentsListPanel);
-        return grid;
-    }
-
-    private void UpdateHerdrAgentsCard(HerdrAgentsSnapshot snap)
-    {
-        if (_herdrAgentsListPanel == null) return;
-        _herdrAgentsListPanel.Children.Clear();
-
-        if (!snap.IsInstalled)
+        var deckFloor = new Border
         {
-            if (_herdrAgentsDot != null) _herdrAgentsDot.Fill = MutedText;
-            if (_herdrAgentsWorkingText != null) _herdrAgentsWorkingText.Text = "未安装 Herdr";
-            if (_herdrAgentsTotalText != null) _herdrAgentsTotalText.Text = "";
-            if (_herdrTokRateText != null) { _herdrTokRateText.Text = "-- tok/s"; _herdrTokRateText.Foreground = MutedText; }
-            var installHit = new Border
+            Height = isLargeWorkshop ? 48 : 24,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, isLargeWorkshop ? 24 : 17),
+            CornerRadius = new CornerRadius(10),
+            Background = new LinearGradientBrush(
+                Color.FromArgb(0x0A, 0xFF, 0xFF, 0xFF),
+                Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF),
+                new Point(0, 0), new Point(0, 1)),
+            BorderBrush = FreezeBrush(Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF)),
+            BorderThickness = new Thickness(1),
+            IsHitTestVisible = false
+        };
+        stageHost.Children.Add(deckFloor);
+
+        // Use 5-column Grid (NOT UniformGrid!) so scaled 1.28x-1.32x hero sprites & Zzz FX are NEVER layout-clipped (#326)
+        var actorsGrid = new Grid
+        {
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Margin = new Thickness(0),
+            ClipToBounds = false
+        };
+        for (int c = 0; c < 5; c++)
+        {
+            actorsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        }
+
+        _stageRoleSprites.Clear();
+        _stageRoleSlots.Clear();
+        _stageRoleChips.Clear();
+        _stageRoleChipTexts.Clear();
+        _stageRoleNameTexts.Clear();
+
+        bool desktopActive = Visibility == Visibility.Visible && IsVisible && !_isFullscreenPaused;
+        for (int colIdx = 0; colIdx < AgentRoleCatalog.All.Count; colIdx++)
+        {
+            var profile = AgentRoleCatalog.All[colIdx];
+            var role = profile.Role;
+            string shortLabel = role switch
+            {
+                AgentRoleId.Antigravity => "AGY",
+                AgentRoleId.StepCode => "Step",
+                _ => profile.DisplayName
+            };
+
+            var sprite = new AgentSpriteControl(role, spriteSize);
+            sprite.SetActivity(desktopActive);
+
+            // Bottom footer: crisp rounded-rect badge (CornerRadius=5) strictly bounded inside its column so adjacent active mascots NEVER overlap (#330)
+            var chipText = new TextBlock
+            {
+                Text = shortLabel,
+                FontSize = isLargeWorkshop ? 9.8 : 8.8,
+                FontWeight = FontWeights.Medium,
+                Foreground = MutedText,
+                TextWrapping = TextWrapping.NoWrap,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Typography.SetNumeralAlignment(chipText, FontNumeralAlignment.Tabular);
+
+            var chip = new Border
+            {
+                Background = Brushes.Transparent,
+                BorderBrush = Brushes.Transparent,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(isLargeWorkshop ? 5 : 4, isLargeWorkshop ? 1 : 0.5, isLargeWorkshop ? 5 : 4, isLargeWorkshop ? 1 : 0.5),
+                Margin = new Thickness(1, isLargeWorkshop ? 4 : 1, 1, 0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Child = chipText
+            };
+
+            TextBlock? separateNameText = null;
+            var stack = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                ClipToBounds = false
+            };
+            stack.Children.Add(sprite);
+
+            if (isLargeWorkshop)
+            {
+                separateNameText = new TextBlock
+                {
+                    Text = shortLabel,
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = MutedText,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 4, 0, 0)
+                };
+                stack.Children.Add(separateNameText);
+            }
+            stack.Children.Add(chip);
+
+            var slot = new Border
             {
                 Background = Brushes.Transparent,
                 Cursor = Cursors.Hand,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Child = new TextBlock { Text = "前往 herdr.dev 安装多 Agent 协作 ↗", FontSize = 11.5, Foreground = AccentBlue }
+                Padding = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Bottom,
+                ClipToBounds = false,
+                Child = stack
             };
-            installHit.MouseLeftButtonUp += (_, e) => { e.Handled = true; _services.Herdr.OpenHerdrWebsite(); };
-            _herdrAgentsListPanel.Children.Add(installHit);
-            return;
+
+            slot.MouseEnter += (_, _) =>
+            {
+                _hoveredStageRole = role;
+                _agentPopupHideTimer.Stop();
+                sprite.SetHovered(true);
+                ScheduleAgentDetailPopover(slot, role);
+            };
+            slot.MouseLeave += (_, _) =>
+            {
+                sprite.SetHovered(false);
+                if (_hoveredStageRole == role)
+                {
+                    _hoveredStageRole = null;
+                    _pendingPopoverRole = null;
+                    _pendingPopoverAnchor = null;
+                    _agentPopupShowTimer.Stop();
+                    _agentPopupHideTimer.Stop();
+                    _agentPopupHideTimer.Start();
+                }
+            };
+            slot.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                bool needsHelp = sprite.ActivityState == AgentActivityState.NeedsHelp;
+                sprite.TriggerCuteHop(withSparkle: !needsHelp);
+                if (needsHelp)
+                {
+                    if (_services.Herdr.IsHerdrInstalled()) _services.Herdr.LaunchOrFocusHerdr();
+                    else _services.Herdr.OpenHerdrWebsite();
+                }
+            };
+
+            _stageRoleSprites[role] = sprite;
+            _stageRoleSlots[role] = slot;
+            _stageRoleChips[role] = chip;
+            _stageRoleChipTexts[role] = chipText;
+            if (separateNameText != null) _stageRoleNameTexts[role] = separateNameText;
+            Grid.SetColumn(slot, colIdx);
+            actorsGrid.Children.Add(slot);
         }
+
+        stageHost.Children.Add(actorsGrid);
+
+        // Subtle install hint pill shown only if Herdr is not installed
+        _stageInstallHintPill = new Border
+        {
+            Visibility = Visibility.Collapsed,
+            Background = FreezeBrush(Color.FromArgb(0xD8, 0x16, 0x18, 0x20)),
+            BorderBrush = FreezeBrush(Color.FromArgb(0x48, 0x3D, 0x7F, 0xFF)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(9, 3, 9, 3),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Cursor = Cursors.Hand,
+            Child = new TextBlock { Text = "安装 Herdr 开启实时协作 ↗", FontSize = 10.5, Foreground = DropTargetLabelBrush }
+        };
+        _stageInstallHintPill.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            _services.Herdr.OpenHerdrWebsite();
+        };
+        stageHost.Children.Add(_stageInstallHintPill);
+
+        Grid.SetRow(stageHost, 1);
+        grid.Children.Add(stageHost);
+        return grid;
+    }
+
+    private void UpdateAgentStageCard(AgentStageSnapshot snap)
+    {
+        _latestStageSnapshot = snap;
+        if (_stageRoleSprites.Count == 0) return;
+
+        bool anyActive = snap.NeedsHelpRoleCount > 0 || snap.WorkingRoleCount > 0 || snap.Actors.Any(a => a.ActivityState != AgentActivityState.Idle);
+        if (anyActive)
+        {
+            _stageDeepIdleTimer.Stop();
+            _isStageDeepIdle = false;
+        }
+        else if (!_isStageDeepIdle && Visibility == Visibility.Visible && IsVisible && !_isFullscreenPaused)
+        {
+            if (!_stageDeepIdleTimer.IsEnabled) _stageDeepIdleTimer.Start();
+        }
+
+        if (_stageInstallHintPill != null)
+            _stageInstallHintPill.Visibility = snap.IsHerdrInstalled ? Visibility.Collapsed : Visibility.Visible;
 
         if (_herdrAgentsDot != null)
-            _herdrAgentsDot.Fill = snap.WorkingCount > 0 ? SuccessMint : (snap.BlockedCount > 0 ? WarnAmber : MutedText);
+            _herdrAgentsDot.Fill = snap.NeedsHelpRoleCount > 0 ? WarnAmber : (snap.WorkingRoleCount > 0 ? SuccessMint : MutedText);
+
         if (_herdrAgentsWorkingText != null)
-            _herdrAgentsWorkingText.Text = $"{snap.WorkingCount} 工作中";
-        if (_herdrAgentsTotalText != null)
-            _herdrAgentsTotalText.Text = snap.CollabLinkCount > 0
-                ? $"· 共 {snap.TotalLiveCount} · {snap.CollabLinkCount} 协作"
-                : $"· 共 {snap.TotalLiveCount}";
-        if (_herdrTokRateText != null)
         {
-            bool live = snap.IsRateLive && snap.LiveTokensPerSec > 0.05;
-            _herdrTokRateText.Text = live ? $"{snap.LiveTokensPerSec:0.0} tok/s" : "0.0 tok/s";
-            _herdrTokRateText.Foreground = live ? FreezeBrush(Color.FromRgb(0x6E, 0xB0, 0xFF)) : MutedText;
+            if (!snap.IsHerdrInstalled)
+            {
+                _herdrAgentsWorkingText.Text = "Agent 舞台";
+                _herdrAgentsWorkingText.Foreground = PrimaryText;
+            }
+            else if (snap.NeedsHelpRoleCount > 0)
+            {
+                _herdrAgentsWorkingText.Text = $"{snap.NeedsHelpRoleCount} 位等你协助";
+                _herdrAgentsWorkingText.Foreground = WarnAmber;
+            }
+            else
+            {
+                _herdrAgentsWorkingText.Text = snap.WorkingRoleCount > 0 ? $"{snap.WorkingRoleCount} 工作中" : "全部待命";
+                _herdrAgentsWorkingText.Foreground = PrimaryText;
+            }
         }
 
-        if (snap.Agents.Count == 0)
+        if (_herdrAgentsTotalText != null)
         {
-            _herdrAgentsListPanel.Children.Add(new TextBlock
+            if (snap.NeedsHelpRoleCount > 0 && snap.WorkingRoleCount > 0)
+                _herdrAgentsTotalText.Text = $"· {snap.WorkingRoleCount} 工作中";
+            else if (snap.ActiveCollabIds.Count >= 2)
+                _herdrAgentsTotalText.Text = $"· {snap.ActiveCollabIds.Count} 协作中";
+            else if (snap.TotalActiveSessions > 0)
+                _herdrAgentsTotalText.Text = $"· {snap.TotalActiveSessions} 任务";
+            else
+                _herdrAgentsTotalText.Text = string.Empty;
+        }
+
+        if (_herdrTokRateText != null)
+        {
+            bool live = snap.IsRateLive && snap.TotalTokensPerSecond > 0.05;
+            _herdrTokRateText.Text = live ? $"{snap.TotalTokensPerSecond:0.0} t/s" : "0.0 t/s";
+            _herdrTokRateText.Foreground = live ? DropTargetLabelBrush : MutedText;
+        }
+
+        foreach (var actor in snap.Actors)
+        {
+            bool isHelp = actor.ActivityState == AgentActivityState.NeedsHelp;
+            bool isActive = actor.ActivityState != AgentActivityState.Idle;
+
+            if (_stageRoleSprites.TryGetValue(actor.Role, out var sprite))
             {
-                Text = snap.IsRunning ? "所有 Agent 当前空闲" : "Herdr 未运行 · 点击右上角启动",
-                FontSize = 11.5,
-                Foreground = MutedText,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 12, 0, 0)
-            });
+                sprite.ApplySnapshot(actor, _isStageDeepIdle);
+            }
+
+            // Elevate working / help hero above receding idle companions so 1.28x-1.32x sprite & bottom badge never clip (#322)
+            if (_stageRoleSlots.TryGetValue(actor.Role, out var slot))
+            {
+                System.Windows.Controls.Panel.SetZIndex(slot, isHelp ? 20 : (isActive ? 10 : 0));
+            }
+
+            string shortName = actor.Role switch
+            {
+                AgentRoleId.Antigravity => "AGY",
+                AgentRoleId.StepCode => "Step",
+                _ => actor.DisplayName
+            };
+
+            if (_stageRoleChips.TryGetValue(actor.Role, out var chip) &&
+                _stageRoleChipTexts.TryGetValue(actor.Role, out var chipTb))
+            {
+                bool showBadge = isActive || actor.IsLowQuota;
+                if (showBadge)
+                {
+                    string compactStatus;
+                    if (isHelp)
+                    {
+                        compactStatus = string.IsNullOrWhiteSpace(actor.StatusChipText) ? "等你确认" : actor.StatusChipText;
+                    }
+                    else if (actor.ActivityState == AgentActivityState.Done)
+                    {
+                        compactStatus = "刚完成";
+                    }
+                    else if (actor.ActivityState == AgentActivityState.Working)
+                    {
+                        if (actor.TokensPerSecond >= 1000.0)
+                            compactStatus = $"{actor.TokensPerSecond / 1000.0:0.0}k/s";
+                        else if (actor.TokensPerSecond >= 1.0)
+                            compactStatus = $"{actor.TokensPerSecond:0}t/s";
+                        else if (actor.ActiveSessionCount >= 1)
+                            compactStatus = $"{actor.ActiveSessionCount}任务";
+                        else
+                            compactStatus = "工作中";
+                    }
+                    else
+                    {
+                        compactStatus = "低额度";
+                    }
+
+                    if (isHelp)
+                    {
+                        chip.Background = FreezeBrush(Color.FromArgb(0x3A, 0xF5, 0x9E, 0x0B));
+                        chip.BorderBrush = FreezeBrush(Color.FromArgb(0xB8, 0xF5, 0x9E, 0x0B));
+                        chipTb.Foreground = FreezeBrush(Color.FromRgb(0xFD, 0xE6, 0x8A));
+                    }
+                    else
+                    {
+                        Color accent = MagicWidgetRenderer.ParseHexColor(actor.AccentHex, Color.FromRgb(0x3D, 0x7F, 0xFF));
+                        chip.Background = FreezeBrush(Color.FromArgb(0x2E, accent.R, accent.G, accent.B));
+                        chip.BorderBrush = FreezeBrush(Color.FromArgb(0x70, accent.R, accent.G, accent.B));
+                        chipTb.Foreground = PrimaryText;
+                    }
+                    chipTb.FontWeight = FontWeights.SemiBold;
+                    chipTb.Text = compactStatus;
+                }
+                else
+                {
+                    chip.Background = Brushes.Transparent;
+                    chip.BorderBrush = Brushes.Transparent;
+                    chipTb.Foreground = MutedText;
+                    chipTb.FontWeight = FontWeights.Medium;
+                    chipTb.Text = _isStageLargeWorkshop ? "待命中" : shortName;
+                }
+            }
+
+            if (_stageRoleNameTexts.TryGetValue(actor.Role, out var nameTb))
+            {
+                nameTb.Foreground = isHelp ? WarnAmber : (isActive ? PrimaryText : MutedText);
+                nameTb.FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Medium;
+            }
+        }
+
+        UpdateAgentCollabFilaments(snap);
+
+        if (_hoveredStageRole.HasValue && AgentDetailPopup.IsOpen)
+        {
+            PopulateAgentDetailPopover(_hoveredStageRole.Value);
+        }
+    }
+
+    private void ScheduleAgentDetailPopover(UIElement anchor, AgentRoleId role)
+    {
+        if (AgentDetailPopup.IsOpen)
+        {
+            _agentPopupShowTimer.Stop();
+            ShowAgentDetailPopoverImmediate(anchor, role);
             return;
         }
 
-        // Prioritize working -> blocked -> done -> idle, show top 3 cleanly
-        var topAgents = snap.Agents
-            .OrderBy(a => a.State switch { "working" => 0, "blocked" => 1, "done" => 2, _ => 3 })
-            .ThenByDescending(a => a.StatusMs)
-            .Take(3);
+        _pendingPopoverAnchor = anchor;
+        _pendingPopoverRole = role;
+        _agentPopupShowTimer.Stop();
+        _agentPopupShowTimer.Start();
+    }
 
-        foreach (var ag in topAgents)
+    private void ShowAgentDetailPopoverImmediate(UIElement anchor, AgentRoleId role)
+    {
+        PopulateAgentDetailPopover(role);
+        if (!ReferenceEquals(AgentDetailPopup.PlacementTarget, anchor))
         {
-            var row = new DockPanel { Margin = new Thickness(0, 2.5, 0, 2.5) };
-            (Brush dotBrush, string stateLabel, Brush stateFg) = ag.State switch
-            {
-                "working" => (SuccessMint, "工作中", SuccessMint),
-                "blocked" => (WarnAmber, "待确认", WarnAmber),
-                "done" => (AccentBlue, "已完成", SecondaryText),
-                _ => (MutedText, "空闲", MutedText)
-            };
+            AgentDetailPopup.PlacementTarget = anchor;
+        }
+        if (!AgentDetailPopup.IsOpen)
+        {
+            TaoMotion.OpenPopup(AgentDetailPopup, AgentDetailSurface, offsetY: 5.0, origin: new Point(0.5, 1.0));
+        }
+    }
 
-            var stateTb = new TextBlock
-            {
-                Text = stateLabel,
-                FontSize = 10,
-                Foreground = stateFg,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(6, 0, 0, 0)
-            };
-            DockPanel.SetDock(stateTb, Dock.Right);
-            row.Children.Add(stateTb);
+    private void PopulateAgentDetailPopover(AgentRoleId role)
+    {
+        var snap = _latestStageSnapshot ?? _services.AgentStage.Latest;
+        var actor = snap.Actors.FirstOrDefault(a => a.Role == role);
+        var profile = AgentRoleCatalog.Get(role);
+        Color accent = MagicWidgetRenderer.ParseHexColor(profile.AccentHex, Color.FromRgb(0x3D, 0x7F, 0xFF));
+        var accentBrush = FreezeBrush(accent);
 
-            var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            left.Children.Add(new Ellipse { Width = 5.5, Height = 5.5, Fill = dotBrush, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
+        AgentDetailDot.Fill = accentBrush;
+        AgentDetailName.Text = profile.DisplayName;
 
-            string appTag = string.IsNullOrWhiteSpace(ag.App) ? "term" : ag.App;
-            var badge = new Border
-            {
-                Background = FreezeBrush(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF)),
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(4, 0.5, 4, 0.5),
-                Margin = new Thickness(0, 0, 6, 0),
-                Child = new TextBlock { Text = appTag, FontSize = 9.5, Foreground = SecondaryText }
-            };
-            left.Children.Add(badge);
+        if (actor == null)
+        {
+            AgentDetailStateText.Text = "待命中";
+            AgentDetailStateText.Foreground = MutedText;
+            AgentDetailStateBadge.Background = FreezeBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
+            AgentDetailLowBadge.Visibility = Visibility.Collapsed;
+            AgentDetailStatusText.Text = profile.ShortRoleHint;
+            AgentDetailSessionsText.Text = "0/0";
+            AgentDetailRateText.Text = "0 t/s";
+            AgentDetailTokensText.Text = "0";
+            AgentDetailQuotaRow.Visibility = Visibility.Collapsed;
+            return;
+        }
 
-            string title = !string.IsNullOrWhiteSpace(ag.Title) ? ag.Title
-                : !string.IsNullOrWhiteSpace(ag.SpaceName) ? ag.SpaceName
-                : ag.Address;
-            left.Children.Add(new TextBlock
+        (string stLabel, Brush stFg, Brush stBg) = actor.ActivityState switch
+        {
+            AgentActivityState.NeedsHelp => ("等你协助", WarnAmber, FreezeBrush(Color.FromArgb(0x32, 0xF5, 0x9E, 0x0B))),
+            AgentActivityState.Working => ("工作中", SuccessMint, FreezeBrush(Color.FromArgb(0x26, 0x3A, 0xD2, 0x9F))),
+            AgentActivityState.Done => ("刚完成", DropTargetLabelBrush, FreezeBrush(Color.FromArgb(0x28, 0x3D, 0x7F, 0xFF))),
+            _ => ("待命中", SecondaryText, FreezeBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)))
+        };
+        AgentDetailStateText.Text = stLabel;
+        AgentDetailStateText.Foreground = stFg;
+        AgentDetailStateBadge.Background = stBg;
+        AgentDetailLowBadge.Visibility = actor.IsLowQuota ? Visibility.Visible : Visibility.Collapsed;
+
+        AgentDetailStatusText.Text = actor.ActivityState == AgentActivityState.NeedsHelp
+            ? $"{(string.IsNullOrWhiteSpace(actor.DetailStatusText) ? "等待确认" : actor.DetailStatusText)} · 点击立即处理"
+            : (string.IsNullOrWhiteSpace(actor.DetailStatusText) ? profile.ShortRoleHint : actor.DetailStatusText);
+        AgentDetailSessionsText.Text = $"{actor.ActiveSessionCount}/{actor.TotalSessionCount}";
+        AgentDetailRateText.Text = actor.TokensPerSecond > 0.05 ? $"{actor.TokensPerSecond:0.0} t/s" : "0 t/s";
+        AgentDetailTokensText.Text = FormatTokenCompact(actor.TodayTokens);
+
+        if (actor.QuotaRemainingPercent.HasValue)
+        {
+            double pct = Math.Clamp(actor.QuotaRemainingPercent.Value, 0.0, 100.0);
+            AgentDetailQuotaRow.Visibility = Visibility.Visible;
+            AgentDetailQuotaPctText.Text = $"剩余额度 {pct:0}%";
+            AgentDetailQuotaResetText.Text = actor.QuotaResetText ?? string.Empty;
+            AgentDetailQuotaFill.Width = Math.Round(186.0 * (pct / 100.0));
+            AgentDetailQuotaFill.Background = pct <= 10.0 ? DangerRed : (pct <= 25.0 ? WarnAmber : accentBrush);
+        }
+        else
+        {
+            AgentDetailQuotaRow.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void UpdateAgentCollabFilaments(AgentStageSnapshot snap)
+    {
+        if (!TaoMotion.IsMotionEnabled || Visibility != Visibility.Visible || !IsVisible || _isFullscreenPaused ||
+            _herdrAgentsCardFrame == null || snap.CollabLinks.Count == 0)
+        {
+            AgentFlowLayer.UpdateCollabFilaments(Array.Empty<(Point, Point, string)>());
+            return;
+        }
+
+        // Defer coordinate resolution until layout is updated if slots have not measured yet
+        if (!TryGetAnchorCenter(_herdrAgentsCardFrame, out _))
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
             {
-                Text = title,
-                FontSize = 11.5,
-                Foreground = CardPrimaryText,
-                MaxWidth = 148,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Center
+                if (_latestStageSnapshot != null) PushCollabFilamentsNow(_latestStageSnapshot);
             });
+            return;
+        }
+        PushCollabFilamentsNow(snap);
+    }
 
-            row.ToolTip = $"{appTag} ({ag.Machine}) · {title}\n{ag.StatusMessage}";
-            row.Children.Add(left);
-            _herdrAgentsListPanel.Children.Add(row);
+    private void PushCollabFilamentsNow(AgentStageSnapshot snap)
+    {
+        var links = new List<(Point From, Point To, string AccentHex)>();
+        foreach (var link in snap.CollabLinks)
+        {
+            if (_stageRoleSlots.TryGetValue(link.From, out var fromEl) &&
+                _stageRoleSlots.TryGetValue(link.To, out var toEl) &&
+                TryGetAnchorCenter(fromEl, out var pFrom, yFrac: 0.45) &&
+                TryGetAnchorCenter(toEl, out var pTo, yFrac: 0.45))
+            {
+                string hex = AgentRoleCatalog.Get(link.From).AccentHex;
+                links.Add((pFrom, pTo, hex));
+            }
+        }
+        AgentFlowLayer.UpdateCollabFilaments(links);
+    }
+
+    private void HandleAgentFlowPulse(AgentFlowPulse pulse)
+    {
+        bool active = Visibility == Visibility.Visible && IsVisible && !_isFullscreenPaused;
+        if (!active || !TaoMotion.IsMotionEnabled) return;
+        if (_herdrAgentsCardFrame == null) return;
+
+        FrameworkElement? stageAnchor = _stageRoleSlots.TryGetValue(pulse.Role, out var slot) ? slot : _herdrAgentsCardFrame;
+        if (!TryGetAnchorCenter(stageAnchor, out var stagePt, yFrac: 0.48)) return;
+
+        if (pulse.Kind == AgentFlowKind.QuotaToStage)
+        {
+            FrameworkElement? quotaAnchor = _quotaRoleAnchors.TryGetValue(pulse.Role, out var qRing) ? qRing : _herdrQuotaCardFrame;
+            if (quotaAnchor != null && TryGetAnchorCenter(quotaAnchor, out var quotaPt))
+            {
+                AgentFlowLayer.EmitEnergyPulse(
+                    quotaPt,
+                    stagePt,
+                    pulse.AccentHex,
+                    pulse.ParticleCount,
+                    pulse.Intensity,
+                    onArrive: () => FlashCardReceiveGlow(_herdrAgentsCardFrame, null, pulse.AccentHex));
+            }
+            else
+            {
+                // Graceful single-card degradation when Quota card is hidden or on another page
+                FlashCardReceiveGlow(_herdrAgentsCardFrame, null, pulse.AccentHex);
+            }
+        }
+        else if (pulse.Kind == AgentFlowKind.StageToTokens)
+        {
+            FrameworkElement? tokenAnchor = _tokensBarHost ?? (FrameworkElement?)_codingTokensCardFrame;
+            if (tokenAnchor != null && TryGetAnchorCenter(tokenAnchor, out var tokenPt))
+            {
+                AgentFlowLayer.EmitEnergyPulse(
+                    stagePt,
+                    tokenPt,
+                    pulse.AccentHex,
+                    pulse.ParticleCount,
+                    pulse.Intensity,
+                    onArrive: () => FlashCardReceiveGlow(_codingTokensCardFrame, _tokensBarHost, pulse.AccentHex));
+            }
+            else
+            {
+                // Graceful single-card degradation when CodingTokens card is hidden
+                FlashCardReceiveGlow(_herdrAgentsCardFrame, null, pulse.AccentHex);
+            }
+        }
+    }
+
+    private bool TryGetAnchorCenter(FrameworkElement? el, out Point pt, double xFrac = 0.5, double yFrac = 0.5)
+    {
+        pt = default;
+        if (el == null || !el.IsVisible || el.ActualWidth <= 0 || el.ActualHeight <= 0) return false;
+        try
+        {
+            if (PresentationSource.FromVisual(el) == null || PresentationSource.FromVisual(AgentFlowLayer) == null)
+                return false;
+            pt = el.TranslatePoint(new Point(el.ActualWidth * xFrac, el.ActualHeight * yFrac), AgentFlowLayer);
+            return double.IsFinite(pt.X) && double.IsFinite(pt.Y);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void FlashCardReceiveGlow(Border? cardFrame, Border? innerBar, string accentHex)
+    {
+        if (!TaoMotion.IsMotionEnabled || cardFrame == null || !cardFrame.IsVisible) return;
+
+        if (TryGetOverlayBounds(cardFrame, out var cardBounds))
+        {
+            AgentFlowLayer.EmitReceiveGlow(cardBounds, accentHex, cornerRadius: 21.0);
+        }
+
+        if (innerBar != null && TryGetOverlayBounds(innerBar, out var barBounds))
+        {
+            AgentFlowLayer.EmitReceiveGlow(barBounds, accentHex, cornerRadius: 3.0);
+        }
+    }
+
+    private bool TryGetOverlayBounds(FrameworkElement? el, out Rect bounds)
+    {
+        bounds = default;
+        if (el == null || !el.IsVisible || el.ActualWidth <= 0 || el.ActualHeight <= 0) return false;
+        try
+        {
+            if (PresentationSource.FromVisual(el) == null || PresentationSource.FromVisual(AgentFlowLayer) == null)
+                return false;
+            Point topLeft = el.TranslatePoint(new Point(0, 0), AgentFlowLayer);
+            if (!double.IsFinite(topLeft.X) || !double.IsFinite(topLeft.Y)) return false;
+            bounds = new Rect(topLeft.X, topLeft.Y, el.ActualWidth, el.ActualHeight);
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -3677,6 +4245,7 @@ public partial class WidgetsWindow : Window
             ClipToBounds = true,
             Margin = new Thickness(0, 0, 0, 5)
         };
+        _tokensBarHost = barHost;
         _tokensBarGrid = new Grid();
         barHost.Child = _tokensBarGrid;
 
@@ -4937,6 +5506,13 @@ public partial class WidgetsWindow : Window
             try
             {
                 _services.Shell.SaveCardGridPosition(card.Id, card.PageId, persistedCol, snapRow, card.SpanCols, card.SpanRows);
+                if (card.Type == WidgetCardType.HerdrAgents && _latestStageSnapshot != null)
+                {
+                    Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+                    {
+                        if (_latestStageSnapshot != null) UpdateAgentCollabFilaments(_latestStageSnapshot);
+                    });
+                }
             }
             catch (Exception ex)
             {
@@ -5429,12 +6005,12 @@ public partial class WidgetsWindow : Window
         return false;
     }
 
-    private static SolidColorBrush FreezeBrush(Color c)
+    private static SolidColorBrush FreezeBrush(Color c) => FrozenBrushCache.GetOrAdd(c, static col =>
     {
-        var b = new SolidColorBrush(c);
+        var b = new SolidColorBrush(col);
         b.Freeze();
         return b;
-    }
+    });
 
     private static DropShadowEffect FreezeDialogShadow()
     {

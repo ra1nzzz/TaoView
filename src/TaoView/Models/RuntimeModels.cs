@@ -281,6 +281,7 @@ public sealed class HerdrAgentsSnapshot
     public double LiveTokensPerSec { get; init; }
     public bool IsRateLive { get; init; }
     public string ActiveRateAgent { get; init; } = string.Empty;
+    public IReadOnlyDictionary<string, double> LiveRatesByAgent { get; init; } = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
     public int CollabLinkCount { get; init; }
     public IReadOnlyList<HerdrAgentEntry> Agents { get; init; } = Array.Empty<HerdrAgentEntry>();
     public DateTime Timestamp { get; init; } = DateTime.Now;

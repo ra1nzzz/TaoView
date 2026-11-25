@@ -21,6 +21,7 @@ public interface ITaoViewServices
     IWeatherService Weather { get; }
     IHerdrService Herdr { get; }
     ICodingTokenUsageService CodingTokens { get; }
+    IAgentStageService AgentStage { get; }
     IHotkeyService Hotkeys { get; }
     INotesService Notes { get; }
     IAgentCliService AgentClis { get; }
@@ -201,6 +202,14 @@ public interface ICodingTokenUsageService
 {
     CodingTokenUsageSnapshot Latest { get; }
     event Action<CodingTokenUsageSnapshot>? UsageUpdated;
+    void RefreshNow();
+}
+
+public interface IAgentStageService
+{
+    AgentStageSnapshot Latest { get; }
+    event Action<AgentStageSnapshot>? StageUpdated;
+    event Action<AgentFlowPulse>? FlowPulseEmitted;
     void RefreshNow();
 }
 

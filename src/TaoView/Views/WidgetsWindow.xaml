@@ -24,6 +24,9 @@
         <!-- Unified 1:1 Micro-Grid Desktop Canvas (Open Left Bare Icons + Center Whitespace + Right Cards) -->
         <Canvas x:Name="DesktopCanvas" Background="Transparent" ClipToBounds="True" />
 
+        <!-- Cross-Card Energy Flow & Multi-Agent Collaboration Filaments Overlay (Click-Through, 0% Idle CPU) -->
+        <controls:AgentFlowOverlay x:Name="AgentFlowLayer" IsHitTestVisible="False" />
+
         <!-- Minimalist Multi-Page Sliding Pill Indicator (12 DIP above Dock safe area) -->
         <Grid x:Name="PageIndicatorHost"
               HorizontalAlignment="Center"
@@ -245,6 +248,85 @@
                         <TextBlock Text="选择生成引擎" FontSize="11.5" FontWeight="SemiBold" Foreground="#B3FFFFFF" VerticalAlignment="Center" />
                     </DockPanel>
                     <StackPanel x:Name="MagicCreatorAgentListPanel" />
+                </StackPanel>
+            </Border>
+        </Popup>
+
+        <!-- Agent Stage Character Hover Detail Popover (L3 Frosted Glass, Non-Interactive to Prevent Hover Flicker) -->
+        <Popup x:Name="AgentDetailPopup"
+               Placement="Top"
+               VerticalOffset="-6"
+               StaysOpen="True"
+               AllowsTransparency="True"
+               PopupAnimation="None">
+            <Border x:Name="AgentDetailSurface"
+                    Width="232"
+                    Margin="10"
+                    Background="#F2161618"
+                    BorderBrush="#38FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="12,10"
+                    IsHitTestVisible="False"
+                    Effect="{StaticResource TaoPopupShadow}">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,5">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border x:Name="AgentDetailLowBadge"
+                                    Visibility="Collapsed"
+                                    Background="#2AE5484D"
+                                    BorderBrush="#66E5484D"
+                                    BorderThickness="1"
+                                    CornerRadius="5"
+                                    Padding="5,1"
+                                    Margin="0,0,4,0">
+                                <TextBlock Text="低额度" FontSize="9.5" FontWeight="SemiBold" Foreground="#FFFF8A8A" />
+                            </Border>
+                            <Border x:Name="AgentDetailStateBadge"
+                                    Background="#18FFFFFF"
+                                    CornerRadius="5"
+                                    Padding="6,1.5">
+                                <TextBlock x:Name="AgentDetailStateText" Text="待命中" FontSize="10" FontWeight="SemiBold" Foreground="#B3FFFFFF" />
+                            </Border>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="AgentDetailDot" Width="7" Height="7" Fill="#3D7FFF" Margin="0,0,6,0" VerticalAlignment="Center" />
+                            <TextBlock x:Name="AgentDetailName" Text="Claude" FontSize="13" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </DockPanel>
+
+                    <TextBlock x:Name="AgentDetailStatusText"
+                               Text="安静待命中"
+                               FontSize="11"
+                               Foreground="#B3FFFFFF"
+                               TextTrimming="CharacterEllipsis"
+                               Margin="0,0,0,8" />
+
+                    <UniformGrid Columns="3" Margin="0,0,0,6">
+                        <StackPanel>
+                            <TextBlock x:Name="AgentDetailSessionsText" Text="0/0" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF" Typography.NumeralAlignment="Tabular" />
+                            <TextBlock Text="活跃会话" FontSize="9.5" Foreground="#73FFFFFF" Margin="0,1,0,0" />
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock x:Name="AgentDetailRateText" Text="0 t/s" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF" Typography.NumeralAlignment="Tabular" />
+                            <TextBlock Text="实时速率" FontSize="9.5" Foreground="#73FFFFFF" Margin="0,1,0,0" />
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock x:Name="AgentDetailTokensText" Text="0" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF" Typography.NumeralAlignment="Tabular" />
+                            <TextBlock Text="今日用量" FontSize="9.5" Foreground="#73FFFFFF" Margin="0,1,0,0" />
+                        </StackPanel>
+                    </UniformGrid>
+
+                    <StackPanel x:Name="AgentDetailQuotaRow" Visibility="Collapsed" Margin="0,2,0,0">
+                        <Border Height="1" Background="#16FFFFFF" Margin="0,0,0,6" />
+                        <DockPanel Margin="0,0,0,4">
+                            <TextBlock x:Name="AgentDetailQuotaResetText" DockPanel.Dock="Right" Text="" FontSize="9.5" Foreground="#73FFFFFF" VerticalAlignment="Center" />
+                            <TextBlock x:Name="AgentDetailQuotaPctText" Text="剩余额度 100%" FontSize="10.5" FontWeight="Medium" Foreground="#CCFFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <Border Height="4" CornerRadius="2" Background="#1CFFFFFF" ClipToBounds="True">
+                            <Border x:Name="AgentDetailQuotaFill" HorizontalAlignment="Left" Width="100" CornerRadius="2" Background="#3AD29F" />
+                        </Border>
+                    </StackPanel>
                 </StackPanel>
             </Border>
         </Popup>

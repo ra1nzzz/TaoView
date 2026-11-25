@@ -1957,6 +1957,202 @@ try
             }
             Check("MagicReducer.EvaluateIsActiveWorking handles loopback offline/paused/playing, SMTC & explicit activeWhen (#303)", evalOk);
         }
+
+        // 21. #312 Agent Stage 5-character state machine, role aliases, LowQuota, cross-card flow pulses & clean Chinese chips
+        {
+            bool roleMapOk =
+                AgentStageService.TryResolveRole("Claude Code", out var r1) && r1 == AgentRoleId.Claude &&
+                AgentStageService.TryResolveRole("agy", out var r2) && r2 == AgentRoleId.Antigravity &&
+                AgentStageService.TryResolveRole("Antigravity CLI", out var r2b) && r2b == AgentRoleId.Antigravity &&
+                AgentStageService.TryResolveRole("chatgpt", out var r3) && r3 == AgentRoleId.Codex &&
+                AgentStageService.TryResolveRole("openai", out var r3b) && r3b == AgentRoleId.Codex &&
+                AgentStageService.TryResolveRole("Cursor", out var r4) && r4 == AgentRoleId.Cursor &&
+                AgentStageService.TryResolveRole("step", out var r5) && r5 == AgentRoleId.StepCode &&
+                AgentStageService.TryResolveRole("StepFun", out var r5b) && r5b == AgentRoleId.StepCode &&
+                !AgentStageService.TryResolveRole("pwsh", out _) &&
+                !AgentStageService.TryResolveRole("shell", out _) &&
+                AgentRoleCatalog.Get(AgentRoleId.Claude).AccentHex == "#D97757" &&
+                AgentRoleCatalog.Get(AgentRoleId.Antigravity).AccentHex == "#6B8CFF" &&
+                AgentRoleCatalog.Get(AgentRoleId.Codex).AccentHex == "#8B7CFF" &&
+                AgentRoleCatalog.Get(AgentRoleId.Cursor).AccentHex == "#38BDF8" &&
+                AgentRoleCatalog.Get(AgentRoleId.StepCode).AccentHex == "#22D3EE";
+            Check("AgentStageService resolves all 5 canonical roles & brand colors and ignores generic shells (#312)", roleMapOk);
+
+            var stageHerdr = new TestHerdrService();
+            var stageToks = new TestCodingTokenUsageService();
+            using var stageSvc = new AgentStageService(fakeConfig, stageHerdr, stageToks);
+
+            var t0 = new DateTimeOffset(2026, 11, 25, 11, 0, 0, TimeSpan.Zero);
+            var quota = new HerdrQuotaSnapshot
+            {
+                IsInstalled = true,
+                HasData = true,
+                Providers = new[]
+                {
+                    new HerdrProviderQuota
+                    {
+                        ProviderId = "claude",
+                        DisplayName = "Claude",
+                        Windows = new[] { new HerdrQuotaWindow { Label = "5h", UsedPercent = 92.0, ResetCountdownText = "1h 10m" } }
+                    },
+                    new HerdrProviderQuota
+                    {
+                        ProviderId = "agy",
+                        DisplayName = "Antigravity",
+                        Windows = new[] { new HerdrQuotaWindow { Label = "Daily", UsedPercent = 40.0, ResetCountdownText = "5h 0m" } }
+                    }
+                }
+            };
+            var agentsWorking = new HerdrAgentsSnapshot
+            {
+                IsInstalled = true,
+                IsRunning = true,
+                WorkingCount = 2,
+                TotalLiveCount = 3,
+                LiveTokensPerSec = 142.0,
+                IsRateLive = true,
+                ActiveRateAgent = "claude",
+                LiveRatesByAgent = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { ["claude"] = 142.0 },
+                Agents = new[]
+                {
+                    new HerdrAgentEntry
+                    {
+                        Id = "local:1",
+                        App = "claude",
+                        Title = @"管理员:C:\Program Files\PowerShell\7\pwsh.exe",
+                        State = "working",
+                        StatusMessage = @"C:\Users\Admin\Desktop\secret.ps1"
+                    },
+                    new HerdrAgentEntry
+                    {
+                        Id = "local:2",
+                        App = "agy",
+                        Title = @"C:\Projects\MagicView",
+                        State = "working"
+                    },
+                    new HerdrAgentEntry
+                    {
+                        Id = "local:3",
+                        App = "codex",
+                        Title = "idle-codex",
+                        State = "idle"
+                    }
+                }
+            };
+            var tokensBase = new CodingTokenUsageSnapshot
+            {
+                TodayTokens = 10000,
+                ByAgent = new[]
+                {
+                    new AgentTokenBreakdown { AgentName = "Claude Code", TodayTokens = 6000 },
+                    new AgentTokenBreakdown { AgentName = "Antigravity CLI", TodayTokens = 4000 }
+                }
+            };
+
+            // Step 1 (t0): Claude + Antigravity working -> collab active, LowQuota on Claude (8% <= 10%), QuotaToStage & StageToTokens pulses emitted, zero dirty paths!
+            var (snap0, pulses0) = stageSvc.Evaluate(quota, agentsWorking, tokensBase, t0);
+            var claude0 = snap0.Actors.Single(a => a.Role == AgentRoleId.Claude);
+            var agy0 = snap0.Actors.Single(a => a.Role == AgentRoleId.Antigravity);
+            var codex0 = snap0.Actors.Single(a => a.Role == AgentRoleId.Codex);
+
+            bool step0Ok =
+                snap0.Actors.Count == 5 &&
+                snap0.WorkingRoleCount == 2 &&
+                snap0.ActiveCollabIds.Contains(AgentRoleId.Claude) &&
+                snap0.ActiveCollabIds.Contains(AgentRoleId.Antigravity) &&
+                snap0.CollabLinks.Count == 1 &&
+                claude0.ActivityState == AgentActivityState.Working &&
+                claude0.IsLowQuota &&
+                claude0.QuotaRemainingPercent == 8.0 &&
+                claude0.QuotaResetText == "1h 10m" &&
+                agy0.ActivityState == AgentActivityState.Working &&
+                !agy0.IsLowQuota &&
+                codex0.ActivityState == AgentActivityState.Idle &&
+                !claude0.StatusChipText.Contains("C:\\", StringComparison.OrdinalIgnoreCase) &&
+                !claude0.StatusChipText.Contains("管理员", StringComparison.Ordinal) &&
+                !claude0.DetailStatusText.Contains("C:\\", StringComparison.OrdinalIgnoreCase) &&
+                pulses0.Any(p => p.Kind == AgentFlowKind.QuotaToStage && p.Role == AgentRoleId.Claude && p.AccentHex == "#D97757") &&
+                pulses0.Any(p => p.Kind == AgentFlowKind.QuotaToStage && p.Role == AgentRoleId.Antigravity) &&
+                pulses0.Any(p => p.Kind == AgentFlowKind.StageToTokens && p.Role == AgentRoleId.Claude);
+
+            // Step 2 (t0 + 0.5s): Rapid re-poll MUST be rate-limited (no duplicate QuotaToStage / StageToTokens spam!)
+            var (_, pulsesFast) = stageSvc.Evaluate(quota, agentsWorking, tokensBase, t0.AddSeconds(0.5));
+            bool antiSpamOk = pulsesFast.Count == 0;
+
+            // Step 3 (t0 + 2.5s): Cooldown elapsed + token delta on Antigravity -> follow-up QuotaToStage & StageToTokens emitted!
+            var tokensDelta = new CodingTokenUsageSnapshot
+            {
+                TodayTokens = 16000,
+                ByAgent = new[]
+                {
+                    new AgentTokenBreakdown { AgentName = "Claude Code", TodayTokens = 6000 },
+                    new AgentTokenBreakdown { AgentName = "Antigravity CLI", TodayTokens = 10000 }
+                }
+            };
+            var (_, pulsesLater) = stageSvc.Evaluate(quota, agentsWorking, tokensDelta, t0.AddSeconds(2.5));
+            bool followUpPulseOk =
+                pulsesLater.Any(p => p.Kind == AgentFlowKind.QuotaToStage && p.Role == AgentRoleId.Claude) &&
+                pulsesLater.Any(p => p.Kind == AgentFlowKind.StageToTokens && p.Role == AgentRoleId.Antigravity);
+
+            Check("AgentStageService computes LowQuota, CollabLinks, clean Chinese chips & rate-limited cross-card flow pulses (#312)",
+                step0Ok && antiSpamOk && followUpPulseOk);
+
+            // Step 4: Working -> Done (2.4s celebration) -> Idle state machine transitions
+            var agentsAllIdle = new HerdrAgentsSnapshot { IsInstalled = true, IsRunning = true, IsRateLive = false };
+            var (snapDoneStart, _) = stageSvc.Evaluate(quota, agentsAllIdle, tokensDelta, t0.AddSeconds(3.0));
+            var (snapDoneMid, _) = stageSvc.Evaluate(quota, agentsAllIdle, tokensDelta, t0.AddSeconds(4.2));
+            var (snapIdleAfter, _) = stageSvc.Evaluate(quota, agentsAllIdle, tokensDelta, t0.AddSeconds(5.5));
+
+            bool doneMachineOk =
+                snapDoneStart.Actors.Single(a => a.Role == AgentRoleId.Claude).ActivityState == AgentActivityState.Done &&
+                snapDoneStart.Actors.Single(a => a.Role == AgentRoleId.Claude).StatusChipText == "刚完成" &&
+                snapDoneMid.Actors.Single(a => a.Role == AgentRoleId.Claude).ActivityState == AgentActivityState.Done &&
+                snapIdleAfter.Actors.Single(a => a.Role == AgentRoleId.Claude).ActivityState == AgentActivityState.Idle &&
+                snapIdleAfter.Actors.Single(a => a.Role == AgentRoleId.Claude).StatusChipText == "待命中" &&
+                snapIdleAfter.ActiveCollabIds.Count == 0;
+            Check("AgentStageService transitions Working -> Done (2.4s) -> Idle cleanly (#312)", doneMachineOk);
+
+            // Step 5 (#315): NeedsHelp has highest priority (> Working / tok/s / Done / Idle) & maps waiting/approval/blocked/error cleanly
+            var agentsNeedsHelp = new HerdrAgentsSnapshot
+            {
+                IsInstalled = true,
+                IsRunning = true,
+                LiveTokensPerSec = 95.0,
+                IsRateLive = true,
+                LiveRatesByAgent = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { ["claude"] = 95.0 },
+                Agents = new[]
+                {
+                    new HerdrAgentEntry { Id = "local:h1", App = "claude", State = "working" },
+                    new HerdrAgentEntry { Id = "local:h2", App = "claude", State = "needs_approval", Title = @"C:\secret\approval" },
+                    new HerdrAgentEntry { Id = "local:h3", App = "codex", State = "failed" },
+                    new HerdrAgentEntry { Id = "local:h4", App = "cursor", State = "waiting_input" }
+                }
+            };
+            var (snapHelp, _) = stageSvc.Evaluate(quota, agentsNeedsHelp, tokensDelta, t0.AddSeconds(7.0));
+            var claudeHelp = snapHelp.Actors.Single(a => a.Role == AgentRoleId.Claude);
+            var codexHelp = snapHelp.Actors.Single(a => a.Role == AgentRoleId.Codex);
+            var cursorHelp = snapHelp.Actors.Single(a => a.Role == AgentRoleId.Cursor);
+            bool needsHelpOk =
+                AgentStageService.IsNeedsHelpState("waiting") &&
+                AgentStageService.IsNeedsHelpState("waiting_input") &&
+                AgentStageService.IsNeedsHelpState("needs_approval") &&
+                AgentStageService.IsNeedsHelpState("permission") &&
+                AgentStageService.IsNeedsHelpState("blocked") &&
+                AgentStageService.IsNeedsHelpState("error") &&
+                AgentStageService.IsNeedsHelpState("attention") &&
+                !AgentStageService.IsNeedsHelpState("working") &&
+                !AgentStageService.IsNeedsHelpState("idle") &&
+                snapHelp.NeedsHelpRoleCount == 3 &&
+                claudeHelp.ActivityState == AgentActivityState.NeedsHelp &&
+                claudeHelp.NeedsHelpCount == 1 &&
+                claudeHelp.StatusChipText == "等你确认" &&
+                !claudeHelp.StatusChipText.Contains("C:\\", StringComparison.OrdinalIgnoreCase) &&
+                codexHelp.ActivityState == AgentActivityState.NeedsHelp &&
+                codexHelp.StatusChipText == "需要协助" &&
+                cursorHelp.ActivityState == AgentActivityState.NeedsHelp &&
+                cursorHelp.StatusChipText == "等你确认";
+            Check("AgentStageService NeedsHelp overrides Working/tok/s & maps waiting/approval/blocked/error (#315)", needsHelpOk);
+        }
     }
 
     widgetService.Dispose();
@@ -1974,6 +2170,27 @@ sealed class AlwaysMissingRunner : IMagicProcessRunner
 {
     public Task<MagicProcessResult> RunAsync(MagicProcessSpec spec, CancellationToken ct = default)
         => Task.FromResult(new MagicProcessResult(false, false, false, false, null, "", "", 1, "not installed"));
+}
+
+sealed class TestHerdrService : IHerdrService
+{
+    public string OfficialUrl => "https://herdr.dev";
+    public bool IsHerdrInstalled() => true;
+    public bool IsHerdrRunning() => true;
+    public void OpenHerdrWebsite() { }
+    public void LaunchOrFocusHerdr() { }
+    public HerdrQuotaSnapshot LatestQuota { get; set; } = new();
+    public HerdrAgentsSnapshot LatestAgents { get; set; } = new();
+    public event Action<HerdrQuotaSnapshot>? QuotaUpdated { add { } remove { } }
+    public event Action<HerdrAgentsSnapshot>? AgentsUpdated { add { } remove { } }
+    public void RefreshNow() { }
+}
+
+sealed class TestCodingTokenUsageService : ICodingTokenUsageService
+{
+    public CodingTokenUsageSnapshot Latest { get; set; } = new();
+    public event Action<CodingTokenUsageSnapshot>? UsageUpdated { add { } remove { } }
+    public void RefreshNow() { }
 }
 
 sealed class TestConfigService : IConfigService

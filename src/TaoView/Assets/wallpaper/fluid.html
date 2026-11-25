@@ -399,13 +399,73 @@
       uniform sampler2D uTexture;
       uniform float uTime;
       uniform float uBrightness;
+      uniform vec2 uResolution;
+      uniform float uPixelSize;
       uniform vec3 uBgTop;
       uniform vec3 uBgBottom;
 
       float hash21(vec2 p) {
-        p = fract(p * vec2(234.34, 435.345));
-        p += dot(p, p + 34.23);
-        return fract(p.x * p.y);
+        vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
+      }
+
+      vec2 hash22(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.xx + p3.yz) * p3.zy);
+      }
+
+      vec3 renderStarLayer(
+        vec2 px,
+        float cellSize,
+        float prob,
+        float minR,
+        float maxR,
+        float minAlpha,
+        float maxAlpha,
+        vec2 driftSpeed,
+        float twinkleSpeed,
+        float twinkleDepth,
+        float margin,
+        float glowBoost,
+        float haloBoost,
+        vec3 tintA,
+        vec3 tintB,
+        float seedOffset,
+        float aa
+      ) {
+        vec2 drifted = px + driftSpeed * uTime + vec2(seedOffset * 137.0, seedOffset * 251.0);
+        vec2 grid = drifted / cellSize;
+        vec2 cell = mod(floor(grid), 256.0);
+        float spawn = hash21(cell + seedOffset * 19.37);
+        if (spawn > prob) return vec3(0.0);
+
+        vec2 localPx = fract(grid) * cellSize;
+        vec2 jitter = hash22(cell + seedOffset * 41.73 + 7.13);
+        vec2 centerPx = (margin + jitter * (1.0 - 2.0 * margin)) * cellSize;
+        float d = length(localPx - centerPx);
+
+        float rndSize = hash21(cell + seedOffset * 67.19 + 13.7);
+        float rndAlpha = hash21(cell + seedOffset * 89.43 + 29.3);
+        float rndTint = hash21(cell + seedOffset * 113.57 + 53.1);
+        float rndPhase = hash21(cell + seedOffset * 149.23 + 71.9);
+
+        float r = mix(minR, maxR, rndSize * rndSize);
+        float baseAlpha = mix(minAlpha, maxAlpha, rndAlpha);
+        float twinkle = (1.0 - twinkleDepth) + twinkleDepth * (0.5 + 0.5 * sin(uTime * twinkleSpeed * (0.75 + 0.55 * rndPhase) + rndPhase * 62.8318));
+
+        // Smooth circular core + velvety radial outer halo, clipped cleanly inside cell margin
+        float core = smoothstep(r + aa, max(0.0, r * 0.16), d);
+        float rSq = max(0.35, r * r);
+        float innerGlow = exp(-(d * d) / (rSq * 1.85)) * glowBoost;
+        float outerHalo = exp(-(d * d) / (rSq * 7.2)) * haloBoost;
+        float edgeMask = smoothstep(cellSize * margin, cellSize * margin * 0.42, d);
+
+        vec3 tint = mix(tintA, tintB, rndTint);
+        vec3 coreCol = mix(tint, vec3(1.0), 0.72);
+        vec3 star = (coreCol * core + tint * (innerGlow + outerHalo)) * edgeMask;
+        return star * baseAlpha * twinkle;
       }
 
       void main() {
@@ -415,16 +475,35 @@
         float wave = sin(vUv.x * 3.1 + uTime * 0.22) * cos(vUv.y * 2.4 - uTime * 0.16);
         bg += vec3(0.025, 0.045, 0.085) * (0.5 + 0.5 * wave);
 
-        // Soft distant stars
-        vec2 starGrid = floor(vUv * vec2(180.0, 100.0));
-        float rnd = hash21(starGrid);
-        if (rnd > 0.994) {
-          float twinkle = 0.55 + 0.45 * sin(uTime * (1.5 + rnd * 3.0) + rnd * 40.0);
-          bg += vec3(0.55, 0.72, 1.0) * twinkle * 0.32;
-        }
-
         vec3 fluid = texture2D(uTexture, vUv).rgb;
-        vec3 col = bg + fluid * 1.15;
+        float fluidLuma = dot(fluid, vec3(0.299, 0.587, 0.114));
+
+        // 3-layer depth-of-field circular starfield (far 55% / mid 30% / near 15%)
+        vec2 px = vUv * uResolution;
+        float aa = max(0.65, uPixelSize * 1.15);
+
+        vec3 starsFar = renderStarLayer(
+          px, 56.0, 0.24, 0.8, 1.4, 0.18, 0.38,
+          vec2(-1.4, 0.45), 0.55, 0.22, 0.18, 0.28, 0.0,
+          vec3(0.76, 0.84, 1.0), vec3(0.84, 0.78, 1.0), 1.0, aa
+        );
+        vec3 starsMid = renderStarLayer(
+          px, 94.0, 0.36, 1.8, 2.8, 0.40, 0.65,
+          vec2(-4.2, 1.35), 1.05, 0.38, 0.21, 0.44, 0.12,
+          vec3(0.84, 0.91, 1.0), vec3(0.96, 0.92, 0.90), 2.0, aa
+        );
+        vec3 starsNear = renderStarLayer(
+          px, 166.0, 0.54, 3.2, 4.8, 0.65, 0.92,
+          vec2(-9.6, 3.0), 1.35, 0.34, 0.25, 0.56, 0.34,
+          vec3(0.86, 0.93, 1.0), vec3(1.0, 0.95, 0.88), 3.0, aa
+        );
+
+        vec3 stars =
+          starsFar / (1.0 + fluidLuma * 0.85) +
+          starsMid / (1.0 + fluidLuma * 0.35) +
+          starsNear;
+
+        vec3 col = bg + fluid * 1.15 + stars;
 
         // Soft filmic tone curve
         col = col / (1.0 + col * 0.35);
@@ -598,9 +677,13 @@
 
     p = programs.display;
     gl.useProgram(p.program);
+    const cssW = Math.max(1, window.innerWidth || canvas.width);
+    const cssH = Math.max(1, window.innerHeight || canvas.height);
     gl.uniform1i(p.uniforms.uTexture, dye.read.attach(0));
     gl.uniform1f(p.uniforms.uTime, simTime);
     gl.uniform1f(p.uniforms.uBrightness, state.brightness);
+    gl.uniform2f(p.uniforms.uResolution, cssW, cssH);
+    gl.uniform1f(p.uniforms.uPixelSize, cssW / Math.max(1, canvas.width));
     gl.uniform3f(p.uniforms.uBgTop, curBgTop[0], curBgTop[1], curBgTop[2]);
     gl.uniform3f(p.uniforms.uBgBottom, curBgBot[0], curBgBot[1], curBgBot[2]);
     blit(null);
@@ -631,6 +714,46 @@
 
   // ==================== Graceful Canvas 2D Fallback ====================
   const ctx2d = !useWebGL ? canvas.getContext('2d') : null;
+  let fallbackStars = null;
+
+  function ensureFallbackStars() {
+    if (fallbackStars) return fallbackStars;
+    let seed = 133791;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const layers = [
+      { count: 148, minR: 0.8, maxR: 1.4, minA: 0.18, maxA: 0.38, vx: -1.4, vy: 0.45, twSpd: 0.55, twDep: 0.22, halo: 0.0, colors: [[194,214,255],[214,199,255]] },
+      { count: 80,  minR: 1.8, maxR: 2.8, minA: 0.40, maxA: 0.65, vx: -4.2, vy: 1.35, twSpd: 1.05, twDep: 0.38, halo: 2.4, colors: [[214,232,255],[245,235,230]] },
+      { count: 40,  minR: 3.2, maxR: 4.8, minA: 0.65, maxA: 0.92, vx: -9.6, vy: 3.00, twSpd: 1.35, twDep: 0.34, halo: 3.8, colors: [[220,237,255],[255,242,224]] }
+    ];
+    fallbackStars = [];
+    for (const L of layers) {
+      for (let i = 0; i < L.count; i++) {
+        const rs = rand();
+        const t = rand();
+        const c0 = L.colors[0], c1 = L.colors[1];
+        fallbackStars.push({
+          nx: rand(),
+          ny: rand(),
+          r: L.minR + (L.maxR - L.minR) * rs * rs,
+          alpha: L.minA + (L.maxA - L.minA) * rand(),
+          vx: L.vx,
+          vy: L.vy,
+          twSpd: L.twSpd * (0.75 + 0.55 * rand()),
+          twDep: L.twDep,
+          phase: rand() * Math.PI * 2,
+          halo: L.halo,
+          cr: Math.round(c0[0] + (c1[0] - c0[0]) * t),
+          cg: Math.round(c0[1] + (c1[1] - c0[1]) * t),
+          cb: Math.round(c0[2] + (c1[2] - c0[2]) * t)
+        });
+      }
+    }
+    return fallbackStars;
+  }
+
   function renderFallback2D(t) {
     if (!ctx2d) return;
     if (canvas.width !== window.innerWidth || canvas.height !== window.innerHeight) {
@@ -656,6 +779,32 @@
       rg.addColorStop(1, 'rgba(0,0,0,0)');
       ctx2d.fillStyle = rg;
       ctx2d.fillRect(0, 0, w, h);
+    }
+
+    // 3-layer depth-of-field circular starfield
+    const stars = ensureFallbackStars();
+    for (let i = 0; i < stars.length; i++) {
+      const s = stars[i];
+      const sx = (((s.nx * w + s.vx * t) % w) + w) % w;
+      const sy = (((s.ny * h + s.vy * t) % h) + h) % h;
+      const tw = (1 - s.twDep) + s.twDep * (0.5 + 0.5 * Math.sin(t * s.twSpd + s.phase));
+      const a = Math.min(1, s.alpha * tw * state.brightness);
+      if (s.halo > 0) {
+        const hr = s.r * s.halo;
+        const sg = ctx2d.createRadialGradient(sx, sy, 0, sx, sy, hr);
+        sg.addColorStop(0, `rgba(255,255,255,${a.toFixed(3)})`);
+        sg.addColorStop(Math.min(0.45, s.r / hr), `rgba(${s.cr},${s.cg},${s.cb},${(a * 0.58).toFixed(3)})`);
+        sg.addColorStop(1, `rgba(${s.cr},${s.cg},${s.cb},0)`);
+        ctx2d.fillStyle = sg;
+        ctx2d.beginPath();
+        ctx2d.arc(sx, sy, hr, 0, Math.PI * 2);
+        ctx2d.fill();
+      } else {
+        ctx2d.fillStyle = `rgba(${s.cr},${s.cg},${s.cb},${a.toFixed(3)})`;
+        ctx2d.beginPath();
+        ctx2d.arc(sx, sy, s.r, 0, Math.PI * 2);
+        ctx2d.fill();
+      }
     }
   }
 
