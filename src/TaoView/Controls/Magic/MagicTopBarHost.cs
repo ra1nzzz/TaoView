@@ -93,12 +93,12 @@ public sealed class MagicTopBarHost : Border
         if (_isWideTextTopBar)
         {
             double eightyPct = Math.Floor(Math.Max(280.0, _topBarWidth * 0.80));
-            double cap = Math.Min(eightyPct, Math.Max(140.0, _availableCenterWidth));
-            MaxWidth = Math.Max(140.0, cap);
+            double cap = Math.Min(eightyPct, Math.Max(220.0, _availableCenterWidth));
+            MaxWidth = Math.Max(220.0, cap);
         }
         else
         {
-            MaxWidth = Math.Min(360.0, Math.Max(120.0, _availableCenterWidth));
+            MaxWidth = Math.Min(Math.Max(480.0, _availableCenterWidth), Math.Max(220.0, _availableCenterWidth));
         }
     }
 
@@ -116,12 +116,12 @@ public sealed class MagicTopBarHost : Border
         _shell = shell;
 
         Height = 24;
-        MaxWidth = isPreview ? 340 : 360;
+        MaxWidth = isPreview ? 420 : 720;
         CornerRadius = new CornerRadius(7);
-        Background = ShellBg;
-        BorderBrush = ShellBorder;
-        BorderThickness = new Thickness(1);
-        Padding = new Thickness(9, 0, 9, 0);
+        Background = Brushes.Transparent;
+        BorderBrush = Brushes.Transparent;
+        BorderThickness = new Thickness(0);
+        Padding = new Thickness(6, 0, 6, 0);
         VerticalAlignment = VerticalAlignment.Center;
         HorizontalAlignment = HorizontalAlignment.Center;
         SnapsToDevicePixels = true;
@@ -289,6 +289,22 @@ public sealed class MagicTopBarHost : Border
             return;
         }
 
+        bool frameless = _isWideTextTopBar || IsPureTextTree(snap.Root);
+        if (frameless)
+        {
+            Background = Brushes.Transparent;
+            BorderBrush = Brushes.Transparent;
+            BorderThickness = new Thickness(0);
+            Padding = new Thickness(6, 0, 6, 0);
+        }
+        else
+        {
+            Background = ShellBg;
+            BorderBrush = ShellBorder;
+            BorderThickness = new Thickness(1);
+            Padding = new Thickness(9, 0, 9, 0);
+        }
+
         ApplyWidthBudget();
 
         if (snap.Health == MagicHealth.Tripped)
@@ -362,12 +378,12 @@ public sealed class MagicTopBarHost : Border
                         : node.Text;
                     double textMaxWidth = _isWideTextTopBar
                         ? double.PositiveInfinity
-                        : (node.Grow > 0 ? 240.0 : 180.0);
+                        : Math.Max(360.0, _availableCenterWidth - 24.0);
                     var tb = new TextBlock
                     {
                         Text = display,
                         ToolTip = string.IsNullOrWhiteSpace(display) ? null : display,
-                        FontSize = node.Role == MagicTextRole.Caption ? 10.5 : 11.5,
+                        FontSize = node.Role == MagicTextRole.Caption ? 11.0 : 12.0,
                         FontWeight = node.Role is MagicTextRole.Heading or MagicTextRole.Title
                             ? FontWeights.SemiBold
                             : FontWeights.Normal,
@@ -648,6 +664,21 @@ public sealed class MagicTopBarHost : Border
         menu.Items.Add(delMi);
 
         ContextMenu = menu;
+    }
+
+    private static bool IsPureTextTree(MagicViewNode? node)
+    {
+        if (node == null) return true;
+        if (node.Kind is MagicNodeKind.Button or MagicNodeKind.IconButton or MagicNodeKind.ProgressBar or MagicNodeKind.Badge or MagicNodeKind.Toggle)
+            return false;
+        if (!node.Children.IsDefaultOrEmpty)
+        {
+            foreach (var ch in node.Children)
+            {
+                if (!IsPureTextTree(ch)) return false;
+            }
+        }
+        return true;
     }
 
     private static Brush ResolveTone(MagicTone tone, Brush accentBrush) => tone switch

@@ -23,5 +23,6 @@ config.json
 notes.json
 token-usage-cache.json
 data/
+promo-clips/
 Thumbs.db
 .DS_Store
