@@ -1090,9 +1090,9 @@ try
         var tbCommit = await widgetService.CommitAsync(new MagicCommitRequest(tbDraft.Value.Ticket, ApproveLoopbackGrants: true));
         if (tbCommit.Outcome != MagicOutcome.Ok || tbCommit.Value is null || tbCommit.Value.Surface != MagicSurface.TopBar) return false;
 
-        // Switch TopBar slot
+        // #303: Legacy CenterLeft/CenterRight slots normalize cleanly to single Center slot
         var slotChg = await widgetService.ChangeAsync(new MagicChangeRequest(tbCommit.Value.WidgetId, MagicEdit.SetTopBarSlot, TopBarSlot: MagicTopBarSlot.CenterRight));
-        if (slotChg.Outcome != MagicOutcome.Ok || slotChg.Value?.TopBarSlot != MagicTopBarSlot.CenterRight) return false;
+        if (slotChg.Outcome != MagicOutcome.Ok || slotChg.Value?.TopBarSlot != MagicTopBarSlot.Center) return false;
 
         // Stage & commit a Dock GIF item
         string dockManifest = """
@@ -1757,6 +1757,205 @@ try
                 saveThrew &&
                 r05Cfg.Current.NotesSync.EncryptedTokenBase64 == validEnc &&
                 TaoView.Native.DpapiHelper.UnprotectFromBase64(validEnc) == "ghp_taoview_existing_valid_token");
+        }
+
+        // 20. #303 TopBar single centered slot (max 1), legacy CenterLeft/CenterRight normalization, 80% wide-text detection & smart IsActiveWorking auto-hide
+        await CheckAsync("TopBar max 1 enabled (latest replaces previous), legacy slot -> Center & IsWideTextTopBar detection (#303)", async () =>
+        {
+            int maxTopBar = MagicWidgetService.MaxEnabledTopBarItems;
+            if (maxTopBar != 1) return false;
+
+            string tbDir = Path.Combine(tempDataDir, "topbar-303-test");
+            var tbCfg = new ConfigService(tbDir);
+            var tbShell = new TestShellCoordinator();
+            using var tbSvc = new MagicWidgetService(tbCfg, tbShell, new TestDesktopItemsService(), agentService, fakeRunner);
+
+            // Item 1: legacy centerLeft compact status widget (NOT wide text)
+            string compactManifest = """
+            {
+              "schemaVersion": "magic-widget-v1",
+              "surface": "topbar",
+              "topBarSlot": "centerLeft",
+              "title": "专注状态",
+              "icon": "timer",
+              "sizePreset": "8x8",
+              "state": { "t": { "type": "timer", "mode": "countdown", "durationSeconds": 1500 } },
+              "root": {
+                "type": "hstack", "gap": 4, "children": [
+                  { "type": "icon", "icon": "timer", "size": 12 },
+                  { "type": "text", "text": { "expr": "formatDuration(remaining(state.t))" } }
+                ]
+              }
+            }
+            """;
+            var d1 = await tbSvc.StageManifestDraftAsync(compactManifest, MagicSurface.TopBar, MagicTopBarSlot.CenterLeft);
+            if (d1.Outcome != MagicOutcome.Ok || d1.Value is null) return false;
+            if (d1.Value.TopBarSlot != MagicTopBarSlot.Center || !d1.Value.HideWhenIdle || d1.Value.IsWideTextTopBar) return false;
+
+            var c1 = await tbSvc.CommitAsync(new MagicCommitRequest(d1.Value.Ticket));
+            if (c1.Outcome != MagicOutcome.Ok || c1.Value is null || c1.Value.TopBarSlot != MagicTopBarSlot.Center) return false;
+
+            // Item 2: legacy centerRight novel/lyric wide-text widget -> adding replaces Item 1 cleanly!
+            string wideNovelManifest = """
+            {
+              "schemaVersion": "magic-widget-v1",
+              "surface": "topbar",
+              "topBarSlot": "centerRight",
+              "title": "摸鱼小说阅读",
+              "icon": "Sparkles",
+              "sizePreset": "17x8",
+              "state": { "line": { "type": "string", "default": "" } },
+              "root": {
+                "type": "hstack", "gap": 6, "children": [
+                  { "type": "icon", "icon": "Sparkles", "size": 12 },
+                  { "type": "text", "grow": 1, "text": { "expr": "state.line" } }
+                ]
+              }
+            }
+            """;
+            var d2 = await tbSvc.StageManifestDraftAsync(wideNovelManifest, MagicSurface.TopBar, MagicTopBarSlot.CenterRight);
+            if (d2.Outcome != MagicOutcome.Ok || d2.Value is null) return false;
+            if (d2.Value.TopBarSlot != MagicTopBarSlot.Center || !d2.Value.HideWhenIdle || !d2.Value.IsWideTextTopBar) return false;
+
+            var c2 = await tbSvc.CommitAsync(new MagicCommitRequest(d2.Value.Ticket));
+            if (c2.Outcome != MagicOutcome.Ok || c2.Value is null) return false;
+
+            var enabledTopBars = tbSvc.Installed.Where(e => e.Surface == MagicSurface.TopBar && e.Enabled).ToList();
+            if (enabledTopBars.Count != 1 || enabledTopBars[0].WidgetId != c2.Value.WidgetId) return false;
+
+            // Open installed session -> initially empty line => IsActiveWorking == false (hidden when idle!)
+            var openRes = await tbSvc.OpenInstalledAsync(c2.Value.WidgetId);
+            if (openRes.Outcome != MagicOutcome.Ok || openRes.Value is null) return false;
+            await using var sess = openRes.Value;
+            if (!sess.Current.HideWhenIdle || !sess.Current.IsWideTextTopBar || sess.Current.IsActiveWorking) return false;
+
+            // Push non-empty novel line via Local API PushExternalState -> auto-activates (IsActiveWorking == true!)
+            tbSvc.PushExternalState(c2.Value.WidgetId, new Dictionary<string, object?> { ["line"] = "第一章 拂晓时分，远方的山峦在晨雾中若隐若现。" });
+            if (!sess.Current.IsActiveWorking) return false;
+
+            // Push active: false -> hides immediately (IsActiveWorking == false!)
+            tbSvc.PushExternalState(c2.Value.WidgetId, new Dictionary<string, object?> { ["active"] = false });
+            if (sess.Current.IsActiveWorking) return false;
+
+            // Push new non-empty text -> auto-reactivates (IsActiveWorking == true!)
+            tbSvc.PushExternalState(c2.Value.WidgetId, new Dictionary<string, object?> { ["line"] = "第二章 风起青萍之末。" });
+            if (!sess.Current.IsActiveWorking) return false;
+
+            // Push blank text -> hides again (IsActiveWorking == false!)
+            tbSvc.PushExternalState(c2.Value.WidgetId, new Dictionary<string, object?> { ["line"] = "" });
+            if (sess.Current.IsActiveWorking) return false;
+
+            return true;
+        });
+
+        {
+            string lrcManifest = """
+            {
+              "schemaVersion": "magic-widget-v1",
+              "surface": "topbar",
+              "title": "FomoPlay 歌词",
+              "icon": "music",
+              "sizePreset": "17x8",
+              "dataSources": [
+                {
+                  "id": "st",
+                  "url": "http://127.0.0.1:8899/api/status",
+                  "refreshSeconds": 1,
+                  "fields": {
+                    "playing": { "path": "$.playing", "type": "boolean", "default": false },
+                    "lyric": { "path": "$.lyric", "type": "string", "default": "暂无歌词" }
+                  }
+                }
+              ],
+              "root": {
+                "type": "hstack", "gap": 6, "children": [
+                  { "type": "icon", "icon": "music", "size": 12 },
+                  { "type": "text", "grow": 1, "text": { "expr": "source.st.lyric" } }
+                ]
+              }
+            }
+            """;
+            var compiled = MagicValidator.ValidateAndCompile(lrcManifest, Guid.NewGuid());
+            bool evalOk = false;
+            if (compiled.Outcome == MagicOutcome.Ok && compiled.Value is { } plan && plan.IsWideTextTopBar && plan.HideWhenIdle)
+            {
+                var now = DateTimeOffset.UtcNow;
+                var st = MagicReducer.CreateDefaultState(plan, now);
+
+                // 1. Offline / app not running (ConsecutiveFailures = 1) -> hidden
+                var offlineSrc = new Dictionary<string, MagicSourceDataSnapshot>
+                {
+                    ["st"] = new MagicSourceDataSnapshot { SourceId = "st", ConsecutiveFailures = 1, LastSuccessUtc = null }
+                };
+                var (rOff, _) = MagicReducer.ProjectViewTree(plan, st, offlineSrc, now);
+                bool offHidden = !MagicReducer.EvaluateIsActiveWorking(plan, st, offlineSrc, rOff, now);
+
+                // 2. Online but paused (playing = false) -> hidden
+                var pausedSrc = new Dictionary<string, MagicSourceDataSnapshot>
+                {
+                    ["st"] = new MagicSourceDataSnapshot
+                    {
+                        SourceId = "st",
+                        LastSuccessUtc = now,
+                        ConsecutiveFailures = 0,
+                        Fields = new Dictionary<string, object> { ["playing"] = false, ["lyric"] = "这一句不会显示" }
+                    }
+                };
+                var (rPaused, _) = MagicReducer.ProjectViewTree(plan, st, pausedSrc, now);
+                bool pausedHidden = !MagicReducer.EvaluateIsActiveWorking(plan, st, pausedSrc, rPaused, now);
+
+                // 3. Online + playing + real lyric -> visible!
+                var playingSrc = new Dictionary<string, MagicSourceDataSnapshot>
+                {
+                    ["st"] = new MagicSourceDataSnapshot
+                    {
+                        SourceId = "st",
+                        LastSuccessUtc = now,
+                        ConsecutiveFailures = 0,
+                        Fields = new Dictionary<string, object> { ["playing"] = true, ["lyric"] = "晴天里总有微风拂过耳畔" }
+                    }
+                };
+                var (rPlay, _) = MagicReducer.ProjectViewTree(plan, st, playingSrc, now);
+                bool playingVisible = MagicReducer.EvaluateIsActiveWorking(plan, st, playingSrc, rPlay, now);
+
+                // 4. Online + playing + placeholder "暂无歌词" -> hidden!
+                var placeholderSrc = new Dictionary<string, MagicSourceDataSnapshot>
+                {
+                    ["st"] = new MagicSourceDataSnapshot
+                    {
+                        SourceId = "st",
+                        LastSuccessUtc = now,
+                        ConsecutiveFailures = 0,
+                        Fields = new Dictionary<string, object> { ["playing"] = true, ["lyric"] = "暂无歌词" }
+                    }
+                };
+                var (rPh, _) = MagicReducer.ProjectViewTree(plan, st, placeholderSrc, now);
+                bool placeholderHidden = !MagicReducer.EvaluateIsActiveWorking(plan, st, placeholderSrc, rPh, now);
+
+                // 5. Explicit activeWhen expression
+                string explicitAwManifest = """
+                {
+                  "schemaVersion": "magic-widget-v1",
+                  "surface": "topbar",
+                  "title": "状态指示",
+                  "icon": "Sparkles",
+                  "sizePreset": "8x8",
+                  "activeWhen": { "expr": "state.count > 0" },
+                  "state": { "count": { "type": "number", "default": 0 } },
+                  "root": { "type": "text", "text": { "expr": "state.count + ' 项'" } }
+                }
+                """;
+                var cAw = MagicValidator.ValidateAndCompile(explicitAwManifest, Guid.NewGuid());
+                if (cAw.Outcome == MagicOutcome.Ok && cAw.Value is not null)
+                {
+                    var awState = MagicReducer.CreateDefaultState(cAw.Value, now);
+                    bool awZeroHidden = !MagicReducer.EvaluateIsActiveWorking(cAw.Value, awState, new Dictionary<string, MagicSourceDataSnapshot>(), null, now);
+                    awState.Values["count"] = 3.0;
+                    bool awPosVisible = MagicReducer.EvaluateIsActiveWorking(cAw.Value, awState, new Dictionary<string, MagicSourceDataSnapshot>(), null, now);
+                    evalOk = offHidden && pausedHidden && playingVisible && placeholderHidden && awZeroHidden && awPosVisible;
+                }
+            }
+            Check("MagicReducer.EvaluateIsActiveWorking handles loopback offline/paused/playing, SMTC & explicit activeWhen (#303)", evalOk);
         }
     }
 

@@ -58,9 +58,9 @@ internal static class MagicSchema
 
         if (requestedSurface == MagicSurface.TopBar)
         {
-            string slotStr = topBarSlot == MagicTopBarSlot.CenterRight ? "centerRight" : "centerLeft";
-            sb.AppendLine($"- TARGET SURFACE: TopBar! MUST set \"surface\":\"topbar\", \"topBarSlot\":\"{slotStr}\".");
-            sb.AppendLine("- TopBar layout MUST be a single compact horizontal hstack (height <= 24px, <= 16 nodes, depth <= 3): e.g. icon + single-line text + optional subtle iconButtons.");
+            sb.AppendLine("- TARGET SURFACE: TopBar (single centered slot, max 1 enabled)! MUST set \"surface\":\"topbar\", \"topBarSlot\":\"center\", \"hideWhenIdle\":true.");
+            sb.AppendLine("- Recommend setting \"activeWhen\":{\"expr\":\"...\"} (e.g. \"source.st.playing\" or \"source.smtc.isPlaying\") so it auto-hides when idle/paused.");
+            sb.AppendLine("- TopBar layout MUST be a single horizontal hstack (height <= 24px, <= 16 nodes, depth <= 3); lyric/novel text widgets can use grow:1 to span up to 80% centered width.");
         }
         else if (requestedSurface == MagicSurface.Dock)
         {

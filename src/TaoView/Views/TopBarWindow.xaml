@@ -28,122 +28,82 @@
 
                 <Grid Margin="10,0,10,0">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <!-- ==================== LEFT: CORE BRAND + ACTIVE WINDOW (Auto) + MAGIC LEFT SLOT (*) ==================== -->
-                    <Grid Grid.Column="0" VerticalAlignment="Center">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
+                    <!-- ==================== LEFT: CORE BRAND + ACTIVE WINDOW (Auto) ==================== -->
+                    <StackPanel x:Name="LeftClusterPanel"
+                                Grid.Column="0"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center">
+                        <Button x:Name="BrandButton"
+                                Style="{StaticResource TaoTopBarButtonStyle}"
+                                Padding="8,2"
+                                ToolTip="TaoView 空间中枢">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <controls:TaoBrandMark Width="16" Height="16" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                <TextBlock x:Name="BrandTextBlock"
+                                           Text="TAOVIEW"
+                                           FontSize="12"
+                                           FontWeight="Bold"
+                                           Foreground="#FFFFFFFF"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
 
-                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="BrandButton"
-                                    Style="{StaticResource TaoTopBarButtonStyle}"
-                                    Padding="8,2"
-                                    ToolTip="TaoView 空间中枢">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <controls:TaoBrandMark Width="16" Height="16" Margin="0,0,7,0" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="BrandTextBlock"
-                                               Text="TAOVIEW"
-                                               FontSize="12"
-                                               FontWeight="Bold"
-                                               Foreground="#FFFFFFFF"
-                                               VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
+                        <Border x:Name="ActiveWinDivider"
+                                Width="1" Height="12"
+                                Background="#24FFFFFF"
+                                Margin="6,0,8,0"
+                                VerticalAlignment="Center" />
 
-                            <Border x:Name="ActiveWinDivider"
-                                    Width="1" Height="12"
-                                    Background="#24FFFFFF"
-                                    Margin="6,0,8,0"
-                                    VerticalAlignment="Center" />
-
-                            <StackPanel x:Name="ActiveWindowPanel"
-                                        Orientation="Horizontal"
-                                        VerticalAlignment="Center"
-                                        MaxWidth="360">
-                                <Image x:Name="ActiveWindowIcon"
-                                       Width="15" Height="15"
-                                       Margin="0,0,6,0"
-                                       RenderOptions.BitmapScalingMode="HighQuality"
+                        <StackPanel x:Name="ActiveWindowPanel"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Center"
+                                    MaxWidth="360">
+                            <Image x:Name="ActiveWindowIcon"
+                                   Width="15" Height="15"
+                                   Margin="0,0,6,0"
+                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                   VerticalAlignment="Center"
+                                   Visibility="Collapsed" />
+                            <TextBlock x:Name="ActiveAppNameText"
+                                       Text="桌面"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Foreground="#E6FFFFFF"
+                                       VerticalAlignment="Center" />
+                            <TextBlock x:Name="ActiveTitleSepText"
+                                       Text=" · "
+                                       FontSize="12"
+                                       Foreground="#73FFFFFF"
                                        VerticalAlignment="Center"
                                        Visibility="Collapsed" />
-                                <TextBlock x:Name="ActiveAppNameText"
-                                           Text="桌面"
-                                           FontSize="12"
-                                           FontWeight="SemiBold"
-                                           Foreground="#E6FFFFFF"
-                                           VerticalAlignment="Center" />
-                                <TextBlock x:Name="ActiveTitleSepText"
-                                           Text=" · "
-                                           FontSize="12"
-                                           Foreground="#73FFFFFF"
-                                           VerticalAlignment="Center"
-                                           Visibility="Collapsed" />
-                                <TextBlock x:Name="ActiveWindowTitleText"
-                                           Text=""
-                                           FontSize="12"
-                                           Foreground="#8CFFFFFF"
-                                           VerticalAlignment="Center"
-                                           Visibility="Collapsed" />
-                            </StackPanel>
-                        </StackPanel>
-
-                        <StackPanel x:Name="TopBarMagicLeftHost"
-                                    Grid.Column="1"
-                                    Orientation="Horizontal"
-                                    HorizontalAlignment="Right"
-                                    VerticalAlignment="Center"
-                                    Margin="8,0,8,0"
-                                    ClipToBounds="True" />
-                    </Grid>
-
-                    <!-- ==================== CENTER: DATE + TABULAR LIVE CLOCK ==================== -->
-                    <Button x:Name="ClockButton"
-                            Grid.Column="1"
-                            Style="{StaticResource TaoTopBarButtonStyle}"
-                            Padding="12,2"
-                            ToolTip="点击展开万年历与农历">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock x:Name="DateTextBlock"
-                                       Text="11月23日 周一"
+                            <TextBlock x:Name="ActiveWindowTitleText"
+                                       Text=""
                                        FontSize="12"
-                                       Foreground="#99FFFFFF"
-                                       Margin="0,0,8,0"
-                                       VerticalAlignment="Center" />
-                            <TextBlock x:Name="TimeTextBlock"
-                                       Text="16:17"
-                                       FontSize="12.5"
-                                       FontWeight="SemiBold"
-                                       Foreground="#FFFFFFFF"
-                                       Typography.NumeralAlignment="Tabular"
-                                       VerticalAlignment="Center" />
+                                       Foreground="#8CFFFFFF"
+                                       VerticalAlignment="Center"
+                                       Visibility="Collapsed" />
                         </StackPanel>
-                    </Button>
+                    </StackPanel>
 
-                    <!-- ==================== RIGHT: MAGIC RIGHT SLOT (*) + CORE METRICS/CONTROLS (Auto) ==================== -->
-                    <Grid Grid.Column="2" VerticalAlignment="Center">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
+                    <!-- ==================== CENTER: SINGLE CENTERED MAGIC TOPBAR SLOT (UP TO 80% WIDTH FOR LYRICS/NOVEL) ==================== -->
+                    <Grid x:Name="TopBarMagicCenterHost"
+                          Grid.Column="1"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center"
+                          Margin="10,0,10,0"
+                          ClipToBounds="True" />
 
-                        <StackPanel x:Name="TopBarMagicRightHost"
-                                    Grid.Column="0"
-                                    Orientation="Horizontal"
-                                    HorizontalAlignment="Left"
-                                    VerticalAlignment="Center"
-                                    Margin="8,0,8,0"
-                                    ClipToBounds="True" />
-
-                        <StackPanel Grid.Column="1"
-                                    Orientation="Horizontal"
-                                    HorizontalAlignment="Right"
-                                    VerticalAlignment="Center">
+                    <!-- ==================== RIGHT: METRICS + CONTROLS + DATE/CLOCK + NOTIFICATIONS (Auto) ==================== -->
+                    <StackPanel x:Name="RightClusterPanel"
+                                Grid.Column="2"
+                                Orientation="Horizontal"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center">
 
                         <!-- Tabular CPU · RAM Pill (fixed MinWidth prevents horizontal jitter) -->
                         <Button x:Name="SystemStatsButton"
@@ -261,6 +221,28 @@
                             <controls:MorphIcon IconName="ControlCenter" IconSize="14.5" Foreground="#E6FFFFFF" />
                         </Button>
 
+                        <!-- Date + Tabular Live Clock (placed immediately left of Notification Bell, Honor/Win11 style) -->
+                        <Button x:Name="ClockButton"
+                                Style="{StaticResource TaoTopBarButtonStyle}"
+                                Padding="8,2" Margin="2,0,2,0"
+                                ToolTip="点击展开万年历与农历">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="DateTextBlock"
+                                           Text="11月25日 周三"
+                                           FontSize="12"
+                                           Foreground="#99FFFFFF"
+                                           Margin="0,0,7,0"
+                                           VerticalAlignment="Center" />
+                                <TextBlock x:Name="TimeTextBlock"
+                                           Text="09:57"
+                                           FontSize="12.5"
+                                           FontWeight="SemiBold"
+                                           Foreground="#FFFFFFFF"
+                                           Typography.NumeralAlignment="Tabular"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
                         <!-- Notification Center Button (pure monochrome Bell/Moon, zero color dots) -->
                         <Button x:Name="NotificationButton"
                                 Style="{StaticResource TaoTopBarButtonStyle}"
@@ -286,8 +268,7 @@
                                 Visibility="Collapsed">
                             <controls:MorphIcon IconName="SlidersHorizontal" IconSize="14.5" Foreground="#E6FFFFFF" />
                         </Button>
-                        </StackPanel>
-                    </Grid>
+                    </StackPanel>
                 </Grid>
             </Grid>
         </Border>

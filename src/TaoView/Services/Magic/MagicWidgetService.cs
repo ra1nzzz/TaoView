@@ -24,7 +24,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
 {
     public const int MaxInstalledWidgets = 64;
     public const int MaxEnabledWidgets = 12;
-    public const int MaxEnabledTopBarItems = 2;
+    public const int MaxEnabledTopBarItems = 1;
     public const int MaxEnabledDockItems = 4;
     private const int PrimaryAttemptTimeoutMs = 38_000;
     private const int RepairAttemptTimeoutMs = 25_000;
@@ -95,7 +95,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         public string? StagedDockAssetPath { get; init; }
         public MagicDockFrameStyle DockFrameStyle { get; init; } = MagicDockFrameStyle.Squircle;
         public MagicSurface Surface { get; init; } = MagicSurface.Widget;
-        public MagicTopBarSlot TopBarSlot { get; init; } = MagicTopBarSlot.CenterLeft;
+        public MagicTopBarSlot TopBarSlot { get; init; } = MagicTopBarSlot.Center;
     }
 
     private sealed class InstalledRecord
@@ -112,6 +112,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         public MagicViewNode? LastGoodRoot { get; set; }
         public long SnapshotSequence { get; set; }
         public bool StateDirty { get; set; }
+        public bool? ExternalActiveOverride { get; set; }
     }
 
     private readonly IConfigService _config;
@@ -278,7 +279,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             }
 
             MagicSurface effectiveSurface = InferTargetSurface(request.RequestedSurface, trimmedReq, request.LocalAssetPath);
-            MagicTopBarSlot effectiveTopBarSlot = request.TopBarSlot ?? MagicTopBarSlot.CenterLeft;
+            MagicTopBarSlot effectiveTopBarSlot = MagicTopBarSlot.Center;
 
             // Validate optional Dock GIF/PNG asset early before invoking CLI
             MagicDockAssetValidationResult? stagedDockAsset = null;
@@ -549,7 +550,9 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                         ResetStateKeys: resetKeys,
                         Surface: effectiveSurface,
                         TopBarSlot: effectiveTopBarSlot,
-                        DockSpec: draftDockSpec);
+                        DockSpec: draftDockSpec,
+                        HideWhenIdle: plan.HideWhenIdle,
+                        IsWideTextTopBar: plan.IsWideTextTopBar);
 
                     lock (_lock)
                     {
@@ -880,8 +883,21 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             if (rec.Health == MagicHealth.Tripped)
                 return new MagicResult<MagicEntry>(MagicOutcome.Invalid, null, "小组件已安全隔离");
 
+            bool hasExplicitActive = false;
+            bool explicitActiveVal = false;
+            bool pushedNonEmptyText = false;
+
             foreach (var (key, rawVal) in updates)
             {
+                // #303: Support external Local API /state `active: true/false` even when not declared in manifest state
+                if (key.Equals("active", StringComparison.OrdinalIgnoreCase) && rawVal is bool activeFlag)
+                {
+                    hasExplicitActive = true;
+                    explicitActiveVal = activeFlag;
+                    rec.ExternalActiveOverride = activeFlag;
+                    anyChanged = true;
+                }
+
                 if (!rec.Plan.StateSpecs.TryGetValue(key, out var spec)) continue;
                 if (spec.Kind is not (MagicValueKind.String or MagicValueKind.Number or MagicValueKind.Boolean)) continue;
 
@@ -891,9 +907,21 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                     str = MagicValidator.StripControlChars(str);
                     if (str.Length > MagicValidator.MaxStringLen) str = str[..MagicValidator.MaxStringLen];
                     coerced = str;
+                    if (!string.IsNullOrWhiteSpace(str))
+                        pushedNonEmptyText = true;
                 }
                 rec.State.Values[key] = coerced;
                 anyChanged = true;
+            }
+
+            // #303: Pushing non-empty text without explicit `active: false` auto-reactivates idle-hidden TopBar items
+            if (!hasExplicitActive && pushedNonEmptyText && rec.ExternalActiveOverride == false)
+            {
+                rec.ExternalActiveOverride = null;
+            }
+            else if (hasExplicitActive && explicitActiveVal)
+            {
+                rec.ExternalActiveOverride = true;
             }
 
             if (anyChanged && persist)
@@ -927,7 +955,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
 
         var plan = validated.Value;
         MagicSurface effectiveSurface = surfaceOverride ?? plan.Surface;
-        MagicTopBarSlot effectiveSlot = topBarSlot ?? plan.TopBarSlot;
+        MagicTopBarSlot effectiveSlot = MagicTopBarSlot.Center;
         MagicDockItemSpec? dockSpec = plan.DockSpec;
         string? stagedAssetPath = null;
 
@@ -964,7 +992,9 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             ResetStateKeys: ImmutableArray<string>.Empty,
             Surface: effectiveSurface,
             TopBarSlot: effectiveSlot,
-            DockSpec: dockSpec);
+            DockSpec: dockSpec,
+            HideWhenIdle: plan.HideWhenIdle,
+            IsWideTextTopBar: plan.IsWideTextTopBar);
 
         lock (_lock)
         {
@@ -1006,7 +1036,10 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         Guid widgetId = draftEntry.Plan.WidgetId;
         string cardId = "magic-" + widgetId.ToString("N")[..12];
         MagicSurface surface = draftEntry.Surface;
-        MagicTopBarSlot topBarSlot = commit.OverrideTopBarSlot ?? draftEntry.TopBarSlot;
+        // #303: TopBar has a single centered slot; always normalize to Center
+        MagicTopBarSlot topBarSlot = surface == MagicSurface.TopBar
+            ? MagicTopBarSlot.Center
+            : (commit.OverrideTopBarSlot ?? draftEntry.TopBarSlot);
         MagicDockFrameStyle dockFrameStyle = commit.OverrideDockFrameStyle ?? draftEntry.DockFrameStyle;
 
         if (!draftEntry.Plan.Permissions.LoopbackGrants.IsDefaultOrEmpty &&
@@ -1035,9 +1068,16 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 }
                 else if (surface == MagicSurface.TopBar)
                 {
-                    int enabledTopBar = _records.Values.Count(r => r.Meta.Surface == MagicSurface.TopBar && r.Meta.Enabled);
-                    if (enabledTopBar >= MaxEnabledTopBarItems)
-                        return Task.FromResult(new MagicResult<MagicEntry>(MagicOutcome.LimitReached, null, $"顶栏最多同时启用 {MaxEnabledTopBarItems} 个魔法位"));
+                    // #303: MaxEnabledTopBarItems == 1; adding a new TopBar item seamlessly replaces any previously enabled TopBar item
+                    foreach (var other in _records.Values)
+                    {
+                        if (other.WidgetId != widgetId && other.Meta.Surface == MagicSurface.TopBar && other.Meta.Enabled)
+                        {
+                            other.Meta.Enabled = false;
+                            other.Meta.UpdatedUtc = DateTimeOffset.UtcNow;
+                            _store.SaveMetaSafe(other.WidgetId, other.Meta);
+                        }
+                    }
                 }
                 else if (surface == MagicSurface.Dock)
                 {
@@ -1293,15 +1333,30 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 {
                     lock (_lock)
                     {
-                        int limit = rec.Meta.Surface == MagicSurface.TopBar ? MaxEnabledTopBarItems : MaxEnabledDockItems;
-                        int enabledCount = _records.Values.Count(r =>
-                            r.WidgetId != change.WidgetId &&
-                            r.Meta.Surface == rec.Meta.Surface &&
-                            r.Meta.Enabled);
-                        if (enabledCount >= limit)
+                        if (rec.Meta.Surface == MagicSurface.TopBar)
                         {
-                            string surfLabel = rec.Meta.Surface == MagicSurface.TopBar ? "顶栏" : "Dock";
-                            return new MagicResult<MagicEntry>(MagicOutcome.LimitReached, null, $"{surfLabel}最多同时启用 {limit} 个魔法项");
+                            // #303: Single centered TopBar slot (max 1 enabled) — enabling a TopBar widget cleanly replaces the previous enabled one
+                            foreach (var other in _records.Values)
+                            {
+                                if (other.WidgetId != change.WidgetId && other.Meta.Surface == MagicSurface.TopBar && other.Meta.Enabled)
+                                {
+                                    other.Meta.Enabled = false;
+                                    other.Meta.UpdatedUtc = DateTimeOffset.UtcNow;
+                                    _store.SaveMetaSafe(other.WidgetId, other.Meta);
+                                }
+                            }
+                            rec.Meta.TopBarSlot = MagicTopBarSlot.Center;
+                        }
+                        else
+                        {
+                            int enabledCount = _records.Values.Count(r =>
+                                r.WidgetId != change.WidgetId &&
+                                r.Meta.Surface == rec.Meta.Surface &&
+                                r.Meta.Enabled);
+                            if (enabledCount >= MaxEnabledDockItems)
+                            {
+                                return new MagicResult<MagicEntry>(MagicOutcome.LimitReached, null, $"Dock 最多同时启用 {MaxEnabledDockItems} 个魔法项");
+                            }
                         }
                     }
                 }
@@ -1338,8 +1393,8 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 List<MagicSessionImpl> sessions;
                 lock (_lock)
                 {
-                    rec.Meta.TopBarSlot = change.TopBarSlot ??
-                        (rec.Meta.TopBarSlot == MagicTopBarSlot.CenterLeft ? MagicTopBarSlot.CenterRight : MagicTopBarSlot.CenterLeft);
+                    // #303: Legacy CenterLeft/CenterRight calls normalize cleanly to single Center slot
+                    rec.Meta.TopBarSlot = MagicTopBarSlot.Center;
                     rec.Meta.UpdatedUtc = DateTimeOffset.UtcNow;
                     _store.SaveMetaSafe(rec.WidgetId, rec.Meta);
                     sessions = _activeSessions.Where(s => !s.IsPreview && s.WidgetId == change.WidgetId).ToList();
@@ -1605,8 +1660,14 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 if (_records.Count >= MaxInstalledWidgets) break;
                 if (!_store.TryLoadWidget(id, out string manifestJson, out var meta)) continue;
 
+                if (meta.Surface == MagicSurface.TopBar && meta.TopBarSlot != MagicTopBarSlot.Center)
+                {
+                    meta.TopBarSlot = MagicTopBarSlot.Center;
+                    _store.SaveMetaSafe(id, meta);
+                }
+
                 var compiled = MagicValidator.ValidateAndCompile(
-                    manifestJson, id, null, meta.Surface, meta.TopBarSlot, _config.Current.LocalApi.Port);
+                    manifestJson, id, null, meta.Surface, meta.Surface == MagicSurface.TopBar ? MagicTopBarSlot.Center : meta.TopBarSlot, _config.Current.LocalApi.Port);
                 if (compiled.Outcome != MagicOutcome.Ok || compiled.Value is null) continue;
 
                 var plan = compiled.Value;
@@ -1637,6 +1698,17 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 }
                 InitializeDefaultSources(rec);
                 _records[id] = rec;
+            }
+
+            // #303: Enforce MaxEnabledTopBarItems == 1 on legacy disk upgrade (keep most recently updated TopBar item enabled)
+            var enabledTopBars = _records.Values
+                .Where(r => r.Meta.Surface == MagicSurface.TopBar && r.Meta.Enabled)
+                .OrderByDescending(r => r.Meta.UpdatedUtc)
+                .ToList();
+            for (int i = MaxEnabledTopBarItems; i < enabledTopBars.Count; i++)
+            {
+                enabledTopBars[i].Meta.Enabled = false;
+                _store.SaveMetaSafe(enabledTopBars[i].WidgetId, enabledTopBars[i].Meta);
             }
         }
         RebuildInstalledListAndNotify();
@@ -1693,9 +1765,11 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             Provider: rec.Meta.Provider,
             UpdatedUtc: rec.Meta.UpdatedUtc,
             Surface: rec.Meta.Surface,
-            TopBarSlot: rec.Meta.TopBarSlot,
+            TopBarSlot: rec.Meta.Surface == MagicSurface.TopBar ? MagicTopBarSlot.Center : rec.Meta.TopBarSlot,
             Order: rec.Meta.Order,
-            DockSpec: BuildDockSpec(rec, isPreview: false));
+            DockSpec: BuildDockSpec(rec, isPreview: false),
+            HideWhenIdle: rec.Plan.HideWhenIdle,
+            IsWideTextTopBar: rec.Plan.IsWideTextTopBar);
     }
 
     private MagicDockItemSpec? BuildDockSpec(InstalledRecord rec, bool isPreview)
@@ -2364,6 +2438,9 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                     }
                 }
 
+                bool isActiveWorking = _isPreview || MagicReducer.EvaluateIsActiveWorking(
+                    _record.Plan, _record.State, _record.Sources, root, nowUtc, _record.ExternalActiveOverride);
+
                 return new MagicSnapshot(
                     WidgetId: _record.WidgetId,
                     Revision: _record.Meta.Revision,
@@ -2379,8 +2456,11 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                     Issues: issues,
                     Size: _record.Plan.Size,
                     Surface: _record.Meta.Surface,
-                    TopBarSlot: _record.Meta.TopBarSlot,
-                    DockSpec: _owner.BuildDockSpec(_record, _isPreview));
+                    TopBarSlot: _record.Meta.Surface == MagicSurface.TopBar ? MagicTopBarSlot.Center : _record.Meta.TopBarSlot,
+                    DockSpec: _owner.BuildDockSpec(_record, _isPreview),
+                    HideWhenIdle: _record.Plan.HideWhenIdle,
+                    IsActiveWorking: isActiveWorking,
+                    IsWideTextTopBar: _record.Plan.IsWideTextTopBar);
             }
         }
 

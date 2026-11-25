@@ -131,15 +131,6 @@
                                 </StackPanel>
                             </StackPanel>
 
-                            <!-- TopBar Slot Preset -->
-                            <StackPanel x:Name="TopBarOptionsPanel" Visibility="Collapsed">
-                                <TextBlock Text="顶栏位置" FontSize="12" FontWeight="Medium" Foreground="#B3FFFFFF" Margin="0,0,0,6" />
-                                <StackPanel Orientation="Horizontal">
-                                    <RadioButton x:Name="RadSlotRight" Content="时钟右侧" Style="{StaticResource MagicSizePillRadioStyle}" GroupName="MagicTopBarSlot" IsChecked="True" />
-                                    <RadioButton x:Name="RadSlotLeft" Content="时钟左侧" Style="{StaticResource MagicSizePillRadioStyle}" GroupName="MagicTopBarSlot" />
-                                </StackPanel>
-                            </StackPanel>
-
                             <!-- Dock Frame Style & Local GIF/PNG Asset Picker -->
                             <StackPanel x:Name="DockOptionsPanel" Visibility="Collapsed">
                                 <TextBlock Text="图标外观与动图" FontSize="12" FontWeight="Medium" Foreground="#B3FFFFFF" Margin="0,0,0,6" />
@@ -308,7 +299,10 @@
                                             Padding="10,0">
                                         <DockPanel>
                                             <TextBlock DockPanel.Dock="Left" Text="TAOVIEW" FontSize="10.5" FontWeight="Bold" Foreground="#66FFFFFF" VerticalAlignment="Center" Margin="0,0,10,0" />
-                                            <TextBlock DockPanel.Dock="Right" Text="16:20" FontSize="10.5" Foreground="#66FFFFFF" VerticalAlignment="Center" Margin="10,0,0,0" />
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                <TextBlock Text="11月25日 09:57" FontSize="10.5" Foreground="#66FFFFFF" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                                <controls:MorphIcon IconName="Bell" IconSize="11.5" Foreground="#66FFFFFF" VerticalAlignment="Center" />
+                                            </StackPanel>
                                             <ContentPresenter x:Name="PreviewTopBarHostContainer" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </DockPanel>
                                     </Border>

@@ -100,6 +100,7 @@ internal static class MagicValidator
             {
                 "schemaVersion", "id", "title", "subtitle", "icon",
                 "sizePreset", "surface", "topBarSlot", "dockSpec",
+                "hideWhenIdle", "activeWhen", "wideText",
                 "accentColor", "capabilities", "state", "dataSources", "root"
             };
             foreach (var p in rootEl.EnumerateObject())
@@ -171,15 +172,40 @@ internal static class MagicValidator
                 surface = requiredSurface.Value;
             }
 
-            MagicTopBarSlot topBarSlot = MagicTopBarSlot.CenterLeft;
-            if (rootEl.TryGetProperty("topBarSlot", out var slotEl) && slotEl.ValueKind == JsonValueKind.String)
+            // #303: TopBar uses a single centered slot; normalize legacy centerLeft/centerRight cleanly to Center
+            MagicTopBarSlot topBarSlot = MagicTopBarSlot.Center;
+            if (surface != MagicSurface.TopBar)
             {
-                string rawSlot = (slotEl.GetString() ?? string.Empty).Trim().ToLowerInvariant();
-                topBarSlot = rawSlot is "centerright" or "right" ? MagicTopBarSlot.CenterRight : MagicTopBarSlot.CenterLeft;
+                if (rootEl.TryGetProperty("topBarSlot", out var slotEl) && slotEl.ValueKind == JsonValueKind.String)
+                {
+                    string rawSlot = (slotEl.GetString() ?? string.Empty).Trim().ToLowerInvariant();
+                    topBarSlot = rawSlot is "centerright" or "right"
+                        ? MagicTopBarSlot.CenterRight
+                        : rawSlot is "centerleft" or "left"
+                            ? MagicTopBarSlot.CenterLeft
+                            : MagicTopBarSlot.Center;
+                }
+                if (requiredTopBarSlot.HasValue)
+                {
+                    topBarSlot = requiredTopBarSlot.Value;
+                }
             }
-            if (requiredTopBarSlot.HasValue)
+
+            // #303: TopBar widgets default to hideWhenIdle = true; explicit boolean overrides
+            bool hideWhenIdle = surface == MagicSurface.TopBar;
+            if (rootEl.TryGetProperty("hideWhenIdle", out var hwiEl) && hwiEl.ValueKind != JsonValueKind.Null)
             {
-                topBarSlot = requiredTopBarSlot.Value;
+                if (hwiEl.ValueKind == JsonValueKind.True) hideWhenIdle = true;
+                else if (hwiEl.ValueKind == JsonValueKind.False) hideWhenIdle = false;
+                else issues.Add(new("INVALID_HIDE_WHEN_IDLE", "$.hideWhenIdle", "hideWhenIdle 必须为布尔值"));
+            }
+
+            bool? explicitWideText = null;
+            if (rootEl.TryGetProperty("wideText", out var wtEl) && wtEl.ValueKind != JsonValueKind.Null)
+            {
+                if (wtEl.ValueKind == JsonValueKind.True) explicitWideText = true;
+                else if (wtEl.ValueKind == JsonValueKind.False) explicitWideText = false;
+                else issues.Add(new("INVALID_WIDE_TEXT", "$.wideText", "wideText 必须为布尔值"));
             }
 
             MagicDockItemSpec? dockSpec = null;
@@ -266,6 +292,12 @@ internal static class MagicValidator
                 maxDepthLimit: surface == MagicSurface.TopBar ? 4 : MaxTreeDepth,
                 issues);
 
+            MagicDynamicValue? activeWhen = null;
+            if (rootEl.TryGetProperty("activeWhen", out var awEl) && awEl.ValueKind != JsonValueKind.Null)
+            {
+                activeWhen = CompileDynamic(awEl, "$.activeWhen", allowItem: false, allowEventText: false, allowEventChecked: false, ctx);
+            }
+
             MagicNodePlan? rootNode = null;
             if (!rootEl.TryGetProperty("root", out var uiRootEl) || uiRootEl.ValueKind != JsonValueKind.Object)
             {
@@ -278,6 +310,8 @@ internal static class MagicValidator
 
             if (issues.Count > 0 || rootNode is null)
                 return Fail(issues);
+
+            bool isWideTextTopBar = explicitWideText ?? DetectWideTextTopBar(surface, title, subtitle, rootNode, ctx.StateSpecs, rawJson);
 
             // Rewrite top-level JSON with host-assigned WidgetId, normalized icon, sizePreset, and surface
             string canonicalJson = BuildNormalizedManifestJson(rootEl, assignedWidgetId, size, surface, topBarSlot, icon, out string formattedJson);
@@ -308,7 +342,10 @@ internal static class MagicValidator
                 Surface: surface,
                 TopBarSlot: topBarSlot,
                 DockSpec: dockSpec,
-                HasFastLocalSources: hasFastLocalSources);
+                HasFastLocalSources: hasFastLocalSources,
+                HideWhenIdle: hideWhenIdle,
+                ActiveWhen: activeWhen,
+                IsWideTextTopBar: isWideTextTopBar);
 
             return new MagicResult<MagicCompiledPlan>(MagicOutcome.Ok, plan);
         }
@@ -1706,7 +1743,7 @@ internal static class MagicValidator
             ["icon"] = normalizedIcon
         };
         if (surface == MagicSurface.TopBar)
-            ordered["topBarSlot"] = topBarSlot == MagicTopBarSlot.CenterRight ? "centerRight" : "centerLeft";
+            ordered["topBarSlot"] = "center";
 
         foreach (var (k, v) in dict)
         {
@@ -1716,6 +1753,70 @@ internal static class MagicValidator
 
         formattedJson = JsonSerializer.Serialize(ordered, PrettyOptions);
         return JsonSerializer.Serialize(ordered);
+    }
+
+    private static readonly Regex WideTextKeywordRegex = new(
+        @"歌词|小说|阅读|听书|书架|章节|字幕|提词|朗读|lyric|novel|reader|caption|book|story|chapter|passage",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// #303: Automatically detects lyric / novel / long-form text TopBar widgets that are allowed to
+    /// expand up to 80% of the centered TopBar width while keeping compact status widgets restrained.
+    /// </summary>
+    internal static bool DetectWideTextTopBar(
+        MagicSurface surface,
+        string title,
+        string? subtitle,
+        MagicNodePlan root,
+        ImmutableDictionary<string, MagicStateKeySpec> stateSpecs,
+        string rawJson)
+    {
+        if (surface != MagicSurface.TopBar) return false;
+
+        if (rawJson.Contains("currentLyric", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (WideTextKeywordRegex.IsMatch(title) || (!string.IsNullOrWhiteSpace(subtitle) && WideTextKeywordRegex.IsMatch(subtitle)))
+            return true;
+
+        foreach (var key in stateSpecs.Keys)
+        {
+            if (WideTextKeywordRegex.IsMatch(key))
+                return true;
+        }
+
+        bool hasWideKeywordInTree = false;
+        bool hasGrowingDynamicText = false;
+        bool hasNumericStatusWidget = false;
+        int dynamicTextCount = 0;
+
+        void Walk(MagicNodePlan node)
+        {
+            if (WideTextKeywordRegex.IsMatch(node.Id))
+                hasWideKeywordInTree = true;
+            if (node.Text is { IsExpression: false, LiteralValue: string lit } && WideTextKeywordRegex.IsMatch(lit))
+                hasWideKeywordInTree = true;
+
+            if (node.Kind == MagicNodeKind.Text && node.Text?.IsExpression == true)
+            {
+                dynamicTextCount++;
+                if (node.Grow > 0) hasGrowingDynamicText = true;
+            }
+            else if (node.Kind is MagicNodeKind.Metric or MagicNodeKind.ProgressBar or MagicNodeKind.ProgressRing or MagicNodeKind.Sparkline)
+            {
+                hasNumericStatusWidget = true;
+            }
+
+            if (!node.Children.IsDefaultOrEmpty)
+            {
+                foreach (var c in node.Children) Walk(c);
+            }
+        }
+
+        Walk(root);
+        if (hasWideKeywordInTree) return true;
+        if (hasGrowingDynamicText && !hasNumericStatusWidget && dynamicTextCount >= 1) return true;
+        return false;
     }
 
     private static bool TryExtractSourceFeedBinding(

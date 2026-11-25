@@ -103,8 +103,6 @@ public partial class MagicStudioWindow : Window
             {
                 SelectSurfaceRadio(entry.Surface);
                 SelectSizeRadio(entry.Size);
-                RadSlotLeft.IsChecked = entry.TopBarSlot == MagicTopBarSlot.CenterLeft;
-                RadSlotRight.IsChecked = entry.TopBarSlot != MagicTopBarSlot.CenterLeft;
                 if (entry.DockSpec != null)
                 {
                     RadDockRaw.IsChecked = entry.DockSpec.FrameStyle == MagicDockFrameStyle.Raw;
@@ -228,10 +226,9 @@ public partial class MagicStudioWindow : Window
 
     private void UpdateSurfaceOptionPanels()
     {
-        if (WidgetSizeOptionsPanel == null || TopBarOptionsPanel == null || DockOptionsPanel == null) return;
+        if (WidgetSizeOptionsPanel == null || DockOptionsPanel == null) return;
         var s = GetSelectedSurface();
         WidgetSizeOptionsPanel.Visibility = s == MagicSurface.Widget ? Visibility.Visible : Visibility.Collapsed;
-        TopBarOptionsPanel.Visibility = s == MagicSurface.TopBar ? Visibility.Visible : Visibility.Collapsed;
         DockOptionsPanel.Visibility = s == MagicSurface.Dock ? Visibility.Visible : Visibility.Collapsed;
         UpdateCommitButtonLabel();
     }
@@ -543,9 +540,7 @@ public partial class MagicStudioWindow : Window
 
         var provider = GetSelectedProviderOrDefault("auto");
         var surface = GetSelectedSurface();
-        MagicTopBarSlot? slot = surface == MagicSurface.TopBar
-            ? (RadSlotLeft.IsChecked == true ? MagicTopBarSlot.CenterLeft : MagicTopBarSlot.CenterRight)
-            : null;
+        MagicTopBarSlot? slot = surface == MagicSurface.TopBar ? MagicTopBarSlot.Center : null;
         var dockFrame = RadDockRaw.IsChecked == true ? MagicDockFrameStyle.Raw : MagicDockFrameStyle.Squircle;
 
         var req = new MagicGenerateRequest(
@@ -733,7 +728,7 @@ public partial class MagicStudioWindow : Window
 
         if (draft.Surface == MagicSurface.TopBar)
         {
-            var tbHost = new MagicTopBarHost(_services.MagicWidgets, draft.WidgetId, isPreview: true, slot: draft.TopBarSlot);
+            var tbHost = new MagicTopBarHost(_services.MagicWidgets, draft.WidgetId, isPreview: true, slot: MagicTopBarSlot.Center);
             _previewTopBarHost = tbHost;
             PreviewTopBarHostContainer.Content = tbHost;
             PreviewTopBarStage.Visibility = Visibility.Visible;
@@ -902,9 +897,7 @@ public partial class MagicStudioWindow : Window
         var draft = _activeDraft;
         try
         {
-            MagicTopBarSlot? overrideSlot = draft.Surface == MagicSurface.TopBar
-                ? (RadSlotLeft.IsChecked == true ? MagicTopBarSlot.CenterLeft : MagicTopBarSlot.CenterRight)
-                : null;
+            MagicTopBarSlot? overrideSlot = draft.Surface == MagicSurface.TopBar ? MagicTopBarSlot.Center : null;
             MagicDockFrameStyle? overrideDockStyle = draft.Surface == MagicSurface.Dock
                 ? (RadDockRaw.IsChecked == true ? MagicDockFrameStyle.Raw : MagicDockFrameStyle.Squircle)
                 : null;

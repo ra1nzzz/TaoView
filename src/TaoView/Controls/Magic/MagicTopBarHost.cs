@@ -40,7 +40,6 @@ public sealed class MagicTopBarHost : Border
     private readonly IShellCoordinator? _shell;
     private readonly Guid? _widgetId;
     private readonly bool _isPreview;
-    private readonly MagicTopBarSlot _slot;
     private readonly CancellationTokenSource _cts = new();
 
     private IMagicSession? _session;
@@ -51,38 +50,80 @@ public sealed class MagicTopBarHost : Border
     private bool _isVisible = true;
     private bool _isPausedByFullscreen;
     private bool _playedMountEntrance;
+    private bool _hasRenderedFirstSnapshot;
+    private bool _isWideTextTopBar;
+    private double _topBarWidth = 1920.0;
+    private double _availableCenterWidth = 360.0;
 
     public Guid? WidgetId => _widgetId;
     public IMagicSession? Session => _session;
+    public bool IsWideTextTopBar => _isWideTextTopBar;
+    public bool IsIdleHidden { get; private set; }
+    public event Action<MagicTopBarHost>? PresentationStateChanged;
+
+    public void InitializeIdleHidden()
+    {
+        if (_isPreview) return;
+        IsIdleHidden = true;
+        Visibility = Visibility.Collapsed;
+    }
 
     public void PlayMountEntrance()
     {
-        if (_playedMountEntrance) return;
+        if (_playedMountEntrance || IsIdleHidden) return;
         _playedMountEntrance = true;
         TaoMotion.PlayEnter(this, fromOffsetX: 0, fromOffsetY: -4, fromScale: 0.92, duration: TaoDuration.Snappy);
+    }
+
+    public void UpdateLayoutBudget(double topBarWidth, double availableCenterWidth)
+    {
+        if (double.IsFinite(topBarWidth) && topBarWidth > 0) _topBarWidth = topBarWidth;
+        if (double.IsFinite(availableCenterWidth) && availableCenterWidth > 0) _availableCenterWidth = availableCenterWidth;
+        ApplyWidthBudget();
+    }
+
+    private void ApplyWidthBudget()
+    {
+        if (_isPreview)
+        {
+            MaxWidth = _isWideTextTopBar ? 420.0 : 340.0;
+            return;
+        }
+
+        if (_isWideTextTopBar)
+        {
+            double eightyPct = Math.Floor(Math.Max(280.0, _topBarWidth * 0.80));
+            double cap = Math.Min(eightyPct, Math.Max(140.0, _availableCenterWidth));
+            MaxWidth = Math.Max(140.0, cap);
+        }
+        else
+        {
+            MaxWidth = Math.Min(360.0, Math.Max(120.0, _availableCenterWidth));
+        }
     }
 
     public MagicTopBarHost(
         IMagicWidgetService service,
         Guid? widgetId,
         bool isPreview = false,
-        MagicTopBarSlot slot = MagicTopBarSlot.CenterRight,
+        MagicTopBarSlot slot = MagicTopBarSlot.Center,
         IShellCoordinator? shell = null)
     {
+        _ = slot;
         _service = service;
         _widgetId = widgetId;
         _isPreview = isPreview;
-        _slot = slot;
         _shell = shell;
 
         Height = 24;
-        MaxWidth = isPreview ? 340 : 300;
+        MaxWidth = isPreview ? 340 : 360;
         CornerRadius = new CornerRadius(7);
         Background = ShellBg;
         BorderBrush = ShellBorder;
         BorderThickness = new Thickness(1);
-        Padding = new Thickness(8, 0, 6, 0);
+        Padding = new Thickness(9, 0, 9, 0);
         VerticalAlignment = VerticalAlignment.Center;
+        HorizontalAlignment = HorizontalAlignment.Center;
         SnapsToDevicePixels = true;
         ClipToBounds = true;
 
@@ -216,31 +257,79 @@ public sealed class MagicTopBarHost : Border
     {
         if (_disposed) return;
 
+        bool wideChanged = _isWideTextTopBar != snap.IsWideTextTopBar;
+        _isWideTextTopBar = snap.IsWideTextTopBar;
+        bool shouldHide = !_isPreview && snap.HideWhenIdle && !snap.IsActiveWorking;
+
+        if (shouldHide)
+        {
+            ToolTip = string.IsNullOrWhiteSpace(snap.BannerNotice) ? snap.Title : $"{snap.Title} · {snap.BannerNotice}";
+            bool wasHidden = IsIdleHidden;
+            IsIdleHidden = true;
+
+            if (!_hasRenderedFirstSnapshot)
+            {
+                _hasRenderedFirstSnapshot = true;
+                Visibility = Visibility.Collapsed;
+                PresentationStateChanged?.Invoke(this);
+            }
+            else if (!wasHidden)
+            {
+                PresentationStateChanged?.Invoke(this);
+                TaoMotion.PlayExit(this, () =>
+                {
+                    if (IsIdleHidden && !_disposed)
+                        Visibility = Visibility.Collapsed;
+                }, toOffsetY: -4.0, toScale: 0.96);
+            }
+            else if (wideChanged)
+            {
+                PresentationStateChanged?.Invoke(this);
+            }
+            return;
+        }
+
+        ApplyWidthBudget();
+
         if (snap.Health == MagicHealth.Tripped)
         {
             ShowFallbackText($"{snap.Title} · 已隔离", isWarn: true);
-            return;
         }
-
-        if (snap.Root == null)
+        else if (snap.Root == null)
         {
             ShowFallbackText(snap.Title);
-            return;
+        }
+        else
+        {
+            try
+            {
+                Color accentColor = MagicWidgetRenderer.ParseHexColor(snap.AccentColor, Color.FromRgb(0x3D, 0x7F, 0xFF));
+                Brush accentBrush = Freeze(accentColor);
+
+                var row = RenderCompactNode(snap.Root, accentBrush, depth: 0);
+                Child = row;
+                ToolTip = string.IsNullOrWhiteSpace(snap.BannerNotice) ? snap.Title : $"{snap.Title} · {snap.BannerNotice}";
+            }
+            catch (Exception ex)
+            {
+                try { _session?.ReportRenderFault(snap.Sequence, ex.Message); } catch { }
+                ShowFallbackText("渲染异常", isWarn: true);
+            }
         }
 
-        try
-        {
-            Color accentColor = MagicWidgetRenderer.ParseHexColor(snap.AccentColor, Color.FromRgb(0x3D, 0x7F, 0xFF));
-            Brush accentBrush = Freeze(accentColor);
+        bool wasIdleHidden = IsIdleHidden;
+        IsIdleHidden = false;
+        _hasRenderedFirstSnapshot = true;
 
-            var row = RenderCompactNode(snap.Root, accentBrush, depth: 0);
-            Child = row;
-            ToolTip = string.IsNullOrWhiteSpace(snap.BannerNotice) ? snap.Title : $"{snap.Title} · {snap.BannerNotice}";
-        }
-        catch (Exception ex)
+        if (wasIdleHidden || Visibility != Visibility.Visible)
         {
-            try { _session?.ReportRenderFault(snap.Sequence, ex.Message); } catch { }
-            ShowFallbackText("渲染异常", isWarn: true);
+            Visibility = Visibility.Visible;
+            TaoMotion.PlayEnter(this, fromOffsetX: 0, fromOffsetY: -4, fromScale: 0.95, duration: TaoDuration.Snappy);
+            PresentationStateChanged?.Invoke(this);
+        }
+        else if (wideChanged)
+        {
+            PresentationStateChanged?.Invoke(this);
         }
     }
 
@@ -271,6 +360,9 @@ public sealed class MagicTopBarHost : Border
                     string display = node.Kind == MagicNodeKind.Metric && !string.IsNullOrWhiteSpace(node.Unit)
                         ? $"{node.Text}{node.Unit}"
                         : node.Text;
+                    double textMaxWidth = _isWideTextTopBar
+                        ? double.PositiveInfinity
+                        : (node.Grow > 0 ? 240.0 : 180.0);
                     var tb = new TextBlock
                     {
                         Text = display,
@@ -282,7 +374,7 @@ public sealed class MagicTopBarHost : Border
                         Foreground = ResolveTone(node.Tone, accentBrush),
                         TextTrimming = TextTrimming.CharacterEllipsis,
                         TextWrapping = TextWrapping.NoWrap,
-                        MaxWidth = node.Grow > 0 ? 185 : 165,
+                        MaxWidth = textMaxWidth,
                         VerticalAlignment = VerticalAlignment.Center
                     };
                     if (node.CanClick)
@@ -539,15 +631,6 @@ public sealed class MagicTopBarHost : Border
             editMi.Click += (_, _) => _shell.OpenMagicStudio(editWidgetId: wid);
             menu.Items.Add(editMi);
         }
-
-        var nextSlot = _slot == MagicTopBarSlot.CenterRight ? MagicTopBarSlot.CenterLeft : MagicTopBarSlot.CenterRight;
-        var slotMi = new MenuItem
-        {
-            Header = nextSlot == MagicTopBarSlot.CenterLeft ? "移至时钟左侧" : "移至时钟右侧",
-            Style = itemStyle
-        };
-        slotMi.Click += async (_, _) => await _service.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.SetTopBarSlot, TopBarSlot: nextSlot));
-        menu.Items.Add(slotMi);
 
         var refreshMi = new MenuItem { Header = "刷新数据", Style = itemStyle };
         refreshMi.Click += async (_, _) => await _service.ChangeAsync(new MagicChangeRequest(wid, MagicEdit.RefreshSources));

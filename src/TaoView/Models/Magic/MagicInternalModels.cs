@@ -155,9 +155,12 @@ internal sealed record MagicCompiledPlan(
     MagicTickRequirement BaseTickRequirement,
     bool HasTimers,
     MagicSurface Surface = MagicSurface.Widget,
-    MagicTopBarSlot TopBarSlot = MagicTopBarSlot.CenterLeft,
+    MagicTopBarSlot TopBarSlot = MagicTopBarSlot.Center,
     MagicDockItemSpec? DockSpec = null,
-    bool HasFastLocalSources = false);
+    bool HasFastLocalSources = false,
+    bool HideWhenIdle = false,
+    MagicDynamicValue? ActiveWhen = null,
+    bool IsWideTextTopBar = false);
 
 internal sealed class MagicTimerValue
 {
@@ -274,7 +277,7 @@ internal sealed class MagicWidgetMeta
     public MagicSize Size { get; set; } = MagicSize.Wide17x8;
     public MagicSurface Surface { get; set; } = MagicSurface.Widget;
     public bool Enabled { get; set; } = true;
-    public MagicTopBarSlot TopBarSlot { get; set; } = MagicTopBarSlot.CenterLeft;
+    public MagicTopBarSlot TopBarSlot { get; set; } = MagicTopBarSlot.Center;
     public int Order { get; set; } = 0;
     public string? DockAssetFile { get; set; }
     public MagicDockFrameStyle DockFrameStyle { get; set; } = MagicDockFrameStyle.Squircle;

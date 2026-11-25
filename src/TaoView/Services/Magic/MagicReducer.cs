@@ -86,6 +86,169 @@ internal static class MagicReducer
         return anyCompleted;
     }
 
+    private static readonly HashSet<string> IdlePlaceholderTexts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "", "-", "--", "---", "…", "...", "未播放", "未在播放", "暂无歌词", "无歌词",
+        "暂无内容", "暂无文本", "暂无", "空闲", "待机", "已暂停", "已停止", "暂停中",
+        "等待中", "等待播放", "等待推送", "未连接", "未运行", "离线",
+        "idle", "stopped", "paused", "offline", "none", "n/a", "no lyrics", "not playing"
+    };
+
+    private static readonly HashSet<string> InactiveStatusWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "paused", "stopped", "idle", "none", "inactive", "offline", "ended", "closed",
+        "暂停", "停止", "空闲", "离线", "未播放"
+    };
+
+    /// <summary>
+    /// Evaluates whether a TopBar Magic widget is currently in an active working state (#303).
+    /// - Non-TopBar or HideWhenIdle==false -> always true.
+    /// - External Local API /state push `active: false` -> immediately false.
+    /// - Explicit manifest `activeWhen` expression -> evaluated via MagicExpressionEngine.
+    /// - Smart auto-inference: SMTC playing, loopback source online + playing + non-idle text,
+    ///   running timer, or non-empty non-placeholder dynamic text.
+    /// </summary>
+    public static bool EvaluateIsActiveWorking(
+        MagicCompiledPlan plan,
+        MagicWidgetStateBag state,
+        IReadOnlyDictionary<string, MagicSourceDataSnapshot> sources,
+        MagicViewNode? projectedRoot,
+        DateTimeOffset nowUtc,
+        bool? externalActiveOverride = null)
+    {
+        if (plan.Surface != MagicSurface.TopBar || !plan.HideWhenIdle)
+            return true;
+
+        if (externalActiveOverride == false)
+            return false;
+
+        // 1. Explicit activeWhen expression in manifest takes precedence
+        if (plan.ActiveWhen is not null)
+        {
+            var evalCtx = new MagicEvalContext(state, sources, nowUtc);
+            if (TryEvalDynamic(plan.ActiveWhen, evalCtx, out var val, out _))
+                return MagicExpressionEngine.ToBool(val);
+            return false;
+        }
+
+        // 2. Explicit boolean active/playing state keys if declared in state
+        foreach (var kv in state.Values)
+        {
+            if (kv.Value is bool b && (
+                kv.Key.Equals("active", StringComparison.OrdinalIgnoreCase) ||
+                kv.Key.Equals("isActive", StringComparison.OrdinalIgnoreCase) ||
+                kv.Key.Equals("playing", StringComparison.OrdinalIgnoreCase) ||
+                kv.Key.Equals("isPlaying", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (!b) return false;
+            }
+        }
+
+        // 3. Builtin SMTC media source -> must be actively playing
+        bool hasSmtc = false;
+        bool hasLoopback = false;
+        bool hasPublic = false;
+        foreach (var srcSpec in plan.DataSources.Values)
+        {
+            if (srcSpec.Kind == MagicDataSourceKind.BuiltinSmtc) hasSmtc = true;
+            else if (srcSpec.Kind == MagicDataSourceKind.LoopbackHttp) hasLoopback = true;
+            else hasPublic = true;
+        }
+
+        if (hasSmtc)
+        {
+            bool smtcPlaying = false;
+            foreach (var srcSpec in plan.DataSources.Values)
+            {
+                if (srcSpec.Kind != MagicDataSourceKind.BuiltinSmtc) continue;
+                if (sources.TryGetValue(srcSpec.Id, out var snap) &&
+                    snap.LastSuccessUtc.HasValue &&
+                    snap.ConsecutiveFailures == 0 &&
+                    snap.Fields.TryGetValue("isPlaying", out var playingVal) &&
+                    MagicExpressionEngine.ToBool(playingVal))
+                {
+                    smtcPlaying = true;
+                    break;
+                }
+            }
+            if (!smtcPlaying) return false;
+        }
+
+        // 4. Loopback local app source (e.g. FomoPlay 127.0.0.1:8899) -> must be online & active/playing
+        if (hasLoopback)
+        {
+            bool anyLoopbackOnline = false;
+            foreach (var srcSpec in plan.DataSources.Values)
+            {
+                if (srcSpec.Kind != MagicDataSourceKind.LoopbackHttp) continue;
+                if (!sources.TryGetValue(srcSpec.Id, out var snap)) continue;
+                if (!snap.LastSuccessUtc.HasValue || snap.ConsecutiveFailures > 0 || snap.IsStale) continue;
+
+                anyLoopbackOnline = true;
+                foreach (var fk in snap.Fields)
+                {
+                    if (fk.Value is bool b && (
+                        fk.Key.Equals("playing", StringComparison.OrdinalIgnoreCase) ||
+                        fk.Key.Equals("isPlaying", StringComparison.OrdinalIgnoreCase) ||
+                        fk.Key.Equals("is_playing", StringComparison.OrdinalIgnoreCase) ||
+                        fk.Key.Equals("active", StringComparison.OrdinalIgnoreCase) ||
+                        fk.Key.Equals("running", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        if (!b) return false;
+                    }
+                    else if (fk.Value is string sv && (
+                        fk.Key.Equals("status", StringComparison.OrdinalIgnoreCase) ||
+                        fk.Key.Equals("state", StringComparison.OrdinalIgnoreCase) ||
+                        fk.Key.Equals("playbackState", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        if (InactiveStatusWords.Contains(sv.Trim())) return false;
+                    }
+                }
+            }
+            if (!anyLoopbackOnline) return false;
+            if (projectedRoot is not null && !HasAnyNonIdleRenderedText(projectedRoot)) return false;
+            return true;
+        }
+
+        // 5. Local timer widgets -> active only while a timer is running
+        if (plan.HasTimers)
+            return HasActiveRunningTimer(state);
+
+        // 6. Explicit external active=true push (e.g. Local API /state)
+        if (externalActiveOverride == true)
+            return true;
+
+        // 7. Public HTTPS or pure state / Local API push widget -> active when rendered text has meaningful non-idle content
+        if (hasPublic)
+        {
+            bool anyPublicOnline = plan.DataSources.Values
+                .Where(s => s.Kind == MagicDataSourceKind.PublicHttps)
+                .Any(s => sources.TryGetValue(s.Id, out var snap) && snap.LastSuccessUtc.HasValue && snap.ConsecutiveFailures == 0);
+            if (!anyPublicOnline) return false;
+        }
+
+        return projectedRoot is null || HasAnyNonIdleRenderedText(projectedRoot);
+    }
+
+    private static bool HasAnyNonIdleRenderedText(MagicViewNode node)
+    {
+        if (node.Kind is MagicNodeKind.Text or MagicNodeKind.Badge or MagicNodeKind.Metric)
+        {
+            string trimmed = (node.Text ?? string.Empty).Trim();
+            if (trimmed.Length > 0 && !IdlePlaceholderTexts.Contains(trimmed))
+                return true;
+        }
+
+        if (!node.Children.IsDefaultOrEmpty)
+        {
+            foreach (var child in node.Children)
+            {
+                if (HasAnyNonIdleRenderedText(child)) return true;
+            }
+        }
+        return false;
+    }
+
     public static bool HasActiveRunningTimer(MagicWidgetStateBag state) =>
         state.Values.Values.Any(v => v is MagicTimerValue { IsRunning: true });
 

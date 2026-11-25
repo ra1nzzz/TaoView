@@ -13,7 +13,7 @@ public enum MagicSize { Square8, Wide17x8, Square17, Tall8x17 }
 public enum MagicSurface { Widget, TopBar, Dock }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
-public enum MagicTopBarSlot { CenterLeft, CenterRight }
+public enum MagicTopBarSlot { Center, CenterLeft, CenterRight }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum MagicDockFrameStyle { Squircle, Raw }
@@ -255,8 +255,10 @@ public sealed record MagicDraft(
     DateTimeOffset ExpiresUtc,
     ImmutableArray<string> ResetStateKeys,
     MagicSurface Surface = MagicSurface.Widget,
-    MagicTopBarSlot TopBarSlot = MagicTopBarSlot.CenterLeft,
-    MagicDockItemSpec? DockSpec = null);
+    MagicTopBarSlot TopBarSlot = MagicTopBarSlot.Center,
+    MagicDockItemSpec? DockSpec = null,
+    bool HideWhenIdle = false,
+    bool IsWideTextTopBar = false);
 
 public sealed record MagicGenerationResult(
     MagicOutcome Outcome,
@@ -297,9 +299,11 @@ public sealed record MagicEntry(
     MagicProvider Provider,
     DateTimeOffset UpdatedUtc,
     MagicSurface Surface = MagicSurface.Widget,
-    MagicTopBarSlot TopBarSlot = MagicTopBarSlot.CenterLeft,
+    MagicTopBarSlot TopBarSlot = MagicTopBarSlot.Center,
     int Order = 0,
-    MagicDockItemSpec? DockSpec = null);
+    MagicDockItemSpec? DockSpec = null,
+    bool HideWhenIdle = false,
+    bool IsWideTextTopBar = false);
 
 public sealed record MagicInspection(
     MagicEntry Entry,
@@ -374,8 +378,11 @@ public sealed record MagicSnapshot(
     ImmutableArray<MagicIssue> Issues,
     MagicSize Size = MagicSize.Wide17x8,
     MagicSurface Surface = MagicSurface.Widget,
-    MagicTopBarSlot TopBarSlot = MagicTopBarSlot.CenterLeft,
-    MagicDockItemSpec? DockSpec = null);
+    MagicTopBarSlot TopBarSlot = MagicTopBarSlot.Center,
+    MagicDockItemSpec? DockSpec = null,
+    bool HideWhenIdle = false,
+    bool IsActiveWorking = true,
+    bool IsWideTextTopBar = false);
 
 public sealed record MagicInput(
     long Revision,

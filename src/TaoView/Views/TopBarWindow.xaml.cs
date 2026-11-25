@@ -38,7 +38,7 @@ public partial class TopBarWindow : Window
     private bool _hasInitializedMagicTopBar;
     private string _lastMagicTopBarSignature = string.Empty;
     private bool _isFullscreenPaused;
-    private bool _hasLeftMagicTopBar;
+    private MagicTopBarHost? _centerMagicHost;
     private static readonly Brush TriggerActiveBg = FreezeBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
 
     private static readonly Brush TodayCellBg = FreezeBrush(Color.FromArgb(0x61, 0xFF, 0xFF, 0xFF));
@@ -86,6 +86,8 @@ public partial class TopBarWindow : Window
         BindAllTopBarPopups();
 
         SizeChanged += (_, _) => UpdateAdaptiveActiveWindowBounds();
+        LeftClusterPanel.SizeChanged += (_, _) => UpdateCenterMagicBudget();
+        RightClusterPanel.SizeChanged += (_, _) => UpdateCenterMagicBudget();
         IsVisibleChanged += (_, _) => SyncClockTimer();
 
         _services.Config.ConfigChanged += OnConfigChanged;
@@ -177,51 +179,72 @@ public partial class TopBarWindow : Window
     }
 
     private bool _isCompactTopBar;
-    private bool _hasRightMagicTopBar;
+
+    private void OnCenterMagicHostPresentationChanged(MagicTopBarHost _)
+    {
+        UpdateAdaptiveActiveWindowBounds();
+    }
+
+    private void UpdateCenterMagicBudget()
+    {
+        if (_centerMagicHost == null) return;
+        double topBarW = ActualWidth > 0 ? ActualWidth : Width;
+        if (double.IsNaN(topBarW) || topBarW <= 0) topBarW = SystemParameters.PrimaryScreenWidth;
+
+        double leftW = LeftClusterPanel.ActualWidth > 0 ? LeftClusterPanel.ActualWidth : 200.0;
+        double rightW = RightClusterPanel.ActualWidth > 0 ? RightClusterPanel.ActualWidth : 540.0;
+        // 20 DIP outer grid margin + 20 DIP center slot margin
+        double availCenter = Math.Max(120.0, topBarW - leftW - rightW - 40.0);
+        _centerMagicHost.UpdateLayoutBudget(topBarW, availCenter);
+    }
 
     private void UpdateAdaptiveActiveWindowBounds()
     {
         double w = ActualWidth > 0 ? ActualWidth : Width;
         if (double.IsNaN(w) || w <= 0) w = SystemParameters.PrimaryScreenWidth;
 
-        _isCompactTopBar = w < 1200;
-        if (_isCompactTopBar)
+        bool hasActiveCenter = _centerMagicHost != null && !_centerMagicHost.IsIdleHidden;
+        bool hasActiveWideCenter = hasActiveCenter && _centerMagicHost!.IsWideTextTopBar;
+
+        _isCompactTopBar = w < 1200 || (hasActiveWideCenter && w < 1440);
+        if (w < 1200)
         {
-            ActiveWindowPanel.MaxWidth = _hasLeftMagicTopBar ? 130 : 170;
+            ActiveWindowPanel.MaxWidth = hasActiveWideCenter ? 105 : 140;
             ActiveTitleSepText.Visibility = Visibility.Collapsed;
             ActiveWindowTitleText.Visibility = Visibility.Collapsed;
         }
         else if (w < 1440)
         {
-            ActiveWindowPanel.MaxWidth = _hasLeftMagicTopBar ? 170 : 210;
-            bool hasTitle = !string.IsNullOrWhiteSpace(ActiveWindowTitleText.Text);
-            ActiveTitleSepText.Visibility = hasTitle ? Visibility.Visible : Visibility.Collapsed;
-            ActiveWindowTitleText.Visibility = hasTitle ? Visibility.Visible : Visibility.Collapsed;
+            ActiveWindowPanel.MaxWidth = hasActiveWideCenter ? 130 : (hasActiveCenter ? 175 : 210);
+            bool showTitle = !_isCompactTopBar && !string.IsNullOrWhiteSpace(ActiveWindowTitleText.Text);
+            ActiveTitleSepText.Visibility = showTitle ? Visibility.Visible : Visibility.Collapsed;
+            ActiveWindowTitleText.Visibility = showTitle ? Visibility.Visible : Visibility.Collapsed;
         }
         else
         {
-            ActiveWindowPanel.MaxWidth = _hasLeftMagicTopBar ? 240 : 360;
+            ActiveWindowPanel.MaxWidth = hasActiveWideCenter ? 170 : (hasActiveCenter ? 240 : 340);
             bool hasTitle = !string.IsNullOrWhiteSpace(ActiveWindowTitleText.Text);
             ActiveTitleSepText.Visibility = hasTitle ? Visibility.Visible : Visibility.Collapsed;
             ActiveWindowTitleText.Visibility = hasTitle ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        // Right-side responsive compaction for 175% DPI / narrow screens (P1-4): guarantee TopBarMagicRightHost & NotificationButton stay visible
+        // Right-side responsive compaction (ClockButton is now placed right next to NotificationButton):
+        // guarantee Date/Clock + NotificationButton + Centered Magic slot never clip even at 175% DPI (1097 DIP)
         bool showStatsCfg = _services.Config.Current.TopBar.ShowSystemStats;
         if (!showStatsCfg)
         {
             SystemStatsButton.Visibility = Visibility.Collapsed;
         }
-        else if (_hasRightMagicTopBar && w < 1220)
+        else if (w < 1280)
         {
             SystemStatsButton.Visibility = Visibility.Collapsed;
         }
-        else if (w < 1360 || (_hasRightMagicTopBar && w < 1520))
+        else if (w < 1520 || hasActiveWideCenter)
         {
             SystemStatsButton.Visibility = Visibility.Visible;
             SystemStatsButton.MinWidth = 0;
             SystemStatsButton.Padding = new Thickness(5, 2, 5, 2);
-            SystemStatsButton.Margin = new Thickness(0, 0, 4, 0);
+            SystemStatsButton.Margin = new Thickness(0, 0, 6, 0);
         }
         else
         {
@@ -230,6 +253,8 @@ public partial class TopBarWindow : Window
             SystemStatsButton.Padding = new Thickness(8, 2, 8, 2);
             SystemStatsButton.Margin = new Thickness(0, 0, 12, 0);
         }
+
+        UpdateCenterMagicBudget();
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -350,17 +375,15 @@ public partial class TopBarWindow : Window
                 .Where(e => e.Surface == MagicSurface.TopBar && e.Enabled)
                 .OrderBy(e => e.Order)
                 .ThenBy(e => e.UpdatedUtc)
-                .Take(2)
+                .Take(1)
                 .ToList();
 
-        string sig = string.Join("|", active.Select(e => $"{e.WidgetId}:{e.Revision}:{e.TopBarSlot}:{e.Order}:{e.Health}"));
+        string sig = string.Join("|", active.Select(e => $"{e.WidgetId}:{e.Revision}:{e.Order}:{e.Health}:{e.HideWhenIdle}:{e.IsWideTextTopBar}"));
         if (sig == _lastMagicTopBarSignature) return;
         _lastMagicTopBarSignature = sig;
 
         DetachAllMagicTopBarHosts();
 
-        bool hasLeft = false;
-        bool hasRight = false;
         var nextIds = new HashSet<Guid>();
         foreach (var entry in active)
         {
@@ -371,23 +394,20 @@ public partial class TopBarWindow : Window
                 _services.MagicWidgets,
                 entry.WidgetId,
                 isPreview: false,
-                slot: entry.TopBarSlot,
+                slot: MagicTopBarSlot.Center,
                 shell: _services.Shell);
-            host.Margin = new Thickness(0, 0, 6, 0);
+            host.Margin = new Thickness(0);
+            if (entry.HideWhenIdle)
+            {
+                host.InitializeIdleHidden();
+            }
             host.SetActivity(Visibility == Visibility.Visible, _isFullscreenPaused);
+            host.PresentationStateChanged += OnCenterMagicHostPresentationChanged;
 
-            if (entry.TopBarSlot == MagicTopBarSlot.CenterLeft)
-            {
-                TopBarMagicLeftHost.Children.Add(host);
-                hasLeft = true;
-            }
-            else
-            {
-                TopBarMagicRightHost.Children.Add(host);
-                hasRight = true;
-            }
-
+            TopBarMagicCenterHost.Children.Add(host);
+            _centerMagicHost = host;
             _magicTopBarHosts.Add(host);
+            UpdateCenterMagicBudget();
             _ = host.AttachInstalledAsync(entry.WidgetId);
 
             if (isNewlyAdded)
@@ -400,8 +420,6 @@ public partial class TopBarWindow : Window
         foreach (var id in nextIds) _knownMagicTopBarIds.Add(id);
         _hasInitializedMagicTopBar = true;
 
-        _hasLeftMagicTopBar = hasLeft;
-        _hasRightMagicTopBar = hasRight;
         UpdateAdaptiveActiveWindowBounds();
     }
 
@@ -409,11 +427,12 @@ public partial class TopBarWindow : Window
     {
         foreach (var host in _magicTopBarHosts)
         {
+            host.PresentationStateChanged -= OnCenterMagicHostPresentationChanged;
             _ = host.DetachAsync();
         }
         _magicTopBarHosts.Clear();
-        TopBarMagicLeftHost.Children.Clear();
-        TopBarMagicRightHost.Children.Clear();
+        _centerMagicHost = null;
+        TopBarMagicCenterHost.Children.Clear();
     }
 
     private void ApplyMetrics(SystemMetrics m)

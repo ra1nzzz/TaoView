@@ -264,7 +264,7 @@
                                     <StackPanel>
                                         <TextBlock Text="显示组件" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" Margin="0,0,0,10" />
                                         <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbActiveWin" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="活动窗口标题" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
-                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbClock" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="居中日期与时钟" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
+                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbClock" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="日期与时钟" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
                                         <StackPanel x:Name="PanelTopBarClockSub" Margin="14,0,0,0">
                                             <DockPanel Margin="0,6"><CheckBox x:Name="ChkTb24Hour" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="24 小时制" Foreground="#CCFFFFFF" VerticalAlignment="Center" /></DockPanel>
                                             <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbSeconds" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="显示秒数" Foreground="#CCFFFFFF" VerticalAlignment="Center" /></DockPanel>
