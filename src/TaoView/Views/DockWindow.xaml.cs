@@ -804,22 +804,44 @@ public partial class DockWindow : Window
         }
     }
 
+    private static MorphIcon CreateDockMenuIcon(string iconName, Brush? brush = null) => new()
+    {
+        IconName = iconName,
+        IconSize = 14.5,
+        StrokeThickness = 1.5,
+        Foreground = brush ?? FreezeBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF))
+    };
+
     private void PopulateSlotContextMenu(ContextMenu menu, DockSlot slot)
     {
         menu.Items.Clear();
         var itemStyle = (Style)FindResource("TaoMenuItemStyle");
+        var sepStyle = (Style)FindResource("TaoMenuSeparatorStyle");
+        var dangerStyle = (Style)FindResource("TaoDangerMenuItemStyle");
+        var accentBrush = FreezeBrush(Color.FromRgb(0x59, 0xA4, 0xFF));
+        var dangerBrush = FreezeBrush(Color.FromRgb(0xFF, 0x85, 0x89));
 
         if (slot.PrimaryWindow != null)
         {
             var hwnd = slot.PrimaryWindow.Hwnd;
 
-            var focusItem = new MenuItem { Header = slot.PrimaryWindow.IsMinimized ? "还原窗口" : "切换到窗口", Style = itemStyle };
+            var focusItem = new MenuItem
+            {
+                Header = slot.PrimaryWindow.IsMinimized ? "还原窗口" : "切换到窗口",
+                Icon = CreateDockMenuIcon("ExternalLink", accentBrush),
+                Style = itemStyle
+            };
             focusItem.Click += (_, _) => _services.Windows.ActivateOrToggleWindow(hwnd, GetIconBoundsScreenDip(hwnd));
             menu.Items.Add(focusItem);
 
             if (!slot.PrimaryWindow.IsMinimized)
             {
-                var minItem = new MenuItem { Header = "最小化到 Dock", Style = itemStyle };
+                var minItem = new MenuItem
+                {
+                    Header = "最小化到 Dock",
+                    Icon = CreateDockMenuIcon("ChevronDown"),
+                    Style = itemStyle
+                };
                 minItem.Click += (_, _) => _services.Windows.MinimizeWindow(hwnd, GetIconBoundsScreenDip(hwnd));
                 menu.Items.Add(minItem);
             }
@@ -827,7 +849,12 @@ public partial class DockWindow : Window
             if (slot.PinnedItem == null &&
                 (!string.IsNullOrWhiteSpace(slot.PrimaryWindow.ExecutablePath) || !string.IsNullOrWhiteSpace(slot.PrimaryWindow.AppUserModelId)))
             {
-                var pinItem = new MenuItem { Header = "固定到 Dock", Style = itemStyle };
+                var pinItem = new MenuItem
+                {
+                    Header = "固定到 Dock",
+                    Icon = CreateDockMenuIcon("Star"),
+                    Style = itemStyle
+                };
                 pinItem.Click += (_, _) =>
                 {
                     var candidate = BuildPinnedItemFromWindow(slot.PrimaryWindow);
@@ -842,20 +869,27 @@ public partial class DockWindow : Window
                 menu.Items.Add(pinItem);
             }
 
-            var closeItem = new MenuItem { Header = "关闭窗口", Style = itemStyle };
+            var closeItem = new MenuItem
+            {
+                Header = "关闭窗口",
+                Icon = CreateDockMenuIcon("X"),
+                Style = itemStyle
+            };
             closeItem.Click += (_, _) => _services.Windows.CloseWindow(hwnd);
             menu.Items.Add(closeItem);
         }
 
         if (slot.MatchedHwnds.Count > 0)
         {
-            var sepStyle = (Style)FindResource("TaoMenuSeparatorStyle");
-            var dangerStyle = (Style)FindResource("TaoDangerMenuItemStyle");
             var hwndsSnapshot = slot.MatchedHwnds.ToArray();
             bool isStandalone = slot.PrimaryWindow?.IsStandaloneApp == true;
 
             menu.Items.Add(new Separator { Style = sepStyle });
-            var quitItem = new MenuItem { Style = dangerStyle };
+            var quitItem = new MenuItem
+            {
+                Icon = CreateDockMenuIcon("Power", dangerBrush),
+                Style = dangerStyle
+            };
             TaoMotion.BindMenuItemConfirm(
                 quitItem,
                 "退出（进程）",
@@ -869,16 +903,31 @@ public partial class DockWindow : Window
         {
             var pin = slot.PinnedItem;
 
-            var launchNew = new MenuItem { Header = "启动新实例", Style = itemStyle };
+            var launchNew = new MenuItem
+            {
+                Header = "启动新实例",
+                Icon = CreateDockMenuIcon("Plus"),
+                Style = itemStyle
+            };
             launchNew.Click += (_, _) => _services.Windows.LaunchApp(pin.ExecutablePath, pin.Arguments);
             menu.Items.Add(launchNew);
 
-            var unpin = new MenuItem { Header = "从 Dock 移除", Style = itemStyle };
+            var unpin = new MenuItem
+            {
+                Header = "从 Dock 移除",
+                Icon = CreateDockMenuIcon("Trash2"),
+                Style = itemStyle
+            };
             unpin.Click += (_, _) => _services.Config.Update(cfg => cfg.Dock.PinnedApps.RemoveAll(p => p.Id == pin.Id));
             menu.Items.Add(unpin);
         }
 
-        var addApp = new MenuItem { Header = "添加应用到 Dock...", Style = itemStyle };
+        var addApp = new MenuItem
+        {
+            Header = "添加应用到 Dock...",
+            Icon = CreateDockMenuIcon("LayoutGrid"),
+            Style = itemStyle
+        };
         addApp.Click += (_, _) =>
         {
             var picked = _services.Windows.PickApplicationExecutable();
@@ -886,7 +935,12 @@ public partial class DockWindow : Window
         };
         menu.Items.Add(addApp);
 
-        var dockSettings = new MenuItem { Header = "Dock 设置...", Style = itemStyle };
+        var dockSettings = new MenuItem
+        {
+            Header = "Dock 设置...",
+            Icon = CreateDockMenuIcon("ControlCenter"),
+            Style = itemStyle
+        };
         dockSettings.Click += (_, _) => _services.Shell.OpenSettings(SettingsTab.Dock);
         menu.Items.Add(dockSettings);
     }

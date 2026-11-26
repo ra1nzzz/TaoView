@@ -43,6 +43,7 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
     private bool _isMaximized;
     private bool _isDockPointerOver;
     private bool _isDockAutoHidden;
+    private bool _isTopBarHiddenForFullscreen;
     private bool _wallpaperPaused;
     private string? _wallpaperPauseReason;
     private int _exitOnce;
@@ -102,6 +103,7 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         _winEvents.WindowShown += OnSystemWindowShownOrActivated;
         _winEvents.ForegroundChanged += OnSystemWindowShownOrActivated;
+        _winEvents.WindowMoveSizeEnded += OnSystemWindowMoveSizeEnded;
 
         // Apply native toggles safely
         ApplyNativeSystemState(_config.Current);
@@ -110,10 +112,34 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         EnsureCoreWindowsCreated();
         ApplyWindowLayoutAndVisibility(_config.Current);
 
+        // One-time safe sweep so apps already sitting at y=0 before TaoView started get their titlebar cleared below TopBar
+        Task.Delay(350).ContinueWith(_ => EnforceTopBarTitlebarClearanceAll());
+
+        // Pre-warm Agent CLI engine detection quietly in background so Magic Panel / Creator Card are ready immediately
+        Task.Delay(1200).ContinueWith(_ =>
+        {
+            try
+            {
+                var svc = _services;
+                if (svc is not null) _ = svc.AgentClis.DetectAsync(forceRefresh: false);
+            }
+            catch { }
+        });
+
         // Start lightweight monitoring timers
         _envTimer.Change(1200, 1500);
         UpdateCursorPollingState();
         BroadcastStatus();
+    }
+
+    private void OnSystemWindowMoveSizeEnded(nint hwnd)
+    {
+        if (hwnd == 0) return;
+        var cfg = _config.Current;
+        if (!cfg.TopBar.Enabled || !cfg.TopBar.ReserveWorkArea) return;
+
+        int topBarPx = (int)Math.Round(cfg.TopBar.Height * _primaryDisplay.DpiScaleY);
+        _windowEnumerator.EnsureWindowBelowTopBar(hwnd, _primaryDisplay, topBarPx);
     }
 
     private void OnSystemWindowShownOrActivated(nint hwnd)
@@ -145,7 +171,60 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
                     _trayBridge.PositionStartMenuAboveDock(hwnd, _primaryDisplay, _config.Current.Dock.BottomMargin);
                 }
             });
+            return;
         }
+
+        // 3. Instant TopBar fullscreen/Remote-Desktop yield & titlebar clearance guard (no 1.5s timer lag!)
+        var cfg = _config.Current;
+        if (cfg.TopBar.Enabled)
+        {
+            bool fullscreenNow = _windowEnumerator.IsForegroundFullscreen(_primaryDisplay);
+            SyncTopBarFullscreenVisibility(cfg, fullscreenNow);
+
+            if (!fullscreenNow && cfg.TopBar.ReserveWorkArea)
+            {
+                int topBarPx = (int)Math.Round(cfg.TopBar.Height * _primaryDisplay.DpiScaleY);
+                _windowEnumerator.EnsureWindowBelowTopBar(hwnd, _primaryDisplay, topBarPx);
+            }
+        }
+    }
+
+    private void EnforceTopBarTitlebarClearanceAll()
+    {
+        try
+        {
+            var cfg = _config.Current;
+            if (!cfg.TopBar.Enabled || !cfg.TopBar.ReserveWorkArea) return;
+            int topBarPx = (int)Math.Round(cfg.TopBar.Height * _primaryDisplay.DpiScaleY);
+            _windowEnumerator.EnsureAllVisibleWindowsBelowTopBar(_primaryDisplay, topBarPx);
+        }
+        catch { }
+    }
+
+    private void SyncTopBarFullscreenVisibility(TaoViewConfig cfg, bool isFullscreen)
+    {
+        bool shouldHideTopBar = cfg.TopBar.Enabled && cfg.General.PauseOnFullscreen && isFullscreen;
+        if (shouldHideTopBar == _isTopBarHiddenForFullscreen) return;
+        _isTopBarHiddenForFullscreen = shouldHideTopBar;
+
+        DispatchUi(() =>
+        {
+            if (_topBarWindow is null) return;
+            if (!_config.Current.TopBar.Enabled)
+            {
+                if (_topBarWindow.IsVisible) _topBarWindow.Hide();
+                return;
+            }
+
+            if (_isTopBarHiddenForFullscreen)
+            {
+                if (_topBarWindow.IsVisible) _topBarWindow.Hide();
+            }
+            else
+            {
+                if (!_topBarWindow.IsVisible) _topBarWindow.Show();
+            }
+        });
     }
 
     public AppRuntimeStatus GetStatus()
@@ -454,6 +533,7 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         _config.ConfigChanged -= OnConfigChanged;
         _winEvents.WindowShown -= OnSystemWindowShownOrActivated;
         _winEvents.ForegroundChanged -= OnSystemWindowShownOrActivated;
+        _winEvents.WindowMoveSizeEnded -= OnSystemWindowMoveSizeEnded;
         _winEvents.Stop();
 
         RestoreAllNativeStateSafe();
@@ -520,15 +600,15 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
             _genieWindow = new GenieOverlayWindow(_services);
             _genieWindow.Left = _primaryDisplay.BoundsDip.Left;
             _genieWindow.Top = _primaryDisplay.BoundsDip.Top;
-            _genieWindow.Width = _primaryDisplay.BoundsDip.Width;
-            _genieWindow.Height = _primaryDisplay.BoundsDip.Height;
+            _genieWindow.Width = 2;
+            _genieWindow.Height = 2;
             _genieWindow.SourceInitialized += (_, _) =>
             {
                 nint hwnd = DwmGlassHelper.GetHwnd(_genieWindow);
                 DwmGlassHelper.SetToolWindow(hwnd, noActivate: true, clickThrough: true);
             };
-            // Keep Hidden at idle for 0% GPU
-            _genieWindow.Hide();
+            // Pre-warm HWND once (hidden 2x2) so the first Genie animation never hits a 50ms D3D surface init stall
+            _genieWindow.PreWarmHandle();
         }
     }
 
@@ -593,11 +673,12 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
                 _topBarWindow.Top = dip.Top;
                 _topBarWindow.Width = dip.Width;
                 _topBarWindow.Height = cfg.TopBar.Height;
-                if (!_topBarWindow.IsVisible) _topBarWindow.Show();
+                if (!_topBarWindow.IsVisible && !_isTopBarHiddenForFullscreen) _topBarWindow.Show();
                 SyncTopBarAppBar(cfg);
             }
             else
             {
+                _isTopBarHiddenForFullscreen = false;
                 _appBar.Unregister();
                 if (_topBarWindow.IsVisible) _topBarWindow.Hide();
             }
@@ -640,14 +721,7 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
             }
         }
 
-        // 4. Genie overlay bounds synced to primary display
-        if (_genieWindow is not null)
-        {
-            _genieWindow.Left = dip.Left;
-            _genieWindow.Top = dip.Top;
-            _genieWindow.Width = dip.Width;
-            _genieWindow.Height = dip.Height;
-        }
+        // 4. Genie overlay stays tightly sized to active animation union (2x2 Hidden when idle)
 
         // 5. Optional WebGL Wallpaper (strictly lazy create / full destroy when off!)
         if (cfg.Wallpaper.Enabled)
@@ -777,6 +851,9 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
                 UpdateCursorPollingState();
                 BroadcastWallpaperState();
             }
+
+            // Yield TopBar cleanly when a fullscreen app or Remote Desktop (mstsc) owns the top screen edge
+            SyncTopBarFullscreenVisibility(cfg, fullscreen);
 
             // Compute Dock auto-hide
             bool shouldHideDock = false;

@@ -84,65 +84,70 @@ public sealed class GenieService : IGenieService, IDisposable
         }
     }
 
-    public void TriggerMinimizeAnimation(nint hwnd, Rect? explicitTargetIconDip = null)
+    public bool TriggerMinimizeAnimation(nint hwnd, Rect? explicitTargetIconDip = null, Action? onStarted = null)
     {
-        if (!_active || hwnd == 0 || !TaoMotion.IsMotionEnabled) return;
+        if (!_active || hwnd == 0 || !TaoMotion.IsMotionEnabled) return false;
 
         _explicitDedup[hwnd] = DateTime.UtcNow;
         var primary = _primaryDisplayProvider();
         var winBounds = _windowEnumerator.GetWindowBoundsDip(hwnd, primary);
-        if (winBounds is null || winBounds.Value.Width < 32 || winBounds.Value.Height < 32) return;
+        if (winBounds is null || winBounds.Value.Width < 32 || winBounds.Value.Height < 32) return false;
 
         _lastKnownWindowBounds[hwnd] = winBounds.Value;
 
-        // Capture a fresh frame synchronously before the window minimizes
-        var snap = _capture.CaptureWindow(hwnd) ?? _capture.GetOrCaptureSnapshot(hwnd);
-        if (snap is null) return;
+        // Zero-hitch fast path: reuse a fresh foreground snapshot (< 1.8s) to avoid blocking the UI thread
+        // with a 30-70ms synchronous PrintWindow call right when the user clicks!
+        var snap = _capture.TryGetCachedSnapshot(hwnd, TimeSpan.FromMilliseconds(1800))
+                   ?? _capture.CaptureWindow(hwnd)
+                   ?? _capture.GetOrCaptureSnapshot(hwnd);
+        if (snap is null) return false;
 
-        DispatchAnimation(hwnd, isMinimize: true, winBounds.Value, explicitTargetIconDip, snap);
+        return DispatchAnimation(hwnd, isMinimize: true, winBounds.Value, explicitTargetIconDip, snap, onStarted: onStarted);
     }
 
-    public void TriggerRestoreAnimation(nint hwnd, Rect? explicitTargetIconDip = null)
+    public bool TriggerRestoreAnimation(nint hwnd, Rect? explicitTargetIconDip = null, Action? onCompleted = null)
     {
-        if (!_active || hwnd == 0 || !TaoMotion.IsMotionEnabled) return;
+        if (!_active || hwnd == 0 || !TaoMotion.IsMotionEnabled) return false;
 
         _explicitDedup[hwnd] = DateTime.UtcNow;
         var primary = _primaryDisplayProvider();
         var winBounds = _lastKnownWindowBounds.TryGetValue(hwnd, out var cached)
             ? cached
-            : _windowEnumerator.GetWindowBoundsDip(hwnd, primary);
+            : _windowEnumerator.GetNormalWindowBoundsDip(hwnd, primary);
 
-        if (winBounds is null || winBounds.Value.Width < 32 || winBounds.Value.Height < 32) return;
+        if (winBounds is null || winBounds.Value.Width < 32 || winBounds.Value.Height < 32) return false;
 
         var snap = _capture.GetOrCaptureSnapshot(hwnd);
-        if (snap is null) return;
+        if (snap is null) return false;
 
-        DispatchAnimation(hwnd, isMinimize: false, winBounds.Value, explicitTargetIconDip, snap);
+        return DispatchAnimation(hwnd, isMinimize: false, winBounds.Value, explicitTargetIconDip, snap, onCompleted: onCompleted);
     }
 
     private void OnForegroundChanged(nint hwnd)
     {
         if (!_active || hwnd == 0 || !TaoMotion.IsMotionEnabled) return;
-        ScheduleForegroundCapture(hwnd, 450);
+        ScheduleForegroundCapture(hwnd, 260);
     }
 
     private void OnWindowMinimizeStarting(nint hwnd)
     {
         if (!_active || hwnd == 0 || !TaoMotion.IsMotionEnabled) return;
 
-        // Skip if Dock already triggered an explicit minimize animation for this hwnd in the last 600ms
-        if (_explicitDedup.TryGetValue(hwnd, out var ts) && (DateTime.UtcNow - ts).TotalMilliseconds < 600)
+        // Skip if Dock already triggered an explicit minimize animation for this hwnd in the last 700ms
+        if (_explicitDedup.TryGetValue(hwnd, out var ts) && (DateTime.UtcNow - ts).TotalMilliseconds < 700)
             return;
 
         var primary = _primaryDisplayProvider();
         var winBounds = _windowEnumerator.GetWindowBoundsDip(hwnd, primary);
         if (winBounds is null && _lastKnownWindowBounds.TryGetValue(hwnd, out var saved))
             winBounds = saved;
+        if (winBounds is null)
+            winBounds = _windowEnumerator.GetNormalWindowBoundsDip(hwnd, primary);
 
         if (winBounds is null || winBounds.Value.Width < 32 || winBounds.Value.Height < 32) return;
         _lastKnownWindowBounds[hwnd] = winBounds.Value;
 
-        var snap = _capture.GetOrCaptureSnapshot(hwnd);
+        var snap = _capture.TryGetCachedSnapshot(hwnd, TimeSpan.FromSeconds(10)) ?? _capture.GetOrCaptureSnapshot(hwnd);
         if (snap is null) return;
 
         DispatchAnimation(hwnd, isMinimize: true, winBounds.Value, null, snap);
@@ -152,13 +157,15 @@ public sealed class GenieService : IGenieService, IDisposable
     {
         if (!_active || hwnd == 0 || !TaoMotion.IsMotionEnabled) return;
 
-        if (_explicitDedup.TryGetValue(hwnd, out var ts) && (DateTime.UtcNow - ts).TotalMilliseconds < 600)
+        if (_explicitDedup.TryGetValue(hwnd, out var ts) && (DateTime.UtcNow - ts).TotalMilliseconds < 700)
             return;
 
         var primary = _primaryDisplayProvider();
         var winBounds = _windowEnumerator.GetWindowBoundsDip(hwnd, primary);
         if (winBounds is null && _lastKnownWindowBounds.TryGetValue(hwnd, out var saved))
             winBounds = saved;
+        if (winBounds is null)
+            winBounds = _windowEnumerator.GetNormalWindowBoundsDip(hwnd, primary);
 
         if (winBounds is null || winBounds.Value.Width < 32 || winBounds.Value.Height < 32) return;
 
@@ -168,12 +175,19 @@ public sealed class GenieService : IGenieService, IDisposable
         DispatchAnimation(hwnd, isMinimize: false, winBounds.Value, null, snap);
     }
 
-    private void DispatchAnimation(nint hwnd, bool isMinimize, Rect winBoundsDip, Rect? explicitIconDip, BitmapSource snapshot)
+    private bool DispatchAnimation(
+        nint hwnd,
+        bool isMinimize,
+        Rect winBoundsDip,
+        Rect? explicitIconDip,
+        BitmapSource snapshot,
+        Action? onStarted = null,
+        Action? onCompleted = null)
     {
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
-        if (dispatcher is null) return;
+        if (dispatcher is null || PlayRequested is null) return false;
 
-        dispatcher.BeginInvoke(() =>
+        void InvokePlay()
         {
             var primary = _primaryDisplayProvider();
             Rect targetIcon = explicitIconDip
@@ -194,9 +208,19 @@ public sealed class GenieService : IGenieService, IDisposable
                 Snapshot = snapshot,
                 DurationMs = isMinimize ? cfg.MinimizeDurationMs : cfg.RestoreDurationMs,
                 MeshColumns = cfg.MeshColumns,
-                MeshRows = cfg.MeshRows
+                MeshRows = cfg.MeshRows,
+                OnStarted = onStarted,
+                OnCompleted = onCompleted
             });
-        });
+        }
+
+        // Execute immediately on the UI thread when already on Dispatcher -> zero extra frame delay!
+        if (dispatcher.CheckAccess())
+            InvokePlay();
+        else
+            dispatcher.BeginInvoke(InvokePlay, System.Windows.Threading.DispatcherPriority.Send);
+
+        return true;
     }
 
     private void ScheduleForegroundCapture(nint hwnd, int delayMs)

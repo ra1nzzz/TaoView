@@ -17,6 +17,8 @@ namespace TaoView.Services;
 public sealed class AgentCliService : IAgentCliService, IDisposable
 {
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan ZeroReadyCacheTtl = TimeSpan.FromSeconds(8);
+    private const int ProbeTimeoutMs = 6500;
 
     private sealed record ProviderSpec(
         MagicProvider Provider,
@@ -133,12 +135,7 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
     public async Task<ImmutableArray<AgentCliInfo>> DetectAsync(bool forceRefresh = false, CancellationToken ct = default)
     {
         string currentSig = BuildCacheSignature();
-        if (!forceRefresh &&
-            _lastDetectUtc != DateTimeOffset.MinValue &&
-            DateTimeOffset.UtcNow - _lastDetectUtc < CacheTtl &&
-            string.Equals(currentSig, _lastCacheSignature, StringComparison.Ordinal) &&
-            _current.Length == Specs.Length &&
-            _current.All(c => c.Availability != MagicAvailability.Probing))
+        if (CanServeFromCache(forceRefresh, currentSig))
         {
             return _current;
         }
@@ -147,12 +144,7 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
         try
         {
             currentSig = BuildCacheSignature();
-            if (!forceRefresh &&
-                _lastDetectUtc != DateTimeOffset.MinValue &&
-                DateTimeOffset.UtcNow - _lastDetectUtc < CacheTtl &&
-                string.Equals(currentSig, _lastCacheSignature, StringComparison.Ordinal) &&
-                _current.Length == Specs.Length &&
-                _current.All(c => c.Availability != MagicAvailability.Probing))
+            if (CanServeFromCache(forceRefresh, currentSig))
             {
                 return _current;
             }
@@ -191,6 +183,21 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
         {
             _detectGate.Release();
         }
+    }
+
+    private bool CanServeFromCache(bool forceRefresh, string currentSig)
+    {
+        if (forceRefresh || _lastDetectUtc == DateTimeOffset.MinValue) return false;
+        if (!string.Equals(currentSig, _lastCacheSignature, StringComparison.Ordinal)) return false;
+        if (_current.Length != Specs.Length || _current.Any(c => c.Availability == MagicAvailability.Probing)) return false;
+
+        // Never poison the 10-minute cache when 0 engines were Ready (e.g. cold boot / Defender AV scan timeout)
+        bool hasReady = _current.Any(c => c.Availability == MagicAvailability.Ready);
+        bool hasTransientFailure = _current.Any(c => c.Availability == MagicAvailability.ProbeFailed);
+        if (!hasReady && hasTransientFailure) return false;
+
+        TimeSpan ttl = hasReady ? CacheTtl : ZeroReadyCacheTtl;
+        return DateTimeOffset.UtcNow - _lastDetectUtc < ttl;
     }
 
     private string BuildCacheSignature()
@@ -510,11 +517,16 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
                 WorkingDirectory: Path.Combine(probeDir, "work"),
                 TempRootDirectory: probeDir,
                 StdinUtf8: null,
-                TimeoutMs: 3000,
+                TimeoutMs: ProbeTimeoutMs,
                 MaxStdoutBytes: 8192,
                 MaxStderrBytes: 4096);
 
             var res = await _runner.RunAsync(procSpec, ct).ConfigureAwait(false);
+            // Retry once on transient cold-start timeout (e.g. Windows Defender / Node cold launch at boot)
+            if (res.TimedOut && !ct.IsCancellationRequested)
+            {
+                res = await _runner.RunAsync(procSpec, ct).ConfigureAwait(false);
+            }
             if (res.Started && !res.TimedOut && !res.Cancelled && res.ExitCode == 0)
             {
                 string version = ExtractVersionLine(res.Stdout, res.Stderr);

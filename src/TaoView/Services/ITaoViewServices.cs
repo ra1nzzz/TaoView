@@ -103,6 +103,14 @@ public interface IDesktopItemsService
     void RemoveFileFromOverflowCard(string fullPath);
     void RenameFileCard(string cardId, string newTitle);
     void SaveFileCardPosition(string cardId, int pageId, int col, int row);
+
+    // Honor MagicView desktop context menu actions
+    string? CreateNewFolder(string baseName = "新建文件夹");
+    string? CreateNewFile(string baseName = "新建文本文档", string extension = ".txt");
+    bool ShowProperties(string fullPath);
+    bool OpenTerminalHere();
+    void ApplySortMode(DesktopSortMode sortMode);
+    void AutoAlignDesktopIcons();
 }
 
 /// <summary>
@@ -175,8 +183,8 @@ public interface IGenieService
     bool IsActive { get; }
     event Action<GenieAnimationRequest>? PlayRequested;
     void RegisterIconBoundsProvider(Func<nint, Rect?> provider);
-    void TriggerMinimizeAnimation(nint hwnd, Rect? explicitTargetIconDip = null);
-    void TriggerRestoreAnimation(nint hwnd, Rect? explicitTargetIconDip = null);
+    bool TriggerMinimizeAnimation(nint hwnd, Rect? explicitTargetIconDip = null, Action? onStarted = null);
+    bool TriggerRestoreAnimation(nint hwnd, Rect? explicitTargetIconDip = null, Action? onCompleted = null);
 }
 
 public interface IWeatherService

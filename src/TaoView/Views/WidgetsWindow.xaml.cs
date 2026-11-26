@@ -296,7 +296,7 @@ public partial class WidgetsWindow : Window
         };
 
         ApplyDisplayBounds(_services.Shell.PrimaryDisplay);
-        RootLayer.ContextMenu = BuildDesktopEmptyContextMenu();
+        RootLayer.ContextMenu = new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
         RebuildCanvas();
 
         _services.Config.ConfigChanged += OnConfigChanged;
@@ -4631,7 +4631,11 @@ public partial class WidgetsWindow : Window
         UpdateMagicCreatorAgentPill();
         SyncMagicCreatorFooterState();
 
-        if (_services.AgentClis.Current.IsDefaultOrEmpty)
+        var curClis = _services.AgentClis.Current;
+        bool needDetect = curClis.IsDefaultOrEmpty
+            || curClis.Any(c => c.Availability == MagicAvailability.Probing)
+            || !curClis.Any(c => c.Availability == MagicAvailability.Ready);
+        if (needDetect)
         {
             _ = _services.AgentClis.DetectAsync(forceRefresh: false);
         }
@@ -4671,6 +4675,16 @@ public partial class WidgetsWindow : Window
         if (_magicCreatorAgentLabel == null || _magicCreatorAgentIcon == null) return;
         var clis = _services.AgentClis.Current;
         var readyClis = clis.IsDefault ? new List<AgentCliInfo>() : clis.Where(c => c.Availability == MagicAvailability.Ready).ToList();
+        bool anyProbing = clis.IsDefaultOrEmpty || clis.Any(c => c.Availability == MagicAvailability.Probing);
+
+        if (readyClis.Count == 0 && anyProbing)
+        {
+            _magicCreatorAgentIcon.Provider = MagicProvider.Auto;
+            _magicCreatorAgentLabel.Text = "检测引擎…";
+            _magicCreatorAgentLabel.Foreground = MenuIconNeutralBrush;
+            if (_magicCreatorCastBtn != null) _magicCreatorCastBtn.IsEnabled = false;
+            return;
+        }
 
         if (!clis.IsDefaultOrEmpty && readyClis.Count == 0)
         {
@@ -4703,7 +4717,21 @@ public partial class WidgetsWindow : Window
         MagicCreatorAgentListPanel.Children.Clear();
         var clis = _services.AgentClis.Current;
         var readyClis = clis.IsDefault ? new List<AgentCliInfo>() : clis.Where(c => c.Availability == MagicAvailability.Ready).ToList();
+        bool anyProbing = clis.IsDefaultOrEmpty || clis.Any(c => c.Availability == MagicAvailability.Probing);
         var selected = GetMagicCreatorSelectedProvider();
+
+        if (readyClis.Count == 0 && anyProbing)
+        {
+            MagicCreatorAgentListPanel.Children.Add(new TextBlock
+            {
+                Text = "正在检测本机 AI 引擎…",
+                FontSize = 11.5,
+                Foreground = MenuIconNeutralBrush,
+                Margin = new Thickness(6, 6, 6, 6)
+            });
+            _ = _services.AgentClis.DetectAsync(forceRefresh: false);
+            return;
+        }
 
         if (!clis.IsDefaultOrEmpty && readyClis.Count == 0)
         {
@@ -5542,107 +5570,274 @@ public partial class WidgetsWindow : Window
         };
     }
 
-    private ContextMenu BuildDesktopEmptyContextMenu()
+    private static readonly Brush MenuIconNeutralBrush = FreezeBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush MenuIconAccentBrush = FreezeBrush(Color.FromRgb(0x59, 0xA4, 0xFF));
+    private static readonly Brush MenuIconDangerBrush = FreezeBrush(Color.FromRgb(0xFF, 0x85, 0x89));
+
+    private MenuItem CreateMagicMenuItem(
+        string header,
+        string? iconName = null,
+        Action? onClick = null,
+        string? shortcutText = null,
+        Brush? iconBrush = null,
+        bool isDanger = false,
+        bool isEnabled = true)
     {
-        var menu = new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
-        var st = (Style)FindResource("TaoMenuItemStyle");
+        var mi = new MenuItem
+        {
+            Header = header,
+            Style = (Style)FindResource(isDanger ? "TaoDangerMenuItemStyle" : "TaoMenuItemStyle"),
+            IsEnabled = isEnabled
+        };
 
-        var magicMi = new MenuItem { Header = "魔法面板...", Style = st };
-        magicMi.Click += (_, _) => _services.Shell.OpenMagicStudio();
-        menu.Items.Add(magicMi);
+        if (!string.IsNullOrWhiteSpace(shortcutText))
+        {
+            mi.InputGestureText = shortcutText;
+        }
 
-        var searchMi = new MenuItem { Header = "搜索桌面文件 (Ctrl+Space)", Style = st };
-        searchMi.Click += (_, _) => OpenDesktopSearch(string.Empty);
-        menu.Items.Add(searchMi);
+        if (!string.IsNullOrWhiteSpace(iconName))
+        {
+            mi.Icon = new MorphIcon
+            {
+                IconName = iconName,
+                IconSize = 14.5,
+                StrokeThickness = 1.5,
+                Foreground = iconBrush ?? (isDanger ? MenuIconDangerBrush : MenuIconNeutralBrush)
+            };
+        }
 
-        var refreshMi = new MenuItem { Header = "刷新桌面图标", Style = st };
-        refreshMi.Click += (_, _) => _services.DesktopItems.RefreshNow();
-        menu.Items.Add(refreshMi);
+        if (onClick is not null)
+        {
+            mi.Click += (_, _) => onClick();
+        }
 
-        var newCardMi = new MenuItem { Header = "新建收纳卡", Style = st };
-        newCardMi.Click += (_, _) => _services.DesktopItems.CreateFileCard("自定义收纳", 0, 20, 0);
-        menu.Items.Add(newCardMi);
+        return mi;
+    }
 
-        var resetMi = new MenuItem { Style = st };
-        TaoMotion.BindMenuItemConfirm(resetMi, "重置默认布局", "再点重置布局", () => _services.Shell.ResetDesktopLayoutToDefault());
-        menu.Items.Add(resetMi);
+    private void RootLayer_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (RootLayer.ContextMenu is null)
+            RootLayer.ContextMenu = new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
 
-        var settingsMi = new MenuItem { Header = "设置中心...", Style = st };
-        settingsMi.Click += (_, _) => _services.Shell.OpenSettings(SettingsTab.Widgets);
-        menu.Items.Add(settingsMi);
+        Point clickPt = Mouse.GetPosition(DesktopCanvas);
+        PopulateDesktopEmptyContextMenu(RootLayer.ContextMenu, clickPt);
+    }
 
-        return menu;
+    private void PopulateDesktopEmptyContextMenu(ContextMenu menu, Point clickPtDip)
+    {
+        menu.Items.Clear();
+        var sepSt = (Style)FindResource("TaoMenuSeparatorStyle");
+        var cfg = _services.Config.Current;
+
+        // 1. Creation & Magic Panel (Honor MagicView top cluster)
+        menu.Items.Add(CreateMagicMenuItem(
+            "魔法面板",
+            "Sparkles",
+            () => _services.Shell.OpenMagicStudio(),
+            iconBrush: MenuIconAccentBrush));
+
+        menu.Items.Add(CreateMagicMenuItem(
+            "新建收纳卡",
+            "Folder",
+            () =>
+            {
+                var (col, row) = DipToMicroGridCell(clickPtDip);
+                _services.DesktopItems.CreateFileCard("桌面收纳卡", _currentPage, Math.Max(0, col), Math.Max(0, row));
+            }));
+
+        var newSub = CreateMagicMenuItem("新建", "Plus");
+        newSub.Items.Add(CreateMagicMenuItem("文件夹", "Folder", () => CreateAndPromptRename(isFolder: true)));
+        newSub.Items.Add(CreateMagicMenuItem("文本文档 (.txt)", "PenLine", () => CreateAndPromptRename(isFolder: false, "新建文本文档", ".txt")));
+        newSub.Items.Add(CreateMagicMenuItem("Markdown 笔记 (.md)", "Newspaper", () => CreateAndPromptRename(isFolder: false, "新建笔记", ".md")));
+        menu.Items.Add(newSub);
+
+        menu.Items.Add(new Separator { Style = sepSt });
+
+        // 2. Desktop Organization & Quick Actions
+        var sortMode = cfg.DesktopZones.SortMode;
+        var organizeSub = CreateMagicMenuItem("整理与排序", "LayoutGrid");
+        organizeSub.Items.Add(CreateMagicMenuItem("自动对齐到网格", "LayoutGrid", () => _services.DesktopItems.AutoAlignDesktopIcons()));
+        organizeSub.Items.Add(new Separator { Style = sepSt });
+        organizeSub.Items.Add(CreateMagicMenuItem(
+            "智能默认排序",
+            sortMode == DesktopSortMode.Default ? "Check" : null,
+            () => _services.DesktopItems.ApplySortMode(DesktopSortMode.Default),
+            iconBrush: MenuIconAccentBrush));
+        organizeSub.Items.Add(CreateMagicMenuItem(
+            "按名称排序",
+            sortMode == DesktopSortMode.Name ? "Check" : null,
+            () => _services.DesktopItems.ApplySortMode(DesktopSortMode.Name),
+            iconBrush: MenuIconAccentBrush));
+        organizeSub.Items.Add(CreateMagicMenuItem(
+            "按修改时间排序",
+            sortMode == DesktopSortMode.ModifiedDesc ? "Check" : null,
+            () => _services.DesktopItems.ApplySortMode(DesktopSortMode.ModifiedDesc),
+            iconBrush: MenuIconAccentBrush));
+        organizeSub.Items.Add(CreateMagicMenuItem(
+            "按类型分组排序",
+            sortMode == DesktopSortMode.Category ? "Check" : null,
+            () => _services.DesktopItems.ApplySortMode(DesktopSortMode.Category),
+            iconBrush: MenuIconAccentBrush));
+        organizeSub.Items.Add(new Separator { Style = sepSt });
+        var resetMi = CreateMagicMenuItem("重置默认布局", "RotateCcw");
+        TaoMotion.BindMenuItemConfirm(resetMi, "重置默认布局", "再点确认重置", () => _services.Shell.ResetDesktopLayoutToDefault());
+        organizeSub.Items.Add(resetMi);
+        menu.Items.Add(organizeSub);
+
+        menu.Items.Add(CreateMagicMenuItem(
+            "搜索桌面文件",
+            "Search",
+            () => OpenDesktopSearch(string.Empty),
+            shortcutText: "Ctrl+Space"));
+
+        menu.Items.Add(CreateMagicMenuItem(
+            "刷新桌面",
+            "RefreshCw",
+            () => _services.DesktopItems.RefreshNow(),
+            shortcutText: "F5"));
+
+        menu.Items.Add(CreateMagicMenuItem(
+            cfg.Widgets.Locked ? "解锁桌面卡片拖动" : "锁定桌面卡片位置",
+            "Lock",
+            () => _services.Config.Update(c => c.Widgets.Locked = !c.Widgets.Locked)));
+
+        menu.Items.Add(new Separator { Style = sepSt });
+
+        // 3. Appearance & System Shortcuts (replaces Win11 default desktop menu completely!)
+        var wallpaperSub = CreateMagicMenuItem("壁纸与外观", "Image");
+        wallpaperSub.Items.Add(CreateMagicMenuItem(
+            cfg.Wallpaper.Enabled ? "关闭动态壁纸" : "开启流体动态壁纸",
+            cfg.Wallpaper.Enabled ? "Pause" : "Play",
+            () => _services.Shell.ToggleModule("wallpaper")));
+        wallpaperSub.Items.Add(CreateMagicMenuItem(
+            "选择本地壁纸文件...",
+            "Folder",
+            () => _services.Shell.PickWallpaperMediaFile()));
+        wallpaperSub.Items.Add(CreateMagicMenuItem(
+            "壁纸库与外观设置...",
+            "SlidersHorizontal",
+            () => _services.Shell.OpenSettings(SettingsTab.Wallpaper)));
+        menu.Items.Add(wallpaperSub);
+
+        menu.Items.Add(CreateMagicMenuItem(
+            "在桌面打开终端",
+            "Keyboard",
+            () => _services.DesktopItems.OpenTerminalHere()));
+
+        menu.Items.Add(CreateMagicMenuItem(
+            "显示设置",
+            "Monitor",
+            () => _services.TopBarStatus.OpenSettingsUri("ms-settings:display")));
+
+        menu.Items.Add(CreateMagicMenuItem(
+            "个性化",
+            "SlidersHorizontal",
+            () => _services.TopBarStatus.OpenSettingsUri("ms-settings:personalization")));
+
+        menu.Items.Add(new Separator { Style = sepSt });
+
+        menu.Items.Add(CreateMagicMenuItem(
+            "TaoView 设置中心...",
+            "ControlCenter",
+            () => _services.Shell.OpenSettings(SettingsTab.Widgets)));
+    }
+
+    private (int Col, int Row) DipToMicroGridCell(Point pt)
+    {
+        double u = Math.Max(12.0, _services.Config.Current.DesktopZones.MicroGridUnitDip);
+        int col = Math.Max(0, (int)Math.Round((pt.X - 24.0) / u));
+        int row = Math.Max(0, (int)Math.Round((pt.Y - 16.0) / u));
+        return (col, row);
+    }
+
+    private void CreateAndPromptRename(bool isFolder, string baseName = "新建文件夹", string ext = ".txt")
+    {
+        string? createdPath = isFolder
+            ? _services.DesktopItems.CreateNewFolder(baseName)
+            : _services.DesktopItems.CreateNewFile(baseName, ext);
+
+        if (string.IsNullOrWhiteSpace(createdPath)) return;
+
+        var createdItem = _services.DesktopItems.Items.FirstOrDefault(
+            x => string.Equals(x.FullPath, createdPath, StringComparison.OrdinalIgnoreCase));
+        if (createdItem != null)
+        {
+            ShowFrostedRenameDialog(createdItem);
+        }
     }
 
     private ContextMenu BuildCardContextMenu(DesktopCardConfig card)
     {
         var menu = new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
-        var st = (Style)FindResource("TaoMenuItemStyle");
-        var dangerSt = (Style)FindResource("TaoDangerMenuItemStyle");
         var sepSt = (Style)FindResource("TaoMenuSeparatorStyle");
 
         if (card.Type == WidgetCardType.MagicWidget && Guid.TryParse(card.MagicWidgetId, out var magicId))
         {
             var entry = _services.MagicWidgets.Installed.FirstOrDefault(x => x.WidgetId == magicId);
 
-            var editMi = new MenuItem { Header = "微调 / 重新生成...", Style = st };
-            editMi.Click += (_, _) => _services.Shell.OpenMagicStudio(editWidgetId: magicId);
-            menu.Items.Add(editMi);
+            menu.Items.Add(CreateMagicMenuItem(
+                "微调 / 重新生成...",
+                "Sparkles",
+                () => _services.Shell.OpenMagicStudio(editWidgetId: magicId),
+                iconBrush: MenuIconAccentBrush));
 
-            var resizeMi = new MenuItem { Header = "切换卡片尺寸", Style = st };
+            var resizeMi = CreateMagicMenuItem("切换卡片尺寸", "LayoutGrid");
             foreach (var sz in new[] { MagicSize.Square8, MagicSize.Wide17x8, MagicSize.Square17 })
             {
                 var targetSize = sz;
                 bool isCurrent = entry?.Size == targetSize;
-                var sm = new MenuItem
-                {
-                    Header = isCurrent ? $"✓ {targetSize.ToDisplayLabel()}" : targetSize.ToDisplayLabel(),
-                    IsEnabled = !isCurrent,
-                    Style = st
-                };
-                sm.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(magicId, MagicEdit.Resize, targetSize));
-                resizeMi.Items.Add(sm);
+                resizeMi.Items.Add(CreateMagicMenuItem(
+                    targetSize.ToDisplayLabel(),
+                    isCurrent ? "Check" : null,
+                    async () => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(magicId, MagicEdit.Resize, targetSize)),
+                    iconBrush: MenuIconAccentBrush,
+                    isEnabled: !isCurrent));
             }
             menu.Items.Add(resizeMi);
 
             if (entry?.HasDataSources == true)
             {
-                var refreshMi = new MenuItem { Header = "立即刷新数据源", Style = st };
-                refreshMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(magicId, MagicEdit.RefreshSources));
-                menu.Items.Add(refreshMi);
+                menu.Items.Add(CreateMagicMenuItem(
+                    "立即刷新数据源",
+                    "RefreshCw",
+                    async () => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(magicId, MagicEdit.RefreshSources))));
             }
 
-            var resetStateMi = new MenuItem { Style = st };
+            var resetStateMi = CreateMagicMenuItem("重置卡片数据", "RotateCcw");
             TaoMotion.BindMenuItemConfirm(resetStateMi, "重置卡片数据", "再点重置",
                 () => _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(magicId, MagicEdit.ResetState)));
             menu.Items.Add(resetStateMi);
 
-            var inspectMi = new MenuItem { Header = "查看组件详情与权限...", Style = st };
-            inspectMi.Click += async (_, _) =>
-            {
-                var res = await _services.MagicWidgets.InspectAsync(magicId);
-                if (res.Outcome == MagicOutcome.Ok && res.Value != null)
+            menu.Items.Add(CreateMagicMenuItem(
+                "查看组件详情与权限...",
+                "SlidersHorizontal",
+                async () =>
                 {
-                    new MagicInspectDialog(res.Value).ShowDialog();
-                }
-            };
-            menu.Items.Add(inspectMi);
+                    var res = await _services.MagicWidgets.InspectAsync(magicId);
+                    if (res.Outcome == MagicOutcome.Ok && res.Value != null)
+                    {
+                        new MagicInspectDialog(res.Value).ShowDialog();
+                    }
+                }));
 
-            var newMagicMi = new MenuItem { Header = "新建魔法组件...", Style = st };
-            newMagicMi.Click += (_, _) => _services.Shell.OpenMagicStudio();
-            menu.Items.Add(newMagicMi);
+            menu.Items.Add(CreateMagicMenuItem(
+                "新建魔法组件...",
+                "Plus",
+                () => _services.Shell.OpenMagicStudio()));
 
-            var lockMagicMi = new MenuItem { Header = _services.Config.Current.Widgets.Locked ? "解锁小组件拖动" : "锁定小组件位置", Style = st };
-            lockMagicMi.Click += (_, _) => _services.Config.Update(c => c.Widgets.Locked = !c.Widgets.Locked);
-            menu.Items.Add(lockMagicMi);
+            menu.Items.Add(CreateMagicMenuItem(
+                _services.Config.Current.Widgets.Locked ? "解锁小组件拖动" : "锁定小组件位置",
+                "Lock",
+                () => _services.Config.Update(c => c.Widgets.Locked = !c.Widgets.Locked)));
 
             menu.Items.Add(new Separator { Style = sepSt });
 
-            var hideMagicMi = new MenuItem { Header = "隐藏此卡片", Style = st };
-            hideMagicMi.Click += async (_, _) => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(magicId, MagicEdit.Hide));
-            menu.Items.Add(hideMagicMi);
+            menu.Items.Add(CreateMagicMenuItem(
+                "隐藏此卡片",
+                "Moon",
+                async () => await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(magicId, MagicEdit.Hide))));
 
-            var delMagicMi = new MenuItem { Style = dangerSt };
+            var delMagicMi = CreateMagicMenuItem("移除组件", "Trash2", isDanger: true);
             TaoMotion.BindMenuItemConfirm(delMagicMi, "移除组件", "再点确认移除",
                 () => _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(magicId, MagicEdit.Delete)));
             menu.Items.Add(delMagicMi);
@@ -5652,57 +5847,64 @@ public partial class WidgetsWindow : Window
 
         if (card.Type == WidgetCardType.PhotoAlbum)
         {
-            var pickImgMi = new MenuItem { Header = "选择单张照片...", Style = st };
-            pickImgMi.Click += (_, _) =>
-            {
-                string? picked = _services.Shell.PickAlbumImageOrFolder(pickFolder: false);
-                if (!string.IsNullOrEmpty(picked))
+            menu.Items.Add(CreateMagicMenuItem(
+                "选择单张照片...",
+                "Image",
+                () =>
                 {
-                    _services.Config.Update(c =>
+                    string? picked = _services.Shell.PickAlbumImageOrFolder(pickFolder: false);
+                    if (!string.IsNullOrEmpty(picked))
                     {
-                        var target = c.Widgets.Cards.FirstOrDefault(x => x.Id == card.Id);
-                        if (target != null) target.AlbumImagePath = picked;
-                    });
-                }
-            };
-            menu.Items.Add(pickImgMi);
-
-            var pickFolderMi = new MenuItem { Header = "选择照片文件夹（自动轮播）...", Style = st };
-            pickFolderMi.Click += (_, _) =>
-            {
-                string? folder = _services.Shell.PickAlbumImageOrFolder(pickFolder: true);
-                if (!string.IsNullOrEmpty(folder))
-                {
-                    _services.Config.Update(c =>
-                    {
-                        var target = c.Widgets.Cards.FirstOrDefault(x => x.Id == card.Id);
-                        if (target != null)
+                        _services.Config.Update(c =>
                         {
-                            target.AlbumImagePath = null;
-                            target.AlbumFolderPath = folder;
-                        }
-                    });
-                }
-            };
-            menu.Items.Add(pickFolderMi);
+                            var target = c.Widgets.Cards.FirstOrDefault(x => x.Id == card.Id);
+                            if (target != null) target.AlbumImagePath = picked;
+                        });
+                    }
+                }));
+
+            menu.Items.Add(CreateMagicMenuItem(
+                "选择照片文件夹（自动轮播）...",
+                "Folder",
+                () =>
+                {
+                    string? folder = _services.Shell.PickAlbumImageOrFolder(pickFolder: true);
+                    if (!string.IsNullOrEmpty(folder))
+                    {
+                        _services.Config.Update(c =>
+                        {
+                            var target = c.Widgets.Cards.FirstOrDefault(x => x.Id == card.Id);
+                            if (target != null)
+                            {
+                                target.AlbumImagePath = null;
+                                target.AlbumFolderPath = folder;
+                            }
+                        });
+                    }
+                }));
             menu.Items.Add(new Separator { Style = sepSt });
         }
 
-        var lockMi = new MenuItem { Header = _services.Config.Current.Widgets.Locked ? "解锁小组件拖动" : "锁定小组件位置", Style = st };
-        lockMi.Click += (_, _) => _services.Config.Update(c => c.Widgets.Locked = !c.Widgets.Locked);
-        menu.Items.Add(lockMi);
+        menu.Items.Add(CreateMagicMenuItem(
+            _services.Config.Current.Widgets.Locked ? "解锁小组件拖动" : "锁定小组件位置",
+            "Lock",
+            () => _services.Config.Update(c => c.Widgets.Locked = !c.Widgets.Locked)));
 
-        var hideMi = new MenuItem { Header = "隐藏此卡片", Style = st };
-        hideMi.Click += (_, _) => _services.Config.Update(c =>
-        {
-            var t = c.Widgets.Cards.FirstOrDefault(x => x.Id == card.Id);
-            if (t != null) t.Enabled = false;
-        });
-        menu.Items.Add(hideMi);
+        menu.Items.Add(CreateMagicMenuItem(
+            "隐藏此卡片",
+            "Moon",
+            () => _services.Config.Update(c =>
+            {
+                var t = c.Widgets.Cards.FirstOrDefault(x => x.Id == card.Id);
+                if (t != null) t.Enabled = false;
+            })));
 
-        var manageMi = new MenuItem { Header = "管理桌面卡片...", Style = st };
-        manageMi.Click += (_, _) => _services.Shell.OpenSettings(SettingsTab.Widgets);
-        menu.Items.Add(manageMi);
+        menu.Items.Add(new Separator { Style = sepSt });
+
+        menu.Items.Add(CreateMagicMenuItem(
+            "管理桌面卡片...",
+            "ControlCenter",
+            () => _services.Shell.OpenSettings(SettingsTab.Widgets)));
 
         return menu;
     }
@@ -5710,37 +5912,67 @@ public partial class WidgetsWindow : Window
     private void PopulateFileContextMenu(ContextMenu menu, DesktopFileItem item)
     {
         menu.Items.Clear();
-        var st = (Style)FindResource("TaoMenuItemStyle");
+        var sepSt = (Style)FindResource("TaoMenuSeparatorStyle");
 
-        var openMi = new MenuItem { Header = "打开", Style = st };
-        openMi.Click += (_, _) => _services.DesktopItems.OpenItem(item.FullPath);
-        menu.Items.Add(openMi);
+        menu.Items.Add(CreateMagicMenuItem(
+            "打开",
+            "ExternalLink",
+            () => _services.DesktopItems.OpenItem(item.FullPath),
+            iconBrush: MenuIconAccentBrush));
 
-        var revealMi = new MenuItem { Header = "打开文件所在位置", Style = st };
-        revealMi.Click += (_, _) => _services.DesktopItems.RevealInExplorer(item.FullPath);
-        menu.Items.Add(revealMi);
+        menu.Items.Add(CreateMagicMenuItem(
+            "打开文件所在位置",
+            "Folder",
+            () => _services.DesktopItems.RevealInExplorer(item.FullPath)));
+
+        menu.Items.Add(CreateMagicMenuItem(
+            "复制路径",
+            "Copy",
+            () =>
+            {
+                try { System.Windows.Clipboard.SetText(item.FullPath); } catch { }
+            }));
 
         var customCards = _services.Config.Current.DesktopZones.FileCards.Where(c => !c.IsOverflowAutoCard).ToList();
+        var addToCard = CreateMagicMenuItem("收纳到文件卡片", "Layers");
+        foreach (var fc in customCards)
+        {
+            var target = fc;
+            addToCard.Items.Add(CreateMagicMenuItem(
+                target.Title,
+                "Folder",
+                () => _services.DesktopItems.AddFileToCard(item.FullPath, target.Id)));
+        }
         if (customCards.Count > 0)
         {
-            var addToCard = new MenuItem { Header = "收纳到文件卡片", Style = st };
-            foreach (var fc in customCards)
-            {
-                var target = fc;
-                var mi = new MenuItem { Header = target.Title, Style = st };
-                mi.Click += (_, _) => _services.DesktopItems.AddFileToCard(item.FullPath, target.Id);
-                addToCard.Items.Add(mi);
-            }
-            menu.Items.Add(addToCard);
+            addToCard.Items.Add(new Separator { Style = sepSt });
         }
+        addToCard.Items.Add(CreateMagicMenuItem(
+            "新建收纳卡并放入",
+            "Plus",
+            () => _services.DesktopItems.CreateFileCard(item.DisplayName, _currentPage, 20, 0, new[] { item.FullPath })));
+        menu.Items.Add(addToCard);
 
-        var renameMi = new MenuItem { Header = "重命名...", Style = st };
-        renameMi.Click += (_, _) => ShowFrostedRenameDialog(item);
-        menu.Items.Add(renameMi);
+        menu.Items.Add(new Separator { Style = sepSt });
 
-        var delMi = new MenuItem { Header = "移至回收站", Style = st };
-        delMi.Click += (_, _) => _services.DesktopItems.MoveToRecycleBin(item.FullPath);
-        menu.Items.Add(delMi);
+        menu.Items.Add(CreateMagicMenuItem(
+            "重命名...",
+            "PenLine",
+            () => ShowFrostedRenameDialog(item),
+            shortcutText: "F2"));
+
+        menu.Items.Add(CreateMagicMenuItem(
+            "属性",
+            "SlidersHorizontal",
+            () => _services.DesktopItems.ShowProperties(item.FullPath)));
+
+        menu.Items.Add(new Separator { Style = sepSt });
+
+        menu.Items.Add(CreateMagicMenuItem(
+            "移至回收站",
+            "Trash2",
+            () => _services.DesktopItems.MoveToRecycleBin(item.FullPath),
+            isDanger: true));
     }
 
     private void ShowFrostedRenameDialog(DesktopFileItem item)
@@ -5829,7 +6061,12 @@ public partial class WidgetsWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Space && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        if (e.Key == Key.F5 && !_isSearchOpen)
+        {
+            e.Handled = true;
+            _services.DesktopItems.RefreshNow();
+        }
+        else if (e.Key == Key.Space && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
         {
             e.Handled = true;
             if (_isSearchOpen) CloseDesktopSearch();

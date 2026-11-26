@@ -64,6 +64,15 @@ public enum DesktopItemCategory
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
+public enum DesktopSortMode
+{
+    Default,
+    Name,
+    ModifiedDesc,
+    Category
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum SettingsTab
 {
     General,
@@ -233,6 +242,7 @@ public sealed class DesktopZonesSettings
     public int MaxFirstPageIcons { get; set; } = 35;
     public bool Locked { get; set; } = false;
     public int IconSize { get; set; } = 48;
+    public DesktopSortMode SortMode { get; set; } = DesktopSortMode.Default;
 
     public Dictionary<string, DesktopIconGridPosition> IconGridPositions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<DesktopFileCardConfig> FileCards { get; set; } = new();
@@ -271,10 +281,10 @@ public sealed class DesktopZoneConfig
 public sealed class GenieSettings
 {
     public bool EnableGenieAnimation { get; set; } = true;
-    public int MinimizeDurationMs { get; set; } = 450;
-    public int RestoreDurationMs { get; set; } = 420;
-    public int MeshColumns { get; set; } = 16;
-    public int MeshRows { get; set; } = 24;
+    public int MinimizeDurationMs { get; set; } = 320;
+    public int RestoreDurationMs { get; set; } = 340;
+    public int MeshColumns { get; set; } = 10;
+    public int MeshRows { get; set; } = 18;
 }
 
 public sealed class WallpaperSettings

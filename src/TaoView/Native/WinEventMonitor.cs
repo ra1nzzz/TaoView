@@ -22,6 +22,7 @@ public sealed class WinEventMonitor : IWinEventMonitor
 
     private readonly WinEventDelegate _callback; // Pinned as instance field to prevent GC collection
     private nint _foregroundHook;
+    private nint _moveSizeHook;
     private nint _minimizeHook;
     private nint _showHook;
     private bool _running;
@@ -41,6 +42,7 @@ public sealed class WinEventMonitor : IWinEventMonitor
 
     public event Action<nint>? ForegroundChanged;
     public event Action<nint>? WindowShown;
+    public event Action<nint>? WindowMoveSizeEnded;
     public event Action<nint>? WindowMinimizeStarting;
     public event Action<nint>? WindowMinimizeEnded;
 
@@ -57,6 +59,11 @@ public sealed class WinEventMonitor : IWinEventMonitor
         _foregroundHook = SetWinEventHook(
             Win32Constants.EVENT_SYSTEM_FOREGROUND,
             Win32Constants.EVENT_SYSTEM_FOREGROUND,
+            0, _callback, 0, 0, flags);
+
+        _moveSizeHook = SetWinEventHook(
+            Win32Constants.EVENT_SYSTEM_MOVESIZEEND,
+            Win32Constants.EVENT_SYSTEM_MOVESIZEEND,
             0, _callback, 0, 0, flags);
 
         _minimizeHook = SetWinEventHook(
@@ -79,6 +86,11 @@ public sealed class WinEventMonitor : IWinEventMonitor
         {
             UnhookWinEvent(_foregroundHook);
             _foregroundHook = 0;
+        }
+        if (_moveSizeHook != 0)
+        {
+            UnhookWinEvent(_moveSizeHook);
+            _moveSizeHook = 0;
         }
         if (_minimizeHook != 0)
         {
@@ -112,6 +124,9 @@ public sealed class WinEventMonitor : IWinEventMonitor
                 break;
             case EVENT_OBJECT_SHOW:
                 WindowShown?.Invoke(hwnd);
+                break;
+            case Win32Constants.EVENT_SYSTEM_MOVESIZEEND:
+                WindowMoveSizeEnded?.Invoke(hwnd);
                 break;
             case Win32Constants.EVENT_SYSTEM_MINIMIZESTART:
                 WindowMinimizeStarting?.Invoke(hwnd);

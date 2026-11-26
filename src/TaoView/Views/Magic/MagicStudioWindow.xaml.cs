@@ -86,7 +86,9 @@ public partial class MagicStudioWindow : Window
 
         ApplyLaunchContext(launch);
         BindProviders(_services.AgentClis.Current);
-        _ = DetectClisAsync(forceRefresh: false);
+        bool hasReadyCached = !_services.AgentClis.Current.IsDefaultOrEmpty
+            && _services.AgentClis.Current.Any(c => c.Availability == MagicAvailability.Ready);
+        _ = DetectClisAsync(forceRefresh: !hasReadyCached);
     }
 
     public void ApplyLaunchContext(MagicStudioLaunchRequest? launch)

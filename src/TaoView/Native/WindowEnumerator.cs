@@ -30,6 +30,16 @@ public sealed class WindowEnumerator : IWindowEnumerator
         "ShellExperienceHost", "LockApp", "SystemSettingsBroker", "WidgetService", "Widgets"
     };
 
+    private static readonly HashSet<string> RemoteDesktopClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "TscShellContainerClass", "BBarWindowClass", "IHWindowClass", "OPContainerClass"
+    };
+
+    private static readonly HashSet<string> RemoteDesktopProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "mstsc", "msrdc", "msrdcw", "ToDesk", "SunloginClient", "RustDesk", "Parsec", "Moonlight"
+    };
+
     private readonly IIconExtractor _iconExtractor;
     private readonly int _selfPid = Environment.ProcessId;
 
@@ -79,6 +89,17 @@ public sealed class WindowEnumerator : IWindowEnumerator
 
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(nint hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetWindowPlacement(nint hWnd, ref WINDOWPLACEMENT lpwndpl);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    private const int VK_LBUTTON = 0x01;
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(nint hwnd, uint dwAttribute, out int pvAttribute, int cbAttribute);
@@ -244,11 +265,55 @@ public sealed class WindowEnumerator : IWindowEnumerator
 
         if (!GetWindowRect(fg, out RECT rc)) return false;
 
+        string exePath = GetProcessExePath(pid);
+        string procName = !string.IsNullOrEmpty(exePath)
+            ? Path.GetFileNameWithoutExtension(exePath)
+            : TryGetProcessName((int)pid);
+        long style = GetWindowLongPtrW(fg, Win32Constants.GWL_STYLE).ToInt64();
+
+        return ShouldYieldTopBarForForeground(rc, primary.BoundsPx, cls, procName, style, IsZoomed(fg));
+    }
+
+    /// <summary>
+    /// Pure testable decision for whether TopBar/Dock should yield for a foreground fullscreen or
+    /// Remote Desktop (mstsc / TscShellContainerClass) fullscreen container.
+    /// </summary>
+    internal static bool ShouldYieldTopBarForForeground(
+        RECT windowRectPx,
+        Rect primaryBoundsPx,
+        string? className,
+        string? processName,
+        long windowStyle,
+        bool isZoomed)
+    {
         const int tolerance = 2;
-        return rc.Left <= primary.BoundsPx.Left + tolerance &&
-               rc.Top <= primary.BoundsPx.Top + tolerance &&
-               rc.Right >= primary.BoundsPx.Right - tolerance &&
-               rc.Bottom >= primary.BoundsPx.Bottom - tolerance;
+        bool coversFullMonitor =
+            windowRectPx.Left <= primaryBoundsPx.Left + tolerance &&
+            windowRectPx.Top <= primaryBoundsPx.Top + tolerance &&
+            windowRectPx.Right >= primaryBoundsPx.Right - tolerance &&
+            windowRectPx.Bottom >= primaryBoundsPx.Bottom - tolerance;
+
+        if (coversFullMonitor)
+            return true;
+
+        // Remote Desktop fullscreen connection bar / container (e.g. mstsc.exe BBarWindowClass or TscShellContainerClass)
+        // pinned directly to the top edge of the primary monitor.
+        bool isRemoteClass = !string.IsNullOrWhiteSpace(className) && RemoteDesktopClasses.Contains(className.Trim());
+        bool isRemoteProc = !string.IsNullOrWhiteSpace(processName) && RemoteDesktopProcesses.Contains(processName.Trim());
+        if (isRemoteClass || isRemoteProc)
+        {
+            if (string.Equals(className, "BBarWindowClass", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            bool touchesTop = windowRectPx.Top <= primaryBoundsPx.Top + 4;
+            bool spansMostWidth = windowRectPx.Width >= primaryBoundsPx.Width * 0.94;
+            bool spansMostHeight = windowRectPx.Height >= primaryBoundsPx.Height * 0.92;
+            bool borderlessOrZoomed = isZoomed || (windowStyle & Win32Constants.WS_CAPTION) != Win32Constants.WS_CAPTION;
+            if (touchesTop && spansMostWidth && spansMostHeight && borderlessOrZoomed)
+                return true;
+        }
+
+        return false;
     }
 
     public bool IsAnyWindowMaximized(DisplayInfo primary)
@@ -311,15 +376,191 @@ public sealed class WindowEnumerator : IWindowEnumerator
 
     public Rect? GetWindowBoundsDip(nint hwnd, DisplayInfo primary)
     {
-        if (hwnd == 0 || !IsWindow(hwnd)) return null;
+        if (hwnd == 0 || !IsWindow(hwnd) || IsIconic(hwnd)) return null;
         if (!TryGetVisualBoundsPx(hwnd, out RECT rc)) return null;
-        if (rc.Width <= 0 || rc.Height <= 0) return null;
+        if (rc.Width <= 0 || rc.Height <= 0 || rc.Left <= -16000 || rc.Top <= -16000) return null;
 
         return new Rect(
             rc.Left / primary.DpiScaleX,
             rc.Top / primary.DpiScaleY,
             rc.Width / primary.DpiScaleX,
             rc.Height / primary.DpiScaleY);
+    }
+
+    public Rect? GetNormalWindowBoundsDip(nint hwnd, DisplayInfo primary)
+    {
+        if (hwnd == 0 || !IsWindow(hwnd)) return null;
+
+        // If currently visible and not minimized, prefer exact DWM visual bounds
+        if (!IsIconic(hwnd))
+        {
+            var live = GetWindowBoundsDip(hwnd, primary);
+            if (live.HasValue) return live;
+        }
+
+        var wp = new WINDOWPLACEMENT { length = (uint)Marshal.SizeOf<WINDOWPLACEMENT>() };
+        if (!GetWindowPlacement(hwnd, ref wp)) return null;
+
+        // If window will restore maximized (WPF_RESTORETOMAXIMIZED = 0x0002), use primary work area
+        const uint WPF_RESTORETOMAXIMIZED = 0x0002;
+        if ((wp.flags & WPF_RESTORETOMAXIMIZED) != 0)
+        {
+            return primary.WorkAreaDip;
+        }
+
+        // rcNormalPosition is in workspace coordinates (offset by primary WorkArea origin)
+        int w = wp.rcNormalPosition.Width;
+        int h = wp.rcNormalPosition.Height;
+        if (w <= 32 || h <= 32) return null;
+
+        double leftPx = primary.WorkAreaPx.Left + wp.rcNormalPosition.Left;
+        double topPx = primary.WorkAreaPx.Top + wp.rcNormalPosition.Top;
+        return new Rect(
+            leftPx / primary.DpiScaleX,
+            topPx / primary.DpiScaleY,
+            w / primary.DpiScaleX,
+            h / primary.DpiScaleY);
+    }
+
+    public bool EnsureWindowBelowTopBar(nint hwnd, DisplayInfo primary, int topBarHeightPx)
+    {
+        if (hwnd == 0 || topBarHeightPx <= 0 || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd))
+            return false;
+
+        // Never fight an active user mouse drag
+        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0)
+            return false;
+
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        if (pid == 0 || pid == _selfPid) return false;
+
+        string cls = GetWindowClass(hwnd);
+        if (IgnoredClasses.Contains(cls) || string.Equals(cls, "BBarWindowClass", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (DwmGetWindowAttribute(hwnd, Win32Constants.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+            return false;
+
+        long exStyle = GetWindowLongPtrW(hwnd, Win32Constants.GWL_EXSTYLE).ToInt64();
+        if ((exStyle & Win32Constants.WS_EX_TOOLWINDOW) != 0) return false;
+
+        long style = GetWindowLongPtrW(hwnd, Win32Constants.GWL_STYLE).ToInt64();
+        if ((style & Win32Constants.WS_CHILD) != 0) return false;
+
+        // Only guard real app windows with titlebar/frame chrome (skip transient popups/menus/splash overlays)
+        bool hasCaption = (style & Win32Constants.WS_CAPTION) == Win32Constants.WS_CAPTION;
+        bool hasFrame = (style & Win32Constants.WS_THICKFRAME) != 0 && (style & Win32Constants.WS_SYSMENU) != 0;
+        if (!hasCaption && !hasFrame) return false;
+
+        // Skip fullscreen windows (TopBar yields for those instead!)
+        if (!GetWindowRect(hwnd, out RECT winRect)) return false;
+        if (winRect.Width < 120 || winRect.Height < 60) return false;
+
+        string exePath = GetProcessExePath(pid);
+        string procName = !string.IsNullOrEmpty(exePath)
+            ? Path.GetFileNameWithoutExtension(exePath)
+            : TryGetProcessName((int)pid);
+
+        bool isZoomed = IsZoomed(hwnd);
+        if (ShouldYieldTopBarForForeground(winRect, primary.BoundsPx, cls, procName, style, isZoomed))
+            return false;
+
+        // Don't tamper with normal maximized windows (AppBar WorkArea governs those)
+        if (isZoomed) return false;
+
+        if (!TryGetVisualBoundsPx(hwnd, out RECT visualRect))
+            visualRect = winRect;
+
+        var clamped = ComputeClampedTopBarRect(winRect, visualRect, primary.BoundsPx, primary.WorkAreaPx, topBarHeightPx);
+        if (!clamped.NeedsMove) return false;
+
+        uint swpFlags = Win32Constants.SWP_NOZORDER | Win32Constants.SWP_NOACTIVATE | Win32Constants.SWP_NOOWNERZORDER;
+        if (!clamped.NeedsResize)
+            swpFlags |= Win32Constants.SWP_NOSIZE;
+
+        return SetWindowPos(hwnd, 0, clamped.NewLeft, clamped.NewTop, clamped.NewWidth, clamped.NewHeight, swpFlags);
+    }
+
+    public int EnsureAllVisibleWindowsBelowTopBar(DisplayInfo primary, int topBarHeightPx)
+    {
+        if (topBarHeightPx <= 0) return 0;
+        int adjusted = 0;
+        EnumWindows((hwnd, _) =>
+        {
+            if (EnsureWindowBelowTopBar(hwnd, primary, topBarHeightPx))
+            {
+                adjusted++;
+            }
+            return true;
+        }, 0);
+        return adjusted;
+    }
+
+    internal readonly record struct ClampedWindowMove(
+        bool NeedsMove,
+        bool NeedsResize,
+        int NewLeft,
+        int NewTop,
+        int NewWidth,
+        int NewHeight);
+
+    /// <summary>
+    /// Pure unit-testable calculation that nudges a normal window on the primary monitor cleanly below TopBar
+    /// whenever its visible titlebar edge (visualRect.Top) intrudes into [primaryTop, primaryTop + topBarHeightPx).
+    /// </summary>
+    internal static ClampedWindowMove ComputeClampedTopBarRect(
+        RECT windowRectPx,
+        RECT visualRectPx,
+        Rect primaryBoundsPx,
+        Rect primaryWorkAreaPx,
+        int topBarHeightPx)
+    {
+        if (topBarHeightPx <= 0 || windowRectPx.Width <= 0 || windowRectPx.Height <= 0)
+            return default;
+
+        // Window must primarily live on the primary monitor horizontally
+        double centerX = (visualRectPx.Left + visualRectPx.Right) * 0.5;
+        if (centerX < primaryBoundsPx.Left || centerX > primaryBoundsPx.Right)
+            return default;
+
+        int safeTopPx = (int)Math.Round(primaryBoundsPx.Top) + topBarHeightPx;
+        int primaryBottomPx = (int)Math.Round(primaryBoundsPx.Bottom);
+
+        // Must overlap the primary monitor vertically and actually intrude above safeTopPx
+        if (visualRectPx.Bottom <= primaryBoundsPx.Top || visualRectPx.Top >= safeTopPx)
+            return default;
+
+        // Ignore windows intentionally positioned far above primary monitor (e.g., upper stacked secondary monitor)
+        if (visualRectPx.Top < primaryBoundsPx.Top - 64)
+            return default;
+
+        // Compute invisible DWM top border inset (usually 0 on Win11 top edge)
+        int topInset = visualRectPx.Top - windowRectPx.Top;
+        int newWinTop = safeTopPx - topInset;
+        int newWinHeight = windowRectPx.Height;
+        bool needsResize = false;
+
+        int maxBottomPx = primaryWorkAreaPx.Bottom > safeTopPx + 100
+            ? (int)Math.Round(primaryWorkAreaPx.Bottom)
+            : primaryBottomPx;
+
+        // Only shrink height if shifting down would push the bottom past the monitor work area
+        int bottomInset = windowRectPx.Bottom - visualRectPx.Bottom;
+        int projectedVisualBottom = safeTopPx + visualRectPx.Height;
+        if (projectedVisualBottom > maxBottomPx)
+        {
+            int maxVisualHeight = Math.Max(160, maxBottomPx - safeTopPx);
+            newWinHeight = maxVisualHeight + topInset + bottomInset;
+            needsResize = newWinHeight != windowRectPx.Height;
+        }
+
+        return new ClampedWindowMove(
+            NeedsMove: newWinTop != windowRectPx.Top || needsResize,
+            NeedsResize: needsResize,
+            NewLeft: windowRectPx.Left,
+            NewTop: newWinTop,
+            NewWidth: windowRectPx.Width,
+            NewHeight: newWinHeight);
     }
 
     public (string Title, string ProcessName, nint Hwnd) GetForegroundWindowInfo()

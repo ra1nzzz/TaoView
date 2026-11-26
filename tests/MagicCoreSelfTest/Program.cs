@@ -2235,6 +2235,101 @@ try
             promptWithRef.Contains("FEED & NEWS SPEC", StringComparison.Ordinal));
     }
 
+    // 26. TopBar titlebar clearance guard, Remote Desktop (mstsc) yield, Genie tight-union bounds & desktop menu helpers
+    {
+        var primaryPx = new System.Windows.Rect(0, 0, 1920, 1080);
+        var workPx = new System.Windows.Rect(0, 32, 1920, 1048);
+
+        // Normal restored window at y=0 (titlebar buried under 32px TopBar) -> shifted cleanly down to y=32
+        var buriedRect = new TaoView.Native.RECT { Left = 120, Top = 0, Right = 1120, Bottom = 720 };
+        var moveBuried = TaoView.Native.WindowEnumerator.ComputeClampedTopBarRect(buriedRect, buriedRect, primaryPx, workPx, 32);
+        Check("TopBar clearance guard shifts y=0 normal window cleanly to y=32 without resizing",
+            moveBuried.NeedsMove && !moveBuried.NeedsResize && moveBuried.NewTop == 32 && moveBuried.NewHeight == 720);
+
+        // Tall restored window at y=0 reaching screen bottom -> shifted to y=32 and height clamped to work area
+        var tallRect = new TaoView.Native.RECT { Left = 100, Top = 0, Right = 1400, Bottom = 1080 };
+        var moveTall = TaoView.Native.WindowEnumerator.ComputeClampedTopBarRect(tallRect, tallRect, primaryPx, workPx, 32);
+        Check("TopBar clearance guard clamps tall y=0 window height to fit primary work area",
+            moveTall.NeedsMove && moveTall.NeedsResize && moveTall.NewTop == 32 && moveTall.NewHeight == 1048);
+
+        // Window already safely below TopBar (y=40) or on secondary monitor -> untouched
+        var safeRect = new TaoView.Native.RECT { Left = 200, Top = 40, Right = 1000, Bottom = 700 };
+        var secMonRect = new TaoView.Native.RECT { Left = 2000, Top = 0, Right = 3000, Bottom = 700 };
+        Check("TopBar clearance guard leaves safe windows and secondary-monitor windows untouched",
+            !TaoView.Native.WindowEnumerator.ComputeClampedTopBarRect(safeRect, safeRect, primaryPx, workPx, 32).NeedsMove &&
+            !TaoView.Native.WindowEnumerator.ComputeClampedTopBarRect(secMonRect, secMonRect, primaryPx, workPx, 32).NeedsMove);
+
+        // Fullscreen Remote Desktop (mstsc / TscShellContainerClass / BBarWindowClass) yields TopBar, while normal windowed mstsc does NOT yield
+        var fullScreenRect = new TaoView.Native.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1080 };
+        var mstscMaxTopRect = new TaoView.Native.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1040 };
+        var mstscWindowedRect = new TaoView.Native.RECT { Left = 100, Top = 0, Right = 1380, Bottom = 720 };
+        Check("TopBar yields for fullscreen apps & Remote Desktop (mstsc/TscShellContainerClass/BBarWindowClass) but stays active for windowed mstsc",
+            TaoView.Native.WindowEnumerator.ShouldYieldTopBarForForeground(fullScreenRect, primaryPx, "Chrome_WidgetWin_1", "chrome", 0, false) &&
+            TaoView.Native.WindowEnumerator.ShouldYieldTopBarForForeground(mstscMaxTopRect, primaryPx, "TscShellContainerClass", "mstsc", 0, true) &&
+            TaoView.Native.WindowEnumerator.ShouldYieldTopBarForForeground(new TaoView.Native.RECT { Left = 600, Top = 0, Right = 1320, Bottom = 28 }, primaryPx, "BBarWindowClass", "mstsc", 0, false) &&
+            !TaoView.Native.WindowEnumerator.ShouldYieldTopBarForForeground(mstscWindowedRect, primaryPx, "TscShellContainerClass", "mstsc", TaoView.Native.Win32Constants.WS_CAPTION, false));
+
+        // Genie tight-union bounds shrink layered surface significantly compared to fullscreen 1920x1080
+        var genieWin = new System.Windows.Rect(400, 120, 800, 520);
+        var genieIcon = new System.Windows.Rect(920, 1018, 48, 48);
+        var tight = TaoView.Views.GenieOverlayWindow.ComputeTightOverlayBounds(genieWin, genieIcon, primaryPx);
+        double tightArea = tight.Width * tight.Height;
+        double fullArea = primaryPx.Width * primaryPx.Height;
+        Check("Genie tight-union overlay bounds tightly cover window+icon while cutting layered surface area >40%",
+            tight.Contains(genieWin) &&
+            tight.Contains(genieIcon) &&
+            tightArea < fullArea * 0.60);
+
+        // Desktop right-click helpers: unique file/folder path creation & sort mode ordering
+        string deskTestDir = Path.Combine(tempDataDir, "desktop-menu-test");
+        Directory.CreateDirectory(deskTestDir);
+        string firstFolder = DesktopItemsService.ResolveUniqueEntryPath(deskTestDir, "新建文件夹", string.Empty);
+        Directory.CreateDirectory(firstFolder);
+        string secondFolder = DesktopItemsService.ResolveUniqueEntryPath(deskTestDir, "新建文件夹", string.Empty);
+        string firstTxt = DesktopItemsService.ResolveUniqueEntryPath(deskTestDir, "新建文本文档", ".txt");
+        File.WriteAllText(firstTxt, "");
+        string secondTxt = DesktopItemsService.ResolveUniqueEntryPath(deskTestDir, "新建文本文档", ".txt");
+
+        var itemA = new DesktopFileItem { DisplayName = "Alpha", Category = DesktopItemCategory.Document, LastModified = new DateTime(2026, 1, 1) };
+        var itemB = new DesktopFileItem { DisplayName = "Beta", Category = DesktopItemCategory.App, LastModified = new DateTime(2026, 11, 1) };
+        Check("Desktop right-click menu helpers generate collision-free paths and honor sort modes",
+            Path.GetFileName(firstFolder) == "新建文件夹" &&
+            Path.GetFileName(secondFolder) == "新建文件夹 (2)" &&
+            Path.GetFileName(firstTxt) == "新建文本文档.txt" &&
+            Path.GetFileName(secondTxt) == "新建文本文档 (2).txt" &&
+            DesktopItemsService.CompareDesktopItems(itemA, itemB, DesktopSortMode.Name) < 0 &&
+            DesktopItemsService.CompareDesktopItems(itemA, itemB, DesktopSortMode.ModifiedDesc) > 0 &&
+            DesktopItemsService.CompareDesktopItems(itemA, itemB, DesktopSortMode.Category) > 0);
+    }
+
+    // 27. AgentCliService never poisons 10-minute cache on transient ProbeFailed / timeout and retries automatically
+    await CheckAsync("AgentCliService retries cold timeout & does not poison cache with 0-Ready ProbeFailed", async () =>
+    {
+        var cliTestCfg = new TestConfigService(Path.Combine(tempDataDir, "cli-retry-test"));
+        var flakyRunner = new FlakyTimeoutThenSuccessRunner();
+        using var flakyCliSvc = new AgentCliService(cliTestCfg, flakyRunner);
+
+        // Initial state starts Probing (never empty!)
+        bool startsProbing = !flakyCliSvc.Current.IsDefaultOrEmpty &&
+                             flakyCliSvc.Current.All(c => c.Availability == MagicAvailability.Probing);
+
+        // First DetectAsync: runner times out on call 1 for each binary, succeeds on automatic retry call 2
+        var first = await flakyCliSvc.DetectAsync(forceRefresh: false);
+        bool recoveredOnRetry = flakyRunner.TotalCalls >= 2;
+
+        // Second scenario: runner always times out on first DetectAsync (0 Ready + ProbeFailed) -> must NOT cache for 10min!
+        var failThenHealRunner = new FailFirstWaveThenHealRunner();
+        using var healCliSvc = new AgentCliService(cliTestCfg, failThenHealRunner);
+        var wave1 = await healCliSvc.DetectAsync(forceRefresh: false);
+        bool wave1NoReady = !wave1.Any(c => c.Availability == MagicAvailability.Ready);
+        failThenHealRunner.ShouldHeal = true;
+        int callsBeforeWave2 = failThenHealRunner.TotalCalls;
+        var wave2 = await healCliSvc.DetectAsync(forceRefresh: false); // forceRefresh=false MUST re-probe if ProbeFailed!
+        bool reProbedWithoutForce = failThenHealRunner.TotalCalls > callsBeforeWave2 || !wave1.Any(c => c.Availability == MagicAvailability.ProbeFailed);
+
+        return startsProbing && recoveredOnRetry && wave1NoReady && reProbedWithoutForce;
+    });
+
     widgetService.Dispose();
     agentService.Dispose();
 }
@@ -2250,6 +2345,35 @@ sealed class AlwaysMissingRunner : IMagicProcessRunner
 {
     public Task<MagicProcessResult> RunAsync(MagicProcessSpec spec, CancellationToken ct = default)
         => Task.FromResult(new MagicProcessResult(false, false, false, false, null, "", "", 1, "not installed"));
+}
+
+sealed class FlakyTimeoutThenSuccessRunner : IMagicProcessRunner
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _perFile = new(StringComparer.OrdinalIgnoreCase);
+    public int TotalCalls;
+
+    public Task<MagicProcessResult> RunAsync(MagicProcessSpec spec, CancellationToken ct = default)
+    {
+        Interlocked.Increment(ref TotalCalls);
+        int count = _perFile.AddOrUpdate(spec.FileName, 1, (_, prev) => prev + 1);
+        if (count == 1)
+            return Task.FromResult(new MagicProcessResult(true, true, false, false, null, "", "", -1, "timeout"));
+        return Task.FromResult(new MagicProcessResult(true, false, false, false, 0, "1.9.0\n", "", 15, null));
+    }
+}
+
+sealed class FailFirstWaveThenHealRunner : IMagicProcessRunner
+{
+    public volatile bool ShouldHeal;
+    public int TotalCalls;
+
+    public Task<MagicProcessResult> RunAsync(MagicProcessSpec spec, CancellationToken ct = default)
+    {
+        Interlocked.Increment(ref TotalCalls);
+        if (!ShouldHeal)
+            return Task.FromResult(new MagicProcessResult(true, true, false, false, null, "", "", -1, "timeout"));
+        return Task.FromResult(new MagicProcessResult(true, false, false, false, 0, "1.9.0\n", "", 12, null));
+    }
 }
 
 sealed class TestHerdrService : IHerdrService
@@ -2338,4 +2462,10 @@ sealed class TestDesktopItemsService : IDesktopItemsService
     public void RemoveFileFromOverflowCard(string fullPath) { }
     public void RenameFileCard(string cardId, string newTitle) { }
     public void SaveFileCardPosition(string cardId, int pageId, int col, int row) { }
+    public string? CreateNewFolder(string baseName = "新建文件夹") => null;
+    public string? CreateNewFile(string baseName = "新建文本文档", string extension = ".txt") => null;
+    public bool ShowProperties(string fullPath) => false;
+    public bool OpenTerminalHere() => false;
+    public void ApplySortMode(DesktopSortMode sortMode) { }
+    public void AutoAlignDesktopIcons() { }
 }

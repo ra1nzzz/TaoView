@@ -197,9 +197,11 @@ public sealed class GenieAnimationRequest
     public Rect WindowBoundsDip { get; init; }
     public Rect TargetIconBoundsDip { get; init; }
     public BitmapSource Snapshot { get; init; } = null!;
-    public int DurationMs { get; init; } = 450;
-    public int MeshColumns { get; init; } = 16;
-    public int MeshRows { get; init; } = 24;
+    public int DurationMs { get; init; } = 320;
+    public int MeshColumns { get; init; } = 10;
+    public int MeshRows { get; init; } = 18;
+    public Action? OnStarted { get; init; }
+    public Action? OnCompleted { get; init; }
 }
 
 public sealed class WallpaperRuntimeState

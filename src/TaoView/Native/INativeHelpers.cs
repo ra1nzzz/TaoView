@@ -74,6 +74,9 @@ public interface IWindowEnumerator
     bool IsAnyWindowMaximized(DisplayInfo primary);
     bool IsAnyWindowOverlappingRect(Rect dipRect, DisplayInfo primary, nint ignoreHwnd);
     Rect? GetWindowBoundsDip(nint hwnd, DisplayInfo primary);
+    Rect? GetNormalWindowBoundsDip(nint hwnd, DisplayInfo primary);
+    bool EnsureWindowBelowTopBar(nint hwnd, DisplayInfo primary, int topBarHeightPx);
+    int EnsureAllVisibleWindowsBelowTopBar(DisplayInfo primary, int topBarHeightPx);
     (string Title, string ProcessName, nint Hwnd) GetForegroundWindowInfo();
 }
 
@@ -104,6 +107,7 @@ public interface IWindowCaptureHelper : IDisposable
 {
     BitmapSource? CaptureWindow(nint hwnd);
     BitmapSource? GetOrCaptureSnapshot(nint hwnd);
+    BitmapSource? TryGetCachedSnapshot(nint hwnd, TimeSpan maxAge);
     void CaptureAndCacheForeground(nint hwnd);
     void ClearCache();
 }
@@ -112,6 +116,7 @@ public interface IWinEventMonitor : IDisposable
 {
     event Action<nint>? ForegroundChanged;
     event Action<nint>? WindowShown;
+    event Action<nint>? WindowMoveSizeEnded;
     event Action<nint>? WindowMinimizeStarting;
     event Action<nint>? WindowMinimizeEnded;
     void Start();

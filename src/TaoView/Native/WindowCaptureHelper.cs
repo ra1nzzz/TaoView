@@ -13,8 +13,8 @@ namespace TaoView.Native;
 /// </summary>
 public sealed class WindowCaptureHelper : IWindowCaptureHelper
 {
-    private const int MaxCachedWindows = 2;
-    private const int MaxSnapshotEdgePx = 1280; // 1280x720x4B ~= 3.5MB per slot -> 2 slots <= 7MB (< 15MB budget!)
+    private const int MaxCachedWindows = 3;
+    private const int MaxSnapshotEdgePx = 1024; // Crisp during 320ms motion warp & ultra-fast texture upload (< 9MB total)
 
     private readonly object _lock = new();
     private readonly LinkedList<(nint Hwnd, BitmapSource Bitmap, DateTime CapturedAt)> _cache = new();
@@ -118,6 +118,22 @@ public sealed class WindowCaptureHelper : IWindowCaptureHelper
         return fresh;
     }
 
+    public BitmapSource? TryGetCachedSnapshot(nint hwnd, TimeSpan maxAge)
+    {
+        DateTime cutoff = DateTime.UtcNow - maxAge;
+        lock (_lock)
+        {
+            for (var node = _cache.First; node is not null; node = node.Next)
+            {
+                if (node.Value.Hwnd == hwnd)
+                {
+                    return node.Value.CapturedAt >= cutoff ? node.Value.Bitmap : null;
+                }
+            }
+        }
+        return null;
+    }
+
     public void CaptureAndCacheForeground(nint hwnd)
     {
         var bmp = CaptureWindow(hwnd);
@@ -177,7 +193,8 @@ public sealed class WindowCaptureHelper : IWindowCaptureHelper
                 int nh = Math.Max(16, (int)Math.Round(h * scale));
                 resized = new Bitmap(nw, nh, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
                 using var g = Graphics.FromImage(resized);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
                 g.DrawImage(bmp, 0, 0, nw, nh);
                 sourceBmp = resized;
             }

@@ -17,6 +17,9 @@ public static class Win32Constants
     public const uint WS_CHILD = 0x40000000;
     public const uint WS_POPUP = 0x80000000;
     public const uint WS_VISIBLE = 0x10000000;
+    public const uint WS_CAPTION = 0x00C00000;
+    public const uint WS_SYSMENU = 0x00080000;
+    public const uint WS_THICKFRAME = 0x00040000;
 
     public static readonly nint HWND_BOTTOM = 1;
     public static readonly nint HWND_TOP = 0;
@@ -75,6 +78,7 @@ public static class Win32Constants
     public const uint PW_RENDERFULLCONTENT = 0x00000002;
 
     public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    public const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
     public const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
     public const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
     public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
@@ -133,6 +137,17 @@ public struct ANIMATIONINFO
 {
     public uint cbSize;
     public int iMinAnimate;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct WINDOWPLACEMENT
+{
+    public uint length;
+    public uint flags;
+    public uint showCmd;
+    public POINT ptMinPosition;
+    public POINT ptMaxPosition;
+    public RECT rcNormalPosition;
 }
 
 public enum AccentState

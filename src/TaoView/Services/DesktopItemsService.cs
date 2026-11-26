@@ -52,8 +52,33 @@ public sealed class DesktopItemsService : IDesktopItemsService, IDisposable
     private const ushort FOF_NOCONFIRMATION = 0x0010;
     private const ushort FOF_SILENT = 0x0004;
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct SHELLEXECUTEINFOW
+    {
+        public int cbSize;
+        public uint fMask;
+        public nint hwnd;
+        public string? lpVerb;
+        public string? lpFile;
+        public string? lpParameters;
+        public string? lpDirectory;
+        public int nShow;
+        public nint hInstApp;
+        public nint lpIDList;
+        public string? lpClass;
+        public nint hkeyClass;
+        public uint dwHotKey;
+        public nint hIcon;
+        public nint hProcess;
+    }
+
+    private const uint SEE_MASK_INVOKEIDLIST = 0x0000000C;
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHFileOperationW(ref SHFILEOPSTRUCTW lpFileOp);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool ShellExecuteExW(ref SHELLEXECUTEINFOW lpExecInfo);
 
     public IReadOnlyList<DesktopFileItem> Items => _items;
     public event Action<IReadOnlyList<DesktopFileItem>>? ItemsChanged;
@@ -80,37 +105,8 @@ public sealed class DesktopItemsService : IDesktopItemsService, IDisposable
             ScanDirectory(commonDesktop, isCommon: true, result);
         }
 
-        result.Sort((a, b) =>
-        {
-            // Priority for 1:1 open grid first-page curation:
-            // 1) User explicitly positioned icons first
-            bool aPinned = a.GridCol >= 0 && a.GridRow >= 0;
-            bool bPinned = b.GridCol >= 0 && b.GridRow >= 0;
-            if (aPinned != bPinned) return aPinned ? -1 : 1;
-
-            // 2) Apps & Folders before documents/other
-            int aRank = a.Category switch
-            {
-                DesktopItemCategory.App => 0,
-                DesktopItemCategory.Folder => 1,
-                DesktopItemCategory.Document => 2,
-                DesktopItemCategory.Media => 3,
-                _ => 4
-            };
-            int bRank = b.Category switch
-            {
-                DesktopItemCategory.App => 0,
-                DesktopItemCategory.Folder => 1,
-                DesktopItemCategory.Document => 2,
-                DesktopItemCategory.Media => 3,
-                _ => 4
-            };
-            if (aRank != bRank) return aRank.CompareTo(bRank);
-
-            // 3) Most recently modified first, then alphabetical
-            int timeCmp = b.LastModified.CompareTo(a.LastModified);
-            return timeCmp != 0 ? timeCmp : string.Compare(a.DisplayName, b.DisplayName, StringComparison.CurrentCultureIgnoreCase);
-        });
+        var sortMode = _config.Current.DesktopZones.SortMode;
+        result.Sort((a, b) => CompareDesktopItems(a, b, sortMode));
 
         _items = result;
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
@@ -409,6 +405,173 @@ public sealed class DesktopItemsService : IDesktopItemsService, IDisposable
             card.Col = Math.Max(0, col);
             card.Row = Math.Max(0, row);
         });
+    }
+
+    public string? CreateNewFolder(string baseName = "新建文件夹")
+    {
+        try
+        {
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            if (string.IsNullOrWhiteSpace(desktop) || !Directory.Exists(desktop)) return null;
+
+            string targetPath = ResolveUniqueEntryPath(desktop, string.IsNullOrWhiteSpace(baseName) ? "新建文件夹" : baseName.Trim(), string.Empty);
+            Directory.CreateDirectory(targetPath);
+            RefreshNow();
+            return targetPath;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public string? CreateNewFile(string baseName = "新建文本文档", string extension = ".txt")
+    {
+        try
+        {
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            if (string.IsNullOrWhiteSpace(desktop) || !Directory.Exists(desktop)) return null;
+
+            string ext = string.IsNullOrWhiteSpace(extension) ? ".txt" : (extension.StartsWith('.') ? extension.Trim() : "." + extension.Trim());
+            string targetPath = ResolveUniqueEntryPath(desktop, string.IsNullOrWhiteSpace(baseName) ? "新建文本文档" : baseName.Trim(), ext);
+            File.WriteAllText(targetPath, string.Empty, System.Text.Encoding.UTF8);
+            RefreshNow();
+            return targetPath;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public bool ShowProperties(string fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath)) return false;
+        try
+        {
+            var info = new SHELLEXECUTEINFOW
+            {
+                cbSize = Marshal.SizeOf<SHELLEXECUTEINFOW>(),
+                lpVerb = "properties",
+                lpFile = fullPath,
+                nShow = Win32Constants.SW_SHOW,
+                fMask = SEE_MASK_INVOKEIDLIST
+            };
+            return ShellExecuteExW(ref info);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public bool OpenTerminalHere()
+    {
+        try
+        {
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            string wtPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                @"Microsoft\WindowsApps\wt.exe");
+
+            if (File.Exists(wtPath))
+            {
+                Process.Start(new ProcessStartInfo(wtPath)
+                {
+                    Arguments = $"-d \"{desktop}\"",
+                    UseShellExecute = true
+                });
+                return true;
+            }
+
+            Process.Start(new ProcessStartInfo("powershell.exe")
+            {
+                WorkingDirectory = desktop,
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public void ApplySortMode(DesktopSortMode sortMode)
+    {
+        _config.Update(cfg =>
+        {
+            cfg.DesktopZones.SortMode = sortMode;
+            // Clear custom scattered icon coordinates so the new sort compacts cleanly onto the grid
+            cfg.DesktopZones.IconGridPositions.Clear();
+        });
+        RefreshNow();
+    }
+
+    public void AutoAlignDesktopIcons()
+    {
+        _config.Update(cfg => cfg.DesktopZones.IconGridPositions.Clear());
+        RefreshNow();
+    }
+
+    internal static string ResolveUniqueEntryPath(string directory, string baseName, string extension)
+    {
+        string candidate = Path.Combine(directory, baseName + extension);
+        if (!File.Exists(candidate) && !Directory.Exists(candidate))
+            return candidate;
+
+        for (int i = 2; i < 1000; i++)
+        {
+            string numbered = Path.Combine(directory, $"{baseName} ({i}){extension}");
+            if (!File.Exists(numbered) && !Directory.Exists(numbered))
+                return numbered;
+        }
+
+        return Path.Combine(directory, $"{baseName}_{Guid.NewGuid():N}{extension}");
+    }
+
+    internal static int CompareDesktopItems(DesktopFileItem a, DesktopFileItem b, DesktopSortMode sortMode)
+    {
+        // 1) User explicitly positioned icons always take priority when present
+        bool aPinned = a.GridCol >= 0 && a.GridRow >= 0;
+        bool bPinned = b.GridCol >= 0 && b.GridRow >= 0;
+        if (aPinned != bPinned) return aPinned ? -1 : 1;
+
+        static int CategoryRank(DesktopItemCategory cat) => cat switch
+        {
+            DesktopItemCategory.App => 0,
+            DesktopItemCategory.Folder => 1,
+            DesktopItemCategory.Document => 2,
+            DesktopItemCategory.Media => 3,
+            _ => 4
+        };
+
+        switch (sortMode)
+        {
+            case DesktopSortMode.Name:
+            {
+                int nameCmp = string.Compare(a.DisplayName, b.DisplayName, StringComparison.CurrentCultureIgnoreCase);
+                return nameCmp != 0 ? nameCmp : b.LastModified.CompareTo(a.LastModified);
+            }
+            case DesktopSortMode.ModifiedDesc:
+            {
+                int timeCmp = b.LastModified.CompareTo(a.LastModified);
+                return timeCmp != 0 ? timeCmp : string.Compare(a.DisplayName, b.DisplayName, StringComparison.CurrentCultureIgnoreCase);
+            }
+            case DesktopSortMode.Category:
+            {
+                int catCmp = CategoryRank(a.Category).CompareTo(CategoryRank(b.Category));
+                if (catCmp != 0) return catCmp;
+                return string.Compare(a.DisplayName, b.DisplayName, StringComparison.CurrentCultureIgnoreCase);
+            }
+            default:
+            {
+                int rankCmp = CategoryRank(a.Category).CompareTo(CategoryRank(b.Category));
+                if (rankCmp != 0) return rankCmp;
+                int timeCmp = b.LastModified.CompareTo(a.LastModified);
+                return timeCmp != 0 ? timeCmp : string.Compare(a.DisplayName, b.DisplayName, StringComparison.CurrentCultureIgnoreCase);
+            }
+        }
     }
 
     private void ScanDirectory(string dir, bool isCommon, List<DesktopFileItem> target)

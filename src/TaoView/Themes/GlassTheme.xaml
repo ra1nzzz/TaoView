@@ -779,24 +779,36 @@
         </Setter>
     </Style>
 
-    <!-- ==================== Glass ContextMenu & MenuItem (L3: #F0161618) ==================== -->
+    <!-- ==================== Honor MagicView Frosted Glass ContextMenu & MenuItem ==================== -->
     <Style x:Key="TaoContextMenuStyle" TargetType="ContextMenu">
-        <Setter Property="Background" Value="#F0161618" />
-        <Setter Property="BorderBrush" Value="#38FFFFFF" />
+        <Setter Property="Background">
+            <Setter.Value>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Color="#F6202229" Offset="0" />
+                    <GradientStop Color="#F215161B" Offset="1" />
+                </LinearGradientBrush>
+            </Setter.Value>
+        </Setter>
+        <Setter Property="BorderBrush" Value="#34FFFFFF" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
         <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
         <Setter Property="FontSize" Value="12.5" />
-        <Setter Property="Padding" Value="4" />
-        <Setter Property="HasDropShadow" Value="True" />
+        <Setter Property="MinWidth" Value="218" />
+        <Setter Property="Padding" Value="6" />
+        <Setter Property="HasDropShadow" Value="False" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="UseLayoutRounding" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ContextMenu">
                     <Border Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="12"
-                            Padding="{TemplateBinding Padding}">
+                            CornerRadius="14"
+                            Padding="{TemplateBinding Padding}"
+                            Margin="10"
+                            Effect="{StaticResource TaoPopupShadow}">
                         <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
                     </Border>
                 </ControlTemplate>
@@ -805,38 +817,107 @@
     </Style>
 
     <Style x:Key="TaoMenuItemStyle" TargetType="MenuItem">
-        <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
+        <Setter Property="Foreground" Value="#F2FFFFFF" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="MinHeight" Value="34" />
         <Setter Property="Padding" Value="10,6" />
+        <Setter Property="Margin" Value="0,1" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="MenuItem">
                     <Grid>
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="Bd"
+                                Background="Transparent"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="{TemplateBinding Padding}"
+                                SnapsToDevicePixels="True">
                             <Grid>
                                 <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <ContentPresenter ContentSource="Header" VerticalAlignment="Center" />
-                                <Path x:Name="Arrow" Grid.Column="1" Margin="14,0,0,0"
-                                      Data="M 0 0 L 4 4 L 0 8" Stroke="#B3FFFFFF" StrokeThickness="1.3"
-                                      VerticalAlignment="Center" Visibility="Collapsed" />
+                                <ContentPresenter x:Name="IconHost"
+                                                  Grid.Column="0"
+                                                  ContentSource="Icon"
+                                                  Width="18"
+                                                  Height="18"
+                                                  Margin="0,0,9,0"
+                                                  HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center" />
+                                <ContentPresenter Grid.Column="1"
+                                                  ContentSource="Header"
+                                                  VerticalAlignment="Center"
+                                                  RecognizesAccessKey="True" />
+                                <TextBlock x:Name="GestureText"
+                                           Grid.Column="2"
+                                           Text="{TemplateBinding InputGestureText}"
+                                           Foreground="#66FFFFFF"
+                                           FontSize="11"
+                                           Margin="18,0,0,0"
+                                           VerticalAlignment="Center"
+                                           Visibility="Visible" />
+                                <Path x:Name="Arrow"
+                                      Grid.Column="3"
+                                      Margin="14,0,2,0"
+                                      Data="M 0 0 L 4.2 4.2 L 0 8.4"
+                                      Stroke="#99FFFFFF"
+                                      StrokeThickness="1.35"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round"
+                                      VerticalAlignment="Center"
+                                      Visibility="Collapsed" />
                             </Grid>
                         </Border>
-                        <Popup x:Name="SubMenuPopup" Placement="Right" IsOpen="{TemplateBinding IsSubmenuOpen}"
-                               AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
-                            <Border Background="#F0161618" BorderBrush="#38FFFFFF" BorderThickness="1" CornerRadius="12" Padding="4" Margin="2,0,0,0">
+                        <Popup x:Name="SubMenuPopup"
+                               Placement="Right"
+                               HorizontalOffset="-4"
+                               VerticalOffset="-6"
+                               IsOpen="{TemplateBinding IsSubmenuOpen}"
+                               AllowsTransparency="True"
+                               Focusable="False"
+                               PopupAnimation="Fade">
+                            <Border CornerRadius="14"
+                                    BorderBrush="#34FFFFFF"
+                                    BorderThickness="1"
+                                    Padding="6"
+                                    MinWidth="188"
+                                    Margin="10"
+                                    Effect="{StaticResource TaoPopupShadow}">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#F6202229" Offset="0" />
+                                        <GradientStop Color="#F215161B" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Border.Background>
                                 <StackPanel IsItemsHost="True" />
                             </Border>
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="Icon" Value="{x:Null}">
+                            <Setter TargetName="IconHost" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
                         <Trigger Property="HasItems" Value="True">
                             <Setter TargetName="Arrow" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="GestureText" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="InputGestureText" Value="">
+                            <Setter TargetName="GestureText" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="InputGestureText" Value="{x:Null}">
+                            <Setter TargetName="GestureText" Property="Visibility" Value="Collapsed" />
                         </Trigger>
                         <Trigger Property="IsHighlighted" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="#283D7FFF" />
+                            <Setter TargetName="Bd" Property="Background" Value="#1EFFFFFF" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="#24FFFFFF" />
+                            <Setter Property="Foreground" Value="#FFFFFFFF" />
+                            <Setter TargetName="Arrow" Property="Stroke" Value="#E6FFFFFF" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.45" />
@@ -853,13 +934,39 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="MenuItem">
-                    <Border x:Name="Bd" Background="Transparent" CornerRadius="8" Padding="{TemplateBinding Padding}">
-                        <ContentPresenter ContentSource="Header" VerticalAlignment="Center" />
+                    <Border x:Name="Bd"
+                            Background="Transparent"
+                            BorderBrush="Transparent"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="{TemplateBinding Padding}"
+                            SnapsToDevicePixels="True">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <ContentPresenter x:Name="IconHost"
+                                              Grid.Column="0"
+                                              ContentSource="Icon"
+                                              Width="18"
+                                              Height="18"
+                                              Margin="0,0,9,0"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center" />
+                            <ContentPresenter Grid.Column="1"
+                                              ContentSource="Header"
+                                              VerticalAlignment="Center" />
+                        </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="Icon" Value="{x:Null}">
+                            <Setter TargetName="IconHost" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
                         <Trigger Property="IsHighlighted" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="#3AE5484D" />
-                            <Setter Property="Foreground" Value="#FFE8E9" />
+                            <Setter TargetName="Bd" Property="Background" Value="#34E5484D" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="#4DE5484D" />
+                            <Setter Property="Foreground" Value="#FFFFECEC" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.42" />
@@ -871,12 +978,12 @@
     </Style>
 
     <Style x:Key="TaoMenuSeparatorStyle" TargetType="Separator">
-        <Setter Property="Margin" Value="8,4" />
+        <Setter Property="Margin" Value="10,5" />
         <Setter Property="Focusable" Value="False" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Separator">
-                    <Border Height="1" Background="#22FFFFFF" SnapsToDevicePixels="True" />
+                    <Border Height="1" Background="#1CFFFFFF" SnapsToDevicePixels="True" />
                 </ControlTemplate>
             </Setter.Value>
         </Setter>

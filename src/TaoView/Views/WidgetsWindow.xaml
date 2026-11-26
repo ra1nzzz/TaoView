@@ -20,7 +20,7 @@
         PreviewTextInput="Window_PreviewTextInput"
         PreviewMouseWheel="Window_PreviewMouseWheel">
 
-    <Grid x:Name="RootLayer" Background="Transparent" MouseLeftButtonDown="RootLayer_MouseLeftButtonDown">
+    <Grid x:Name="RootLayer" Background="#01000000" MouseLeftButtonDown="RootLayer_MouseLeftButtonDown" ContextMenuOpening="RootLayer_ContextMenuOpening">
         <!-- Unified 1:1 Micro-Grid Desktop Canvas (Open Left Bare Icons + Center Whitespace + Right Cards) -->
         <Canvas x:Name="DesktopCanvas" Background="Transparent" ClipToBounds="True" />
 

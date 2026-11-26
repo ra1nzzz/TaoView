@@ -118,16 +118,38 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
 
     public void MinimizeWindow(nint hwnd, Rect? dockIconScreenRectDip = null)
     {
-        _genie.TriggerMinimizeAnimation(hwnd, dockIconScreenRectDip);
-        _enumerator.MinimizeWindow(hwnd);
-        Task.Delay(180).ContinueWith(_ => RefreshNow());
+        bool animated = _genie.TriggerMinimizeAnimation(
+            hwnd,
+            dockIconScreenRectDip,
+            onStarted: () =>
+            {
+                _enumerator.MinimizeWindow(hwnd);
+                Task.Delay(160).ContinueWith(_ => RefreshNow());
+            });
+
+        if (!animated)
+        {
+            _enumerator.MinimizeWindow(hwnd);
+            Task.Delay(160).ContinueWith(_ => RefreshNow());
+        }
     }
 
     public void RestoreWindow(nint hwnd, Rect? dockIconScreenRectDip = null)
     {
-        _genie.TriggerRestoreAnimation(hwnd, dockIconScreenRectDip);
-        _enumerator.RestoreWindow(hwnd);
-        Task.Delay(180).ContinueWith(_ => RefreshNow());
+        bool animated = _genie.TriggerRestoreAnimation(
+            hwnd,
+            dockIconScreenRectDip,
+            onCompleted: () =>
+            {
+                _enumerator.RestoreWindow(hwnd);
+                Task.Delay(120).ContinueWith(_ => RefreshNow());
+            });
+
+        if (!animated)
+        {
+            _enumerator.RestoreWindow(hwnd);
+            Task.Delay(160).ContinueWith(_ => RefreshNow());
+        }
     }
 
     private static readonly HashSet<string> ProtectedSystemProcesses = new(StringComparer.OrdinalIgnoreCase)
