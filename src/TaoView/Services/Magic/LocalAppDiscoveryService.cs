@@ -54,6 +54,10 @@ internal static class LocalAppDiscoveryService
         @"歌词|播放|播放器|音乐|联动|接入|同步|本机应用|本地应用|软件|控制|fomo|spotify|netease|foobar|qqmusic|yesplay|music|lyric|player",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex KnownLocalAppRegex = new(
+        @"浮墨|网易云|酷狗|qq音乐|fomo|spotify|netease|foobar|yesplay|potplayer|aimp|itunes",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private static readonly Regex MediaIntentRegex = new(
         @"歌词|播放|音乐|歌名|歌手|曲目|切歌|music|lyric|player|spotify|fomo|netease|foobar|smtc",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -61,11 +65,21 @@ internal static class LocalAppDiscoveryService
     private static readonly HashSet<string> StopWords = new(StringComparer.OrdinalIgnoreCase)
     {
         "top", "bar", "topbar", "dock", "widget", "widgets", "magic", "taoview", "app", "api",
-        "http", "https", "json", "rss", "gif", "png", "icon", "music", "lyric", "lyrics", "player",
-        "play", "pause", "next", "prev", "smtc", "rea", "mcp", "cli", "agy", "codex", "claude",
-        "gemini", "opencode", "kimi", "ai", "news", "feed", "clock", "timer", "todo", "list",
-        "card", "panel", "desktop", "windows", "win11", "localhost", "port", "local", "show", "display"
+        "http", "https", "json", "rss", "xml", "txt", "llms", "openapi", "swagger", "html", "feed",
+        "gif", "png", "icon", "music", "lyric", "lyrics", "player", "play", "pause", "next", "prev",
+        "smtc", "rea", "mcp", "cli", "agy", "codex", "claude", "gemini", "opencode", "kimi",
+        "ai", "aihot", "myhot", "news", "clock", "timer", "todo", "list", "daily", "weekly",
+        "card", "panel", "desktop", "windows", "win11", "localhost", "port", "local", "show", "display",
+        "read", "fetch", "auto", "update", "github", "stock", "weather", "pomodoro", "countdown"
     };
+
+    public static bool HasExplicitUrl(string? requirement) =>
+        !string.IsNullOrWhiteSpace(requirement) && MagicLanBroker.ExplicitUrlRegex.IsMatch(requirement);
+
+    internal static string StripExplicitUrls(string? requirement) =>
+        string.IsNullOrWhiteSpace(requirement)
+            ? string.Empty
+            : MagicLanBroker.ExplicitUrlRegex.Replace(requirement, " ");
 
     private static readonly Regex SecretFilenameRegex = new(
         @"(^\.env|token|secret|cookie|auth|credential|password|passwd|\.key$|\.pem$|\.pfx$|\.p12$|\.db$|\.sqlite|local\s*storage|session\s*storage)",
@@ -86,18 +100,26 @@ internal static class LocalAppDiscoveryService
     public static bool HasLocalAppIntegrationIntent(string? requirement)
     {
         if (string.IsNullOrWhiteSpace(requirement)) return false;
-        return LocalIntegrationIntentRegex.IsMatch(requirement) || ExtractAppQuery(requirement) is not null;
+        string stripped = StripExplicitUrls(requirement);
+        // Explicit HTTP/HTTPS URL prompts (e.g. "阅读 http://192.168.x.x:3000/llms.txt 并做日报小组件")
+        // should directly fetch the URL rather than probing local desktop apps or invoking REA,
+        // unless the user ALSO explicitly asks to integrate a local desktop app.
+        if (HasExplicitUrl(requirement) && !LocalIntegrationIntentRegex.IsMatch(stripped) && !KnownLocalAppRegex.IsMatch(stripped))
+            return false;
+
+        return LocalIntegrationIntentRegex.IsMatch(stripped) || KnownLocalAppRegex.IsMatch(stripped);
     }
 
     public static bool HasMediaIntent(string? requirement) =>
-        !string.IsNullOrWhiteSpace(requirement) && MediaIntentRegex.IsMatch(requirement);
+        !string.IsNullOrWhiteSpace(requirement) && MediaIntentRegex.IsMatch(StripExplicitUrls(requirement));
 
     public static string? ExtractAppQuery(string? requirement)
     {
         if (string.IsNullOrWhiteSpace(requirement)) return null;
+        string stripped = StripExplicitUrls(requirement);
 
         // 1. Prefer explicit ASCII / CamelCase app identifiers (e.g. "FomoPlay", "FomoPlayer", "YesPlayMusic")
-        foreach (Match m in AppNameTokenRegex.Matches(requirement))
+        foreach (Match m in AppNameTokenRegex.Matches(stripped))
         {
             string token = m.Groups[1].Value;
             if (StopWords.Contains(token)) continue;
@@ -106,10 +128,10 @@ internal static class LocalAppDiscoveryService
         }
 
         // 2. Common Chinese app names
-        if (requirement.Contains("浮墨", StringComparison.Ordinal)) return "FomoPlayer";
-        if (requirement.Contains("网易云", StringComparison.Ordinal)) return "CloudMusic";
-        if (requirement.Contains("酷狗", StringComparison.Ordinal)) return "KuGou";
-        if (requirement.Contains("QQ音乐", StringComparison.OrdinalIgnoreCase)) return "QQMusic";
+        if (stripped.Contains("浮墨", StringComparison.Ordinal)) return "FomoPlayer";
+        if (stripped.Contains("网易云", StringComparison.Ordinal)) return "CloudMusic";
+        if (stripped.Contains("酷狗", StringComparison.Ordinal)) return "KuGou";
+        if (stripped.Contains("QQ音乐", StringComparison.OrdinalIgnoreCase)) return "QQMusic";
         return null;
     }
 
@@ -165,9 +187,9 @@ internal static class LocalAppDiscoveryService
             TargetCliClientId: reaInfo.TargetClientId,
             Summary: summary);
 
-        // Need explicit user REA consent ONLY when an app target was named, static API hints were NOT found,
-        // and we have a candidate install directory or app target that could benefit from deep analysis.
-        bool needsConsent = !hasHints && (!string.IsNullOrEmpty(bestDir) || !isMedia);
+        // Need explicit user REA consent ONLY when an actual local app install directory was found on disk
+        // and static API hints were NOT found (never trigger REA for nonexistent names or web/LAN URLs).
+        bool needsConsent = !hasHints && !string.IsNullOrEmpty(bestDir);
 
         return new LocalAppDiscoveryOutcome(probe, apiContext, isMedia, needsConsent);
     }

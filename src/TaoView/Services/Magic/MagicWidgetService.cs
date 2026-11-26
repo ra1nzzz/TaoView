@@ -123,6 +123,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
     private readonly MagicStore _store;
     private readonly MagicSourceBroker _broker;
     private readonly MagicLoopbackBroker _loopbackBroker;
+    private readonly MagicLanBroker _lanBroker;
 
     private readonly object _lock = new();
     private readonly Dictionary<Guid, InstalledRecord> _records = new();
@@ -167,6 +168,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         _store = new MagicStore(config.DataDirectory);
         _broker = new MagicSourceBroker();
         _loopbackBroker = new MagicLoopbackBroker(() => _config.Current.LocalApi.Port);
+        _lanBroker = new MagicLanBroker();
 
         _coordinatorTimer = new System.Threading.Timer(_ => OnCoordinatorTick(), null, Timeout.Infinite, Timeout.Infinite);
         _stateFlushTimer = new System.Threading.Timer(_ => FlushDirtyStates(), null, Timeout.Infinite, Timeout.Infinite);
@@ -293,6 +295,17 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                     finalOutcome = MagicOutcome.Invalid;
                     return new MagicGenerationResult(MagicOutcome.Invalid, null, assetErr, ImmutableArray<MagicAttempt>.Empty, ImmutableArray<MagicIssue>.Empty);
                 }
+            }
+
+            // Stage 0: Directly fetch user-provided reference URL(s) (e.g. http://192.168.x.x:3000/llms.txt)
+            // without ever invoking REA or letting the CLI enter tool loops!
+            string? referenceDocContext = null;
+            if (LocalAppDiscoveryService.HasExplicitUrl(trimmedReq))
+            {
+                Report(candidates[0].Provider, 0, MagicPhase.Discovering, false, "正在直接读取参考链接…");
+                referenceDocContext = await _lanBroker
+                    .FetchPromptReferencesAsync(trimmedReq, _config.Current.LocalApi.Port, token)
+                    .ConfigureAwait(false);
             }
 
             // Stage A: Local app discovery + explicit-consent REA gate (NEVER silent setup!)
@@ -434,7 +447,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 bool useTransport = MagicProviderAdapters.UsesTransportSchema(cliInfo.Provider);
                 string prompt = MagicSchema.BuildGenerationPrompt(
                     requirement, request.RequestedSize, existingManifestJson, useTransport,
-                    effectiveSurface, effectiveTopBarSlot, localAppApiContext, smtcOnlyMode);
+                    effectiveSurface, effectiveTopBarSlot, localAppApiContext, smtcOnlyMode, referenceDocContext);
                 int primaryTimeout = (int)Math.Min(PrimaryAttemptTimeoutMs, Math.Max(5_000, remainingBudget));
 
                 var attemptRes = await ExecuteSingleAttemptAsync(
@@ -1925,14 +1938,14 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
 
                 int cooldownSec = force
                     ? minInterval
-                    : prev is { ConsecutiveFailures: > 0 } && spec.Kind == MagicDataSourceKind.PublicHttps
+                    : prev is { ConsecutiveFailures: > 0 } && spec.Kind is MagicDataSourceKind.PublicHttps or MagicDataSourceKind.LanHttp
                         ? Math.Min(3600, Math.Max(spec.RefreshSeconds, 30 * (1 << Math.Min(prev.ConsecutiveFailures, 7))))
                         : Math.Max(minInterval, spec.RefreshSeconds);
 
                 if (lastTry == default || (nowUtc - lastTry).TotalSeconds >= cooldownSec || (force && prev?.LastSuccessUtc is null))
                 {
                     rec.LastSourceAttemptUtc[id] = nowUtc;
-                    if (spec.Kind == MagicDataSourceKind.PublicHttps)
+                    if (spec.Kind is MagicDataSourceKind.PublicHttps or MagicDataSourceKind.LanHttp)
                     {
                         rec.Sources[id] = new MagicSourceDataSnapshot
                         {
@@ -1954,7 +1967,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         }
 
         if (dueSpecs.Count == 0) return;
-        if (dueSpecs.Any(s => s.Kind == MagicDataSourceKind.PublicHttps))
+        if (dueSpecs.Any(s => s.Kind is MagicDataSourceKind.PublicHttps or MagicDataSourceKind.LanHttp))
             BroadcastSessionsForRecord(rec);
 
         // Fetch non-templated sources first so templated sources (e.g. /api/lyric?id={{source.st.songId}}) see fresh values!
@@ -1984,6 +1997,10 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             else if (spec.Kind == MagicDataSourceKind.LoopbackHttp)
             {
                 fetched = await _loopbackBroker.FetchSourceAsync(spec, grants, stateSnap, sourcesSnap, prev, ct).ConfigureAwait(false);
+            }
+            else if (spec.Kind == MagicDataSourceKind.LanHttp)
+            {
+                fetched = await _lanBroker.FetchSourceAsync(spec, prev, _config.Current.LocalApi.Port, ct).ConfigureAwait(false);
             }
             else
             {
@@ -2134,6 +2151,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         FlushDirtyStates();
         _broker.Dispose();
         _loopbackBroker.Dispose();
+        _lanBroker.Dispose();
     }
 
     private sealed class MagicSessionImpl : IMagicSession
@@ -2200,10 +2218,19 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                         !srcSnap.Items.IsDefaultOrEmpty)
                     {
                         var found = srcSnap.Items.FirstOrDefault(i => string.Equals(i.ItemKey, itemKey, StringComparison.Ordinal));
-                        if (found?.ValidatedUrl is not null &&
-                            MagicValidator.TryValidatePublicHttpsUri(found.ValidatedUrl.AbsoluteUri, out var rechecked, out _))
+                        if (found?.ValidatedUrl is not null)
                         {
-                            validatedUri = rechecked;
+                            if (MagicValidator.TryValidatePublicHttpsUri(found.ValidatedUrl.AbsoluteUri, out var rechecked, out _))
+                            {
+                                validatedUri = rechecked;
+                            }
+                            else if (_record.Plan.DataSources.TryGetValue(sourceId, out var srcSpec) &&
+                                     srcSpec.Kind == MagicDataSourceKind.LanHttp &&
+                                     MagicLanBroker.TryValidateLanUri(found.ValidatedUrl.AbsoluteUri, _owner._config.Current.LocalApi.Port, out var recheckedLan, out _) &&
+                                     MagicLanBroker.IsSameLanOrigin(recheckedLan, srcSpec.Url))
+                            {
+                                validatedUri = recheckedLan;
+                            }
                         }
                     }
                 }

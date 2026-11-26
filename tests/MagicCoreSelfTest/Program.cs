@@ -2155,6 +2155,86 @@ try
         }
     }
 
+    // 25. Direct URL reference fetch & LAN Http dataSource without false-positive REA consent
+    {
+        const string aihotReq = "阅读http://10.0.0.20:3000/llms.txt并做一个每日自动更新的AIHOT小组件";
+        var extractedUrls = MagicLanBroker.ExtractExplicitUrls(aihotReq);
+        Check("MagicLanBroker extracts explicit URL cleanly before CJK text",
+            extractedUrls.Length == 1 && extractedUrls[0] == "http://10.0.0.20:3000/llms.txt");
+
+        Check("Explicit URL / AIHOT prompt never triggers local-app discovery or REA consent",
+            LocalAppDiscoveryService.HasExplicitUrl(aihotReq) &&
+            !LocalAppDiscoveryService.HasLocalAppIntegrationIntent(aihotReq) &&
+            LocalAppDiscoveryService.ExtractAppQuery(aihotReq) is null &&
+            !LocalAppDiscoveryService.HasLocalAppIntegrationIntent("做一个 GitHub 星标趋势小组件") &&
+            !LocalAppDiscoveryService.Discover(aihotReq, MagicProvider.Agy, Array.Empty<string>()).NeedsReaConsent);
+
+        Check("MagicLanBroker validates private RFC1918 LAN URIs and blocks metadata/loopback/public/system ports",
+            MagicLanBroker.TryValidateLanUri("http://10.0.0.20:3000/feed/daily.xml", 29760, out var lanFeedUri, out _) &&
+            MagicLanBroker.TryValidateLanUri("http://172.16.5.10:8080/api/items", 29760, out _, out _) &&
+            !MagicLanBroker.TryValidateLanUri("http://169.254.169.254/latest/meta-data", 29760, out _, out _) &&
+            !MagicLanBroker.TryValidateLanUri("http://127.0.0.1:8899/api", 29760, out _, out _) &&
+            !MagicLanBroker.TryValidateLanUri("http://10.0.0.20:445/smb", 29760, out _, out _) &&
+            !MagicLanBroker.TryValidateLanUri("https://api.github.com/zen", 29760, out _, out _) &&
+            MagicLanBroker.IsSameLanOrigin(new Uri("http://10.0.0.20:3000/daily/2026-11-26"), lanFeedUri) &&
+            !MagicLanBroker.IsSameLanOrigin(new Uri("http://10.0.0.99:3000/evil"), lanFeedUri));
+
+        string lanRssManifest = """
+        {
+          "schemaVersion": "magic-widget-v1",
+          "title": "AIHOT 每日日报",
+          "icon": "rss",
+          "sizePreset": "17x8",
+          "accentColor": "#3D7FFF",
+          "capabilities": ["network"],
+          "dataSources": [
+            { "id": "daily", "url": "http://10.0.0.20:3000/feed/daily.xml", "format": "rss", "refreshSeconds": 43200 }
+          ],
+          "root": {
+            "type": "vstack",
+            "gap": 4,
+            "align": "stretch",
+            "children": [
+              { "type": "text", "text": "AIHOT 日报", "role": "caption", "tone": "primary" },
+              { "id": "feed", "type": "feed", "grow": 1, "sources": ["daily"], "rotateSeconds": 8 }
+            ]
+          }
+        }
+        """;
+        var lanCompiled = MagicValidator.ValidateAndCompile(lanRssManifest, Guid.NewGuid(), ownLocalApiPort: 29760);
+        Check("MagicValidator compiles LanHttp RSS widget with approved URL while keeping public SSRF guard intact",
+            lanCompiled.Outcome == MagicOutcome.Ok &&
+            lanCompiled.Value is not null &&
+            lanCompiled.Value.DataSources["daily"].Kind == MagicDataSourceKind.LanHttp &&
+            lanCompiled.Value.Permissions.ApprovedUrls.Any(u => u.AbsoluteUri == "http://10.0.0.20:3000/feed/daily.xml") &&
+            !MagicValidator.TryValidatePublicHttpsUri("http://10.0.0.20:3000/feed/daily.xml", out _, out _));
+
+        // RSS parser allows same-origin LAN item links when allowedSameOriginLan is passed, blocks cross-origin LAN links
+        string sampleLanRss = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>MyHOT AI 日报</title>
+          <item><title>今日AI日报</title><link>http://10.0.0.20:3000/daily/2026-11-26</link><pubDate>Thu, 26 Nov 2026 00:00:31 GMT</pubDate></item>
+          <item><title>跨主机内网链接</title><link>http://10.0.0.99:8080/secret</link><pubDate>Thu, 26 Nov 2026 00:00:31 GMT</pubDate></item>
+        </channel></rss>
+        """;
+        using var rssStream = new MemoryStream(Encoding.UTF8.GetBytes(sampleLanRss));
+        var parsedLanRss = MagicSourceBroker.ParseRssOrAtomXml(
+            lanCompiled.Value!.DataSources["daily"], rssStream, null,
+            allowedSameOriginLan: new Uri("http://10.0.0.20:3000/feed/daily.xml"));
+        Check("LAN RSS feed accepts same-origin item links and drops cross-origin LAN links",
+            parsedLanRss.Items.Length == 2 &&
+            parsedLanRss.Items[0].ValidatedUrl?.AbsoluteUri == "http://10.0.0.20:3000/daily/2026-11-26" &&
+            parsedLanRss.Items[1].ValidatedUrl is null);
+
+        string promptWithRef = MagicSchema.BuildGenerationPrompt(
+            aihotReq, MagicSize.Wide17x8, null, wrapInTransportObject: false,
+            referenceDocContext: "--- SOURCE URL: http://10.0.0.20:3000/llms.txt ---\n# MyHOT\n- [AI 日报 RSS](http://10.0.0.20:3000/feed/daily.xml)");
+        Check("MagicSchema injects fetched reference doc and enables FEED & NEWS SPEC automatically",
+            promptWithRef.Contains("FETCHED REFERENCE DOC", StringComparison.Ordinal) &&
+            promptWithRef.Contains("http://10.0.0.20:3000/feed/daily.xml", StringComparison.Ordinal) &&
+            promptWithRef.Contains("FEED & NEWS SPEC", StringComparison.Ordinal));
+    }
+
     widgetService.Dispose();
     agentService.Dispose();
 }

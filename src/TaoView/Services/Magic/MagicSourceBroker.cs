@@ -494,9 +494,10 @@ internal sealed class MagicSourceBroker : IDisposable
         MagicDataSourceSpec spec,
         Stream xmlStream,
         MagicSourceDataSnapshot? previous,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Uri? allowedSameOriginLan = null)
     {
-        return Task.Run(() => ParseRssOrAtomXml(spec, xmlStream, previous), ct);
+        return Task.Run(() => ParseRssOrAtomXml(spec, xmlStream, previous, allowedSameOriginLan), ct);
     }
 
     /// <summary>
@@ -506,7 +507,8 @@ internal sealed class MagicSourceBroker : IDisposable
     internal static MagicSourceDataSnapshot ParseRssOrAtomXml(
         MagicDataSourceSpec spec,
         Stream xmlStream,
-        MagicSourceDataSnapshot? previous)
+        MagicSourceDataSnapshot? previous,
+        Uri? allowedSameOriginLan = null)
     {
         try
         {
@@ -549,8 +551,8 @@ internal sealed class MagicSourceBroker : IDisposable
                     {
                         using var sub = reader.ReadSubtree();
                         var parsed = isRssItem
-                            ? ReadRssItemSubtree(sub, spec.Id, channelTitle, usedKeys)
-                            : ReadAtomEntrySubtree(sub, spec.Id, channelTitle, usedKeys);
+                            ? ReadRssItemSubtree(sub, spec.Id, channelTitle, usedKeys, allowedSameOriginLan)
+                            : ReadAtomEntrySubtree(sub, spec.Id, channelTitle, usedKeys, allowedSameOriginLan);
 
                         if (parsed is not null)
                         {
@@ -589,7 +591,8 @@ internal sealed class MagicSourceBroker : IDisposable
         XmlReader sub,
         string sourceId,
         string? channelTitle,
-        HashSet<string> usedKeys)
+        HashSet<string> usedKeys,
+        Uri? allowedSameOriginLan = null)
     {
         string? rawTitle = null;
         string? rawLink = null;
@@ -631,14 +634,15 @@ internal sealed class MagicSourceBroker : IDisposable
             hasNode = sub.Read();
         }
 
-        return BuildFeedItemRecord(sourceId, rawTitle, rawLink, rawDate, rawSource ?? channelTitle, usedKeys);
+        return BuildFeedItemRecord(sourceId, rawTitle, rawLink, rawDate, rawSource ?? channelTitle, usedKeys, allowedSameOriginLan);
     }
 
     private static MagicFeedItemRecord? ReadAtomEntrySubtree(
         XmlReader sub,
         string sourceId,
         string? feedTitle,
-        HashSet<string> usedKeys)
+        HashSet<string> usedKeys,
+        Uri? allowedSameOriginLan = null)
     {
         string? rawTitle = null;
         string? preferredLink = null;
@@ -713,13 +717,15 @@ internal sealed class MagicSourceBroker : IDisposable
             preferredLink ?? fallbackLink,
             rawPublished ?? rawUpdated,
             rawAuthor ?? feedTitle,
-            usedKeys);
+            usedKeys,
+            allowedSameOriginLan);
     }
 
     internal static MagicSourceDataSnapshot ParseSourceResponse(
         MagicDataSourceSpec spec,
         string jsonBody,
-        MagicSourceDataSnapshot? previous)
+        MagicSourceDataSnapshot? previous,
+        Uri? allowedSameOriginLan = null)
     {
         try
         {
@@ -765,7 +771,7 @@ internal sealed class MagicSourceBroker : IDisposable
                 var segs = spec.ItemsSegments.IsDefault ? ImmutableArray<MagicJsonPathSegment>.Empty : spec.ItemsSegments;
                 if (TryResolveJsonPath(doc.RootElement, segs, out var arrEl) && arrEl.ValueKind == JsonValueKind.Array)
                 {
-                    items = ParseJsonFeedItems(spec, arrEl);
+                    items = ParseJsonFeedItems(spec, arrEl, allowedSameOriginLan);
                 }
             }
 
@@ -788,7 +794,10 @@ internal sealed class MagicSourceBroker : IDisposable
         }
     }
 
-    private static ImmutableArray<MagicFeedItemRecord> ParseJsonFeedItems(MagicDataSourceSpec spec, JsonElement arrEl)
+    private static ImmutableArray<MagicFeedItemRecord> ParseJsonFeedItems(
+        MagicDataSourceSpec spec,
+        JsonElement arrEl,
+        Uri? allowedSameOriginLan = null)
     {
         var list = ImmutableArray.CreateBuilder<MagicFeedItemRecord>();
         var usedKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -804,7 +813,7 @@ internal sealed class MagicSourceBroker : IDisposable
             string? rawSource = ExtractItemFieldString(el, map, "source", "source", "siteName", "author");
             DateTimeOffset? pubUtc = ExtractItemFieldTimestamp(el, map, "time", "publishDate", "publishedAt", "createdAt", "pubDate", "updatedAt", "time");
 
-            var rec = BuildFeedItemRecord(spec.Id, rawTitle, rawUrl, pubUtc, rawSource, usedKeys);
+            var rec = BuildFeedItemRecord(spec.Id, rawTitle, rawUrl, pubUtc, rawSource, usedKeys, allowedSameOriginLan);
             if (rec is not null) list.Add(rec);
         }
 
@@ -888,10 +897,11 @@ internal sealed class MagicSourceBroker : IDisposable
         string? rawUrl,
         string? rawTime,
         string? rawSource,
-        HashSet<string> usedKeys)
+        HashSet<string> usedKeys,
+        Uri? allowedSameOriginLan = null)
     {
         DateTimeOffset? pubUtc = TryParseFeedTimestamp(rawTime, out var parsedDt) ? parsedDt : null;
-        return BuildFeedItemRecord(sourceId, rawTitle, rawUrl, pubUtc, rawSource, usedKeys);
+        return BuildFeedItemRecord(sourceId, rawTitle, rawUrl, pubUtc, rawSource, usedKeys, allowedSameOriginLan);
     }
 
     private static MagicFeedItemRecord? BuildFeedItemRecord(
@@ -900,16 +910,26 @@ internal sealed class MagicSourceBroker : IDisposable
         string? rawUrl,
         DateTimeOffset? publishedUtc,
         string? rawSource,
-        HashSet<string> usedKeys)
+        HashSet<string> usedKeys,
+        Uri? allowedSameOriginLan = null)
     {
         string title = SanitizeFeedText(rawTitle, maxLen: 140);
         if (title.Length == 0) return null;
 
         Uri? validatedUrl = null;
-        if (!string.IsNullOrWhiteSpace(rawUrl) &&
-            MagicValidator.TryValidatePublicHttpsUri(rawUrl.Trim(), out var okUri, out _))
+        if (!string.IsNullOrWhiteSpace(rawUrl))
         {
-            validatedUrl = okUri;
+            string trimmed = rawUrl.Trim();
+            if (MagicValidator.TryValidatePublicHttpsUri(trimmed, out var okUri, out _))
+            {
+                validatedUrl = okUri;
+            }
+            else if (allowedSameOriginLan is not null &&
+                     MagicLanBroker.TryValidateLanUri(trimmed, 0, out var lanUri, out _) &&
+                     MagicLanBroker.IsSameLanOrigin(lanUri, allowedSameOriginLan))
+            {
+                validatedUrl = lanUri;
+            }
         }
 
         string? cleanSource = SanitizeFeedText(rawSource, maxLen: 32);

@@ -775,6 +775,18 @@ internal static class MagicValidator
                 derivedCaps.Add("loopback");
                 hasFastLocalSources = true;
             }
+            else if (MagicLanBroker.IsLanUrlCandidate(rawUrl))
+            {
+                if (!MagicLanBroker.TryValidateLanUri(rawUrl, ownLocalApiPort, out uri, out var lanErr))
+                {
+                    issues.Add(new("INVALID_LAN_URL", $"{ptr}.url", lanErr));
+                    continue;
+                }
+                sourceKind = MagicDataSourceKind.LanHttp;
+                refresh = 300;
+                if (item.TryGetProperty("refreshSeconds", out var lanRfEl) && TryGetFiniteNumber(lanRfEl, out var lanRfNum))
+                    refresh = Math.Clamp((int)Math.Round(lanRfNum), 30, 86_400);
+            }
             else
             {
                 if (!TryValidatePublicHttpsUri(rawUrl, out uri, out var urlErr))
@@ -906,7 +918,7 @@ internal static class MagicValidator
                 continue;
             }
 
-            if (sourceKind == MagicDataSourceKind.PublicHttps)
+            if (sourceKind is MagicDataSourceKind.PublicHttps or MagicDataSourceKind.LanHttp)
             {
                 derivedCaps.Add("network");
                 if (approvedUrlStrings.Add(uri.AbsoluteUri))
@@ -1537,15 +1549,16 @@ internal static class MagicValidator
                     if (!allowClipboardAndUrl)
                         ctx.Issues.Add(new("ACTION_NOT_ALLOWED", aPtr, "openUrl 仅允许用于 button / iconButton 点击事件"));
                     string rawUrl = GetString(actEl, "url");
-                    if (!TryValidatePublicHttpsUri(rawUrl, out var uri, out var err))
-                    {
-                        ctx.Issues.Add(new("INVALID_OPEN_URL", $"{aPtr}.url", err));
-                    }
-                    else
+                    if (TryValidatePublicHttpsUri(rawUrl, out var uri, out var err) ||
+                        (MagicLanBroker.IsLanUrlCandidate(rawUrl) && MagicLanBroker.TryValidateLanUri(rawUrl, ctx.OwnLocalApiPort, out uri, out err)))
                     {
                         ctx.DerivedCaps.Add("openHttps");
                         ctx.RegisterApprovedUrl(uri);
                         list.Add(new MagicActionSpec(op, OpenUrl: uri));
+                    }
+                    else
+                    {
+                        ctx.Issues.Add(new("INVALID_OPEN_URL", $"{aPtr}.url", err));
                     }
                     break;
                 }

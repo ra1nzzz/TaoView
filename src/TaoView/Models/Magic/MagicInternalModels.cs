@@ -28,7 +28,7 @@ internal sealed record MagicSourceFieldSpec(
     object DefaultValue);
 
 internal enum MagicDataSourceFormat { Json, Rss }
-internal enum MagicDataSourceKind { PublicHttps, LoopbackHttp, BuiltinSmtc }
+internal enum MagicDataSourceKind { PublicHttps, LoopbackHttp, BuiltinSmtc, LanHttp }
 
 internal sealed record MagicFeedItemRecord(
     string SourceId,
