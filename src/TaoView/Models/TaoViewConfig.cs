@@ -101,6 +101,13 @@ public sealed class TaoViewConfig
     public QuickNotesSyncSettings NotesSync { get; set; } = new();
     public MagicWidgetsSettings MagicWidgets { get; set; } = new();
     public LocalApiSettings LocalApi { get; set; } = new();
+    public SilentConsoleSettings SilentConsole { get; set; } = new();
+}
+
+public sealed class SilentConsoleSettings
+{
+    public bool Enabled { get; set; } = true;
+    public List<string> Whitelist { get; set; } = new();
 }
 
 public sealed class LocalApiSettings

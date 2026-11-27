@@ -220,6 +220,34 @@
                                     </StackPanel>
                                 </Border>
 
+                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,8">
+                                            <CheckBox x:Name="ChkSilentConsoles" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="ChkSilentConsoles_Click" />
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock Text="0 闪屏静默终端与计划任务静音" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
+                                                <TextBlock Text="自动隔离计划任务 / 常驻脚本 / 系统后台黑框，保留手动打开的终端与 CMD" FontSize="11.5" Foreground="#8CFFFFFF" Margin="0,2,0,0" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <Border Height="1" Background="#16FFFFFF" Margin="0,8,0,10" />
+                                        <DockPanel Margin="0,0,0,8">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                                <Button x:Name="BtnScanFlashTasks" Content="扫描计划任务" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="ScanFlashTasks_Click" />
+                                                <Button x:Name="BtnSilenceAllTasks" Content="一键全部 0 闪屏静音" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="SilenceAllTasks_Click" />
+                                                <Button x:Name="BtnRestoreAllTasks" Content="一键还原" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="11.5" Click="RestoreAllTasks_Click" />
+                                            </StackPanel>
+                                            <TextBlock x:Name="LblSilentTasksStatus" Text="点击扫描检查本机会闪黑框的计划任务" FontSize="11.5" Foreground="#B3FFFFFF" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                        <StackPanel x:Name="SilentTasksListPanel" Margin="0,2,0,6" />
+                                        <Border Height="1" Background="#14FFFFFF" Margin="0,6,0,8" />
+                                        <DockPanel Margin="0,0,0,6">
+                                            <Button DockPanel.Dock="Right" Content="全部显形" Style="{StaticResource TaoGlassButtonStyle}" Padding="9,3" FontSize="11" Click="RestoreAllSilencedConsoles_Click" />
+                                            <TextBlock x:Name="LblSilencedConsolesCount" Text="运行期已静默收纳的后台终端 (0)" FontSize="11.5" Foreground="#B3FFFFFF" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                        <StackPanel x:Name="SilencedConsolesListPanel" />
+                                    </StackPanel>
+                                </Border>
+
                                 <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
                                     <StackPanel>
                                         <TextBlock Text="桌面维护" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" Margin="0,0,0,12" />

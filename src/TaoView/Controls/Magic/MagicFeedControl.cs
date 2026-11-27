@@ -19,15 +19,19 @@ using VerticalAlignment = System.Windows.VerticalAlignment;
 namespace TaoView.Controls.Magic;
 
 /// <summary>
-/// Ultra-lightweight in-place paginated news/RSS feed ticker for Magic Widgets.
+/// Ultra-lightweight in-place paginated news/RSS/X-timeline feed ticker for Magic Widgets.
 /// Updates fixed row slots in-place without rebuilding visual trees, supports hover-pause,
-/// mouse-wheel paging, 1s-throttled HTTPS link clicks, and zero animation clock leaks on Unloaded.
+/// mouse-wheel paging, optional row pinning (pinned items never evicted on refresh),
+/// 1s-throttled HTTPS link clicks, and zero animation clock leaks on Unloaded.
 /// </summary>
 public sealed class MagicFeedControl : Grid
 {
     private static readonly Brush PrimaryText = Freeze(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF));
     private static readonly Brush MutedText = Freeze(Color.FromArgb(0x8C, 0xFF, 0xFF, 0xFF));
     private static readonly Brush RowHoverBg = Freeze(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush PinnedRowBg = Freeze(Color.FromArgb(0x18, 0x3D, 0x7F, 0xFF));
+    private static readonly Brush PinActiveBrush = Freeze(Color.FromRgb(0xF6, 0xC4, 0x45));
+    private static readonly Brush PinIdleBrush = Freeze(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF));
     private static readonly Brush DotInactive = Freeze(Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF));
 
     private sealed class FeedRowSlot
@@ -35,20 +39,26 @@ public sealed class MagicFeedControl : Grid
         public required Border Container { get; init; }
         public required TextBlock TitleText { get; init; }
         public required TextBlock TimeText { get; init; }
+        public Border? PinButton { get; init; }
+        public MorphIcon? PinIcon { get; init; }
         public MagicFeedItemView? BoundItem { get; set; }
     }
 
     private readonly string _nodeId;
     private readonly ImmutableArray<MagicFeedItemView> _items;
     private readonly int _pageSize;
+    private readonly bool _pinnable;
     private readonly Brush _accentBrush;
     private readonly Action<int> _onPageChanged;
     private readonly Action<string, string, string> _onOpenItem;
+    private readonly Action<string, string, string> _onTogglePin;
     private readonly StackPanel _rowsHost;
+    private readonly StackPanel _pagerRow;
     private readonly Grid _dotsContainer;
     private readonly StackPanel _dotsHost;
     private readonly Border _activePill;
     private readonly TranslateTransform _activePillTx;
+    private readonly TextBlock _pageNumText;
     private readonly TextBlock _emptyText;
     private readonly List<FeedRowSlot> _rowSlots = new();
     private const double DotSlotPitch = 10.0;
@@ -71,20 +81,27 @@ public sealed class MagicFeedControl : Grid
         Color accentColor,
         int initialPage,
         Action<int> onPageChanged,
-        Action<string, string, string> onOpenItem)
+        Action<string, string, string> onOpenItem,
+        bool pinnable = false,
+        int itemsPerPageOverride = 0,
+        Action<string, string, string>? onTogglePin = null)
     {
         _nodeId = nodeId;
         _items = items.IsDefault ? ImmutableArray<MagicFeedItemView>.Empty : items;
+        _pinnable = pinnable;
         RotateSeconds = rotateSeconds <= 0 ? 0 : Math.Clamp(rotateSeconds, 4, 30);
-        _pageSize = cardSize switch
-        {
-            MagicSize.Square8 => 2,
-            MagicSize.Square17 or MagicSize.Tall8x17 => 5,
-            _ => 3
-        };
+        _pageSize = itemsPerPageOverride > 0
+            ? Math.Clamp(itemsPerPageOverride, 1, 8)
+            : cardSize switch
+            {
+                MagicSize.Square8 => 2,
+                MagicSize.Square17 or MagicSize.Tall8x17 => 5,
+                _ => 3
+            };
         _accentBrush = Freeze(accentColor);
         _onPageChanged = onPageChanged;
         _onOpenItem = onOpenItem;
+        _onTogglePin = onTogglePin ?? ((_, _, _) => { });
 
         TotalPages = _items.Length == 0 ? 0 : (_items.Length + _pageSize - 1) / _pageSize;
         _currentPage = TotalPages > 0 ? Math.Clamp(initialPage, 0, TotalPages - 1) : 0;
@@ -99,11 +116,14 @@ public sealed class MagicFeedControl : Grid
 
         _emptyText = new TextBlock
         {
-            Text = isLoading ? "加载资讯中…" : (string.IsNullOrWhiteSpace(emptyLabel) ? "暂无资讯" : emptyLabel),
+            Text = isLoading ? "加载动态中…" : (string.IsNullOrWhiteSpace(emptyLabel) ? "暂无资讯" : emptyLabel),
             FontSize = 11.5,
             Foreground = MutedText,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            Margin = new Thickness(8, 0, 8, 0),
             Visibility = _items.Length == 0 ? Visibility.Visible : Visibility.Collapsed
         };
         SetRow(_emptyText, 0);
@@ -129,13 +149,34 @@ public sealed class MagicFeedControl : Grid
         _dotsContainer = new Grid
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 4, 0, 0),
-            Visibility = TotalPages > 1 ? Visibility.Visible : Visibility.Collapsed
+            VerticalAlignment = VerticalAlignment.Center
         };
         _dotsContainer.Children.Add(_dotsHost);
         _dotsContainer.Children.Add(_activePill);
-        SetRow(_dotsContainer, 1);
-        Children.Add(_dotsContainer);
+
+        _pageNumText = new TextBlock
+        {
+            FontSize = 10,
+            Foreground = MutedText,
+            Margin = new Thickness(7, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        System.Windows.Documents.Typography.SetNumeralAlignment(_pageNumText, FontNumeralAlignment.Tabular);
+
+        _pagerRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 0),
+            Visibility = TotalPages > 1 ? Visibility.Visible : Visibility.Collapsed
+        };
+        _pagerRow.Children.Add(_dotsContainer);
+        if (_pinnable)
+        {
+            _pagerRow.Children.Add(_pageNumText);
+        }
+        SetRow(_pagerRow, 1);
+        Children.Add(_pagerRow);
 
         BuildFixedRowSlots();
         BuildPageDots();
@@ -184,22 +225,54 @@ public sealed class MagicFeedControl : Grid
         {
             var titleTb = new TextBlock
             {
-                FontSize = _pageSize <= 2 ? 11.5 : 12,
+                FontSize = _pageSize <= 2 ? 11.5 : 11.8,
                 Foreground = PrimaryText,
                 TextTrimming = TextTrimming.CharacterEllipsis,
+                TextWrapping = _pageSize >= 5 ? TextWrapping.Wrap : TextWrapping.NoWrap,
+                MaxHeight = _pageSize >= 5 ? 32 : 20,
                 VerticalAlignment = VerticalAlignment.Center
             };
 
             var timeTb = new TextBlock
             {
-                FontSize = 10.5,
+                FontSize = 10,
                 Foreground = MutedText,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(8, 0, 0, 0)
+                Margin = new Thickness(6, 0, 0, 0)
             };
             System.Windows.Documents.Typography.SetNumeralAlignment(timeTb, FontNumeralAlignment.Tabular);
 
             var dp = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+
+            Border? pinBtn = null;
+            MorphIcon? pinIcon = null;
+            if (_pinnable)
+            {
+                pinIcon = new MorphIcon
+                {
+                    IconName = "Star",
+                    IconSize = 12,
+                    StrokeThickness = 1.5,
+                    Foreground = PinIdleBrush,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                pinBtn = new Border
+                {
+                    Width = 20,
+                    Height = 20,
+                    CornerRadius = new CornerRadius(5),
+                    Background = Brushes.Transparent,
+                    Margin = new Thickness(4, 0, 0, 0),
+                    Cursor = Cursors.Hand,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = "钉住此条（刷新不移除）",
+                    Child = pinIcon
+                };
+                DockPanel.SetDock(pinBtn, Dock.Right);
+                dp.Children.Add(pinBtn);
+            }
+
             DockPanel.SetDock(timeTb, Dock.Right);
             dp.Children.Add(timeTb);
             dp.Children.Add(titleTb);
@@ -207,7 +280,7 @@ public sealed class MagicFeedControl : Grid
             var rowBorder = new Border
             {
                 CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(6, 4, 6, 4),
+                Padding = new Thickness(6, _pageSize >= 5 ? 3.5 : 4, 6, _pageSize >= 5 ? 3.5 : 4),
                 Margin = new Thickness(0, i == 0 ? 0 : 2, 0, 0),
                 Background = Brushes.Transparent,
                 Child = dp
@@ -217,19 +290,40 @@ public sealed class MagicFeedControl : Grid
             {
                 Container = rowBorder,
                 TitleText = titleTb,
-                TimeText = timeTb
+                TimeText = timeTb,
+                PinButton = pinBtn,
+                PinIcon = pinIcon
             };
+
+            if (pinBtn != null)
+            {
+                pinBtn.MouseLeftButtonDown += (_, e) => e.Handled = true;
+                pinBtn.MouseLeftButtonUp += (_, e) =>
+                {
+                    e.Handled = true;
+                    if (slot.BoundItem is { } pinTarget)
+                    {
+                        _onTogglePin(_nodeId, pinTarget.SourceId, pinTarget.ItemKey);
+                    }
+                };
+            }
 
             Point downPt = default;
             bool pointerDown = false;
 
             rowBorder.MouseEnter += (_, _) =>
             {
-                if (slot.BoundItem != null) rowBorder.Background = RowHoverBg;
+                if (slot.BoundItem != null)
+                {
+                    rowBorder.Background = RowHoverBg;
+                    if (slot.PinButton != null) slot.PinButton.Opacity = 1.0;
+                }
             };
             rowBorder.MouseLeave += (_, _) =>
             {
-                rowBorder.Background = Brushes.Transparent;
+                rowBorder.Background = slot.BoundItem?.IsPinned == true ? PinnedRowBg : Brushes.Transparent;
+                if (slot.PinButton != null && slot.BoundItem?.IsPinned != true)
+                    slot.PinButton.Opacity = 0.45;
                 pointerDown = false;
             };
             rowBorder.MouseLeftButtonDown += (_, e) =>
@@ -332,6 +426,13 @@ public sealed class MagicFeedControl : Grid
                 slot.TimeText.Visibility = string.IsNullOrWhiteSpace(item.TimeText) ? Visibility.Collapsed : Visibility.Visible;
                 slot.Container.Cursor = item.CanOpen ? Cursors.Hand : Cursors.Arrow;
                 slot.Container.ToolTip = BuildItemTooltip(item);
+                slot.Container.Background = item.IsPinned ? PinnedRowBg : Brushes.Transparent;
+                if (slot.PinButton != null && slot.PinIcon != null)
+                {
+                    slot.PinIcon.Foreground = item.IsPinned ? PinActiveBrush : PinIdleBrush;
+                    slot.PinButton.Opacity = item.IsPinned ? 1.0 : 0.45;
+                    slot.PinButton.ToolTip = item.IsPinned ? "已钉住（点击取消钉住）" : "钉住此条（刷新不移除）";
+                }
                 slot.Container.Visibility = Visibility.Visible;
             }
             else
@@ -341,9 +442,10 @@ public sealed class MagicFeedControl : Grid
             }
         }
 
+        _pageNumText.Text = $"{_currentPage + 1}/{TotalPages}";
+
         int tok = ++_animToken;
 
-        // Slide single active capsule indicator via TranslateTransform.X (zero layout reflow!)
         if (_dotsHost.Children.Count > 0)
         {
             int activeIdx = _currentPage % _dotsHost.Children.Count;
@@ -392,15 +494,16 @@ public sealed class MagicFeedControl : Grid
 
     private static string? BuildItemTooltip(MagicFeedItemView item)
     {
+        string pinTag = item.IsPinned ? " [已钉住]" : string.Empty;
         if (!string.IsNullOrWhiteSpace(item.UrlHost))
         {
             return !string.IsNullOrWhiteSpace(item.SourceName)
-                ? $"{item.Title}\n{item.SourceName} · {item.UrlHost}"
-                : $"{item.Title}\n{item.UrlHost}";
+                ? $"{item.Title}{pinTag}\n{item.SourceName} · {item.UrlHost}"
+                : $"{item.Title}{pinTag}\n{item.UrlHost}";
         }
         return !string.IsNullOrWhiteSpace(item.SourceName)
-            ? $"{item.Title}\n{item.SourceName}"
-            : item.Title;
+            ? $"{item.Title}{pinTag}\n{item.SourceName}"
+            : item.Title + pinTag;
     }
 
     private static SolidColorBrush Freeze(Color c)

@@ -126,6 +126,25 @@ internal sealed class MagicStore
                 if (!doc.RootElement.TryGetProperty(key, out var valEl)) continue;
                 bag.Values[key] = DeserializeStateValue(spec, valEl, nowUtc);
             }
+
+            if (doc.RootElement.TryGetProperty("__pinnedFeedItems", out var pinArr) && pinArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var pEl in pinArr.EnumerateArray())
+                {
+                    if (pEl.ValueKind != JsonValueKind.Object) continue;
+                    string sid = pEl.TryGetProperty("sourceId", out var sEl) && sEl.ValueKind == JsonValueKind.String ? (sEl.GetString() ?? string.Empty) : string.Empty;
+                    string ik = pEl.TryGetProperty("itemKey", out var kEl) && kEl.ValueKind == JsonValueKind.String ? (kEl.GetString() ?? string.Empty) : string.Empty;
+                    string title = pEl.TryGetProperty("title", out var tEl) && tEl.ValueKind == JsonValueKind.String ? (tEl.GetString() ?? string.Empty) : string.Empty;
+                    string? url = pEl.TryGetProperty("url", out var uEl) && uEl.ValueKind == JsonValueKind.String ? uEl.GetString() : null;
+                    string? srcName = pEl.TryGetProperty("sourceName", out var snEl) && snEl.ValueKind == JsonValueKind.String ? snEl.GetString() : null;
+                    DateTimeOffset? pubUtc = pEl.TryGetProperty("publishedUtc", out var pubEl) && pubEl.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(pubEl.GetString(), out var pdt) ? pdt : null;
+                    DateTimeOffset pinUtc = pEl.TryGetProperty("pinnedAtUtc", out var patEl) && patEl.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(patEl.GetString(), out var patDt) ? patDt : nowUtc;
+                    if (!string.IsNullOrWhiteSpace(sid) && !string.IsNullOrWhiteSpace(ik) && !string.IsNullOrWhiteSpace(title))
+                    {
+                        bag.PinnedFeedItems.Add(new MagicPinnedFeedItem(sid, ik, title, url, pubUtc, srcName, pinUtc));
+                    }
+                }
+            }
             return bag;
         }
         catch
@@ -149,6 +168,19 @@ internal sealed class MagicStore
             {
                 if (!state.Values.TryGetValue(key, out var val)) continue;
                 payload[key] = SerializeStateValue(spec, val);
+            }
+            if (state.PinnedFeedItems.Count > 0)
+            {
+                payload["__pinnedFeedItems"] = state.PinnedFeedItems.Take(20).Select(p => new Dictionary<string, object?>
+                {
+                    ["sourceId"] = p.SourceId,
+                    ["itemKey"] = p.ItemKey,
+                    ["title"] = p.Title,
+                    ["url"] = p.Url,
+                    ["sourceName"] = p.SourceName,
+                    ["publishedUtc"] = p.PublishedUtc?.ToString("O"),
+                    ["pinnedAtUtc"] = p.PinnedAtUtc.ToString("O")
+                }).ToList();
             }
 
             string json = JsonSerializer.Serialize(payload, JsonOptions);

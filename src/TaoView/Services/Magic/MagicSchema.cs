@@ -15,6 +15,13 @@ internal static class MagicSchema
         @"资讯|新闻|热榜|热点|快讯|日报|周报|头条|rss|feed|news|论文|paper|24小时|aihot|myhot|daily|hot-topics",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex XTimelineIntentRegex = new(
+        @"推特|twitter|x\.com|\bx\s*\(?推特|\bx\s*时间线|时间线|timeline",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static bool IsXTimelineRequirement(string? userRequirement) =>
+        !string.IsNullOrWhiteSpace(userRequirement) && XTimelineIntentRegex.IsMatch(userRequirement);
+
     public const string TransportSchemaJson = """
     {
       "type": "object",
@@ -115,7 +122,18 @@ internal static class MagicSchema
             sb.AppendLine("- For daily / archive feeds (e.g. daily reports or hot lists), OMIT withinHours (or set withinHours:0) so latest issues always remain visible.");
         }
 
-        if (IsNewsOrFeedRequirement(userRequirement) || IsNewsOrFeedRequirement(referenceDocContext))
+        if (IsXTimelineRequirement(userRequirement))
+        {
+            sb.AppendLine();
+            sb.AppendLine("X (TWITTER) TIMELINE SPEC (BUILT-IN SUPPORTED! NEVER return {\"unsupported\":true} for X/Twitter timeline requests!):");
+            sb.AppendLine("- Use built-in persistent WebView2 X session source: {\"id\":\"x\",\"url\":\"builtin://x-timeline\",\"refreshSeconds\":1800} (1800s = 30min auto-refresh).");
+            sb.AppendLine("- Fields available: source.x.loggedIn (bool), source.x.count (number), source.x.statusText (string).");
+            sb.AppendLine("- Login/bind button action: {\"op\":\"openXLogin\"} (opens native WebView2 X login once and reuses session forever!).");
+            sb.AppendLine("- Feed node supports pinning + sliding window: {\"id\":\"xFeed\",\"type\":\"feed\",\"grow\":1,\"sources\":[\"x\"],\"pinnable\":true,\"maxItems\":15,\"itemsPerPage\":5,\"rotateSeconds\":10,\"emptyText\":\"点击右上角登录 X 账号\"} (pinned tweets stay permanently; unpinned tweets auto-evict keeping 3 screens = 15 items; prefer sizePreset \"17x17\" for 5 items/screen).");
+            sb.AppendLine("X TIMELINE EXAMPLE (17x17):");
+            sb.AppendLine("""{"schemaVersion":"magic-widget-v1","title":"X 时间线","icon":"globe","sizePreset":"17x17","accentColor":"#3D7FFF","capabilities":["network","openHttps"],"dataSources":[{"id":"x","url":"builtin://x-timeline","refreshSeconds":1800}],"root":{"type":"vstack","gap":6,"align":"stretch","children":[{"type":"hstack","align":"spaceBetween","children":[{"type":"hstack","gap":5,"align":"center","children":[{"type":"icon","icon":"globe","size":13,"tone":"accent"},{"type":"text","text":"X 时间线","role":"caption","tone":"primary"},{"type":"badge","text":{"expr":"source.x.statusText || \"待同步\""},"tone":"muted"}]},{"type":"hstack","gap":4,"align":"center","children":[{"id":"btnLogin","type":"iconButton","icon":"key","label":"登录/切换 X","variant":"subtle","onClick":[{"op":"openXLogin"}]},{"id":"btnRef","type":"iconButton","icon":"refreshcw","label":"刷新","variant":"subtle","onClick":[{"op":"refreshSource","source":"x"}]}]}]},{"id":"xFeed","type":"feed","grow":1,"sources":["x"],"pinnable":true,"maxItems":15,"itemsPerPage":5,"rotateSeconds":10,"emptyText":"点击右上角钥匙图标登录 X 账号"}]}}""");
+        }
+        else if (IsNewsOrFeedRequirement(userRequirement) || IsNewsOrFeedRequirement(referenceDocContext))
         {
             sb.AppendLine();
             sb.AppendLine("FEED & NEWS SPEC (USE THIS FOR NEWS/RSS/24H FEED):");

@@ -226,7 +226,8 @@ public sealed class MagicCardHost : Grid
                 },
                 onOpenFeedItem: HandleOpenFeedItem,
                 cardSize: snap.Size,
-                isSourceLoading: snap.IsSourceLoading)
+                isSourceLoading: snap.IsSourceLoading,
+                onToggleFeedPin: HandleToggleFeedPin)
             {
                 ActiveFocusedInputId = _focusedInputId,
                 ActiveFocusedCaretIndex = _focusedCaretIndex
@@ -330,6 +331,23 @@ public sealed class MagicCardHost : Grid
             SnapshotSequence: snap.Sequence,
             NodeId: nodeId,
             Trigger: MagicTrigger.OpenFeedItem,
+            SourceId: sourceId,
+            ItemKey: itemKey);
+
+        _ = DispatchSafeAsync(session, input);
+    }
+
+    private void HandleToggleFeedPin(string nodeId, string sourceId, string itemKey)
+    {
+        var session = _session;
+        var snap = _latestSnapshot;
+        if (_disposed || session == null || snap == null) return;
+
+        var input = new MagicInput(
+            Revision: snap.Revision,
+            SnapshotSequence: snap.Sequence,
+            NodeId: nodeId,
+            Trigger: MagicTrigger.ToggleFeedPin,
             SourceId: sourceId,
             ItemKey: itemKey);
 

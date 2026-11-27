@@ -27,7 +27,46 @@ public interface ITaoViewServices
     IAgentCliService AgentClis { get; }
     IMagicWidgetService MagicWidgets { get; }
     ILocalApiService LocalApi { get; }
+    ISilentConsoleService SilentConsoles { get; }
     IShellCoordinator Shell { get; }
+}
+
+public sealed record SilencedConsoleInfo(
+    nint Hwnd,
+    int Pid,
+    string ProcessName,
+    string ParentProcessName,
+    string Title,
+    string CommandLine,
+    DateTimeOffset SilencedAtUtc);
+
+public sealed record ScheduledTaskSilenceItem(
+    string TaskPath,
+    string TaskName,
+    string State,
+    string Execute,
+    string Arguments,
+    string? WorkingDirectory,
+    bool IsSilencedByTaoView,
+    string? OriginalExecute,
+    string? OriginalArguments);
+
+public interface ISilentConsoleService
+{
+    bool IsEnabled { get; }
+    IReadOnlyList<SilencedConsoleInfo> SilencedWindows { get; }
+    event Action<IReadOnlyList<SilencedConsoleInfo>>? SilencedWindowsChanged;
+
+    void SweepNow();
+    bool RestoreSilencedWindow(nint hwnd);
+    bool WhitelistAndRestoreWindow(nint hwnd);
+    void RestoreAllSilencedWindows();
+
+    Task<IReadOnlyList<ScheduledTaskSilenceItem>> ScanFlashingScheduledTasksAsync(CancellationToken ct = default);
+    Task<(bool Ok, string Message)> SilenceScheduledTaskAsync(string taskPath, string taskName, CancellationToken ct = default);
+    Task<(bool Ok, string Message)> RestoreScheduledTaskAsync(string taskPath, string taskName, CancellationToken ct = default);
+    Task<(int Count, string Message)> SilenceAllFlashingTasksAsync(CancellationToken ct = default);
+    Task<(int Count, string Message)> RestoreAllScheduledTasksAsync(CancellationToken ct = default);
 }
 
 public sealed record LocalApiStatus(

@@ -28,7 +28,7 @@ internal sealed record MagicSourceFieldSpec(
     object DefaultValue);
 
 internal enum MagicDataSourceFormat { Json, Rss }
-internal enum MagicDataSourceKind { PublicHttps, LoopbackHttp, BuiltinSmtc, LanHttp }
+internal enum MagicDataSourceKind { PublicHttps, LoopbackHttp, BuiltinSmtc, LanHttp, BuiltinXTimeline }
 
 internal sealed record MagicFeedItemRecord(
     string SourceId,
@@ -77,7 +77,8 @@ internal enum MagicActionOp
     CopyText,
     OpenUrl,
     HttpRequest,
-    MediaControl
+    MediaControl,
+    OpenXLogin
 }
 
 internal sealed record MagicActionSpec(
@@ -133,7 +134,10 @@ internal sealed record MagicNodePlan(
     ImmutableArray<MagicNodePlan> Children = default,
     ImmutableArray<string> FeedSources = default,
     int RotateSeconds = 8,
-    int WithinHours = 0);
+    int WithinHours = 0,
+    bool FeedPinnable = false,
+    int FeedMaxItems = 20,
+    int FeedItemsPerPage = 0);
 
 internal enum MagicTickRequirement { None, LowFreq15s, HighFreq1Hz }
 
@@ -228,9 +232,19 @@ internal sealed class MagicListRow
     };
 }
 
+internal sealed record MagicPinnedFeedItem(
+    string SourceId,
+    string ItemKey,
+    string Title,
+    string? Url,
+    DateTimeOffset? PublishedUtc,
+    string? SourceName,
+    DateTimeOffset PinnedAtUtc);
+
 internal sealed class MagicWidgetStateBag
 {
     public Dictionary<string, object> Values { get; } = new(StringComparer.Ordinal);
+    public List<MagicPinnedFeedItem> PinnedFeedItems { get; } = new();
 
     public MagicWidgetStateBag Clone()
     {
@@ -245,6 +259,7 @@ internal sealed class MagicWidgetStateBag
                 _ => v
             };
         }
+        copy.PinnedFeedItems.AddRange(PinnedFeedItems);
         return copy;
     }
 }

@@ -124,6 +124,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
     private readonly MagicSourceBroker _broker;
     private readonly MagicLoopbackBroker _loopbackBroker;
     private readonly MagicLanBroker _lanBroker;
+    private readonly MagicXTimelineBroker _xTimelineBroker;
 
     private readonly object _lock = new();
     private readonly Dictionary<Guid, InstalledRecord> _records = new();
@@ -169,6 +170,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         _broker = new MagicSourceBroker();
         _loopbackBroker = new MagicLoopbackBroker(() => _config.Current.LocalApi.Port);
         _lanBroker = new MagicLanBroker();
+        _xTimelineBroker = new MagicXTimelineBroker(config.DataDirectory);
 
         _coordinatorTimer = new System.Threading.Timer(_ => OnCoordinatorTick(), null, Timeout.Infinite, Timeout.Infinite);
         _stateFlushTimer = new System.Threading.Timer(_ => FlushDirtyStates(), null, Timeout.Infinite, Timeout.Infinite);
@@ -1967,7 +1969,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         }
 
         if (dueSpecs.Count == 0) return;
-        if (dueSpecs.Any(s => s.Kind is MagicDataSourceKind.PublicHttps or MagicDataSourceKind.LanHttp))
+        if (dueSpecs.Any(s => s.Kind is MagicDataSourceKind.PublicHttps or MagicDataSourceKind.LanHttp or MagicDataSourceKind.BuiltinXTimeline))
             BroadcastSessionsForRecord(rec);
 
         // Fetch non-templated sources first so templated sources (e.g. /api/lyric?id={{source.st.songId}}) see fresh values!
@@ -2001,6 +2003,10 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             else if (spec.Kind == MagicDataSourceKind.LanHttp)
             {
                 fetched = await _lanBroker.FetchSourceAsync(spec, prev, _config.Current.LocalApi.Port, ct).ConfigureAwait(false);
+            }
+            else if (spec.Kind == MagicDataSourceKind.BuiltinXTimeline)
+            {
+                fetched = await _xTimelineBroker.FetchAsync(spec, prev, forceLiveFetch: force, ct).ConfigureAwait(false);
             }
             else
             {
@@ -2152,6 +2158,7 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         _broker.Dispose();
         _loopbackBroker.Dispose();
         _lanBroker.Dispose();
+        _xTimelineBroker.Dispose();
     }
 
     private sealed class MagicSessionImpl : IMagicSession
@@ -2190,6 +2197,64 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
             if (_disposed)
                 return new MagicResult<MagicSnapshot>(MagicOutcome.NotFound, null, "会话已释放");
 
+            // Pin / unpin a feed item so it stays permanently across rolling refreshes!
+            if (input.Trigger == MagicTrigger.ToggleFeedPin)
+            {
+                string? sourceId = input.SourceId;
+                string? itemKey = input.ItemKey;
+                string? pinNotice = null;
+
+                lock (_owner._lock)
+                {
+                    if (_record.Health == MagicHealth.Tripped)
+                        return new MagicResult<MagicSnapshot>(MagicOutcome.Invalid, _current, "小组件已安全隔离");
+
+                    if (!string.IsNullOrEmpty(sourceId) && !string.IsNullOrEmpty(itemKey))
+                    {
+                        int existingIdx = _record.State.PinnedFeedItems.FindIndex(
+                            p => string.Equals(p.SourceId, sourceId, StringComparison.Ordinal) &&
+                                 string.Equals(p.ItemKey, itemKey, StringComparison.Ordinal));
+                        if (existingIdx >= 0)
+                        {
+                            _record.State.PinnedFeedItems.RemoveAt(existingIdx);
+                            pinNotice = "已取消钉住";
+                        }
+                        else if (_record.Sources.TryGetValue(sourceId, out var srcSnap) && !srcSnap.Items.IsDefaultOrEmpty)
+                        {
+                            var found = srcSnap.Items.FirstOrDefault(i => string.Equals(i.ItemKey, itemKey, StringComparison.Ordinal));
+                            if (found is not null)
+                            {
+                                if (_record.State.PinnedFeedItems.Count >= 15)
+                                {
+                                    pinNotice = "最多可同时钉住 15 条消息";
+                                }
+                                else
+                                {
+                                    _record.State.PinnedFeedItems.Add(new MagicPinnedFeedItem(
+                                        SourceId: found.SourceId,
+                                        ItemKey: found.ItemKey,
+                                        Title: found.Title,
+                                        Url: found.ValidatedUrl?.AbsoluteUri,
+                                        PublishedUtc: found.PublishedUtc,
+                                        SourceName: found.SourceName,
+                                        PinnedAtUtc: DateTimeOffset.UtcNow));
+                                    pinNotice = "已钉住该条（刷新不移除）";
+                                }
+                            }
+                        }
+
+                        if (!_isPreview && pinNotice is not null)
+                        {
+                            _record.StateDirty = true;
+                            _owner._stateFlushTimer.Change(250, Timeout.Infinite);
+                        }
+                    }
+                }
+
+                var pinSnap = RefreshAndBroadcast(pinNotice);
+                return new MagicResult<MagicSnapshot>(MagicOutcome.Ok, pinSnap);
+            }
+
             // #205: Dynamic feed item link opening — server-side lookup by (sourceId, itemKey) + double TryValidatePublicHttpsUri!
             if (input.Trigger == MagicTrigger.OpenFeedItem)
             {
@@ -2212,21 +2277,34 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                     if (_record.Health == MagicHealth.Tripped)
                         return new MagicResult<MagicSnapshot>(MagicOutcome.Invalid, _current, "小组件已安全隔离");
 
-                    if (!string.IsNullOrEmpty(sourceId) &&
-                        !string.IsNullOrEmpty(itemKey) &&
-                        _record.Sources.TryGetValue(sourceId, out var srcSnap) &&
-                        !srcSnap.Items.IsDefaultOrEmpty)
+                    if (!string.IsNullOrEmpty(sourceId) && !string.IsNullOrEmpty(itemKey))
                     {
-                        var found = srcSnap.Items.FirstOrDefault(i => string.Equals(i.ItemKey, itemKey, StringComparison.Ordinal));
-                        if (found?.ValidatedUrl is not null)
+                        Uri? candidateUri = null;
+                        if (_record.Sources.TryGetValue(sourceId, out var srcSnap) && !srcSnap.Items.IsDefaultOrEmpty)
                         {
-                            if (MagicValidator.TryValidatePublicHttpsUri(found.ValidatedUrl.AbsoluteUri, out var rechecked, out _))
+                            var found = srcSnap.Items.FirstOrDefault(i => string.Equals(i.ItemKey, itemKey, StringComparison.Ordinal));
+                            candidateUri = found?.ValidatedUrl;
+                        }
+                        if (candidateUri is null)
+                        {
+                            var pinned = _record.State.PinnedFeedItems.FirstOrDefault(
+                                p => string.Equals(p.SourceId, sourceId, StringComparison.Ordinal) &&
+                                     string.Equals(p.ItemKey, itemKey, StringComparison.Ordinal));
+                            if (!string.IsNullOrWhiteSpace(pinned?.Url) && Uri.TryCreate(pinned.Url, UriKind.Absolute, out var pu))
+                            {
+                                candidateUri = pu;
+                            }
+                        }
+
+                        if (candidateUri is not null)
+                        {
+                            if (MagicValidator.TryValidatePublicHttpsUri(candidateUri.AbsoluteUri, out var rechecked, out _))
                             {
                                 validatedUri = rechecked;
                             }
                             else if (_record.Plan.DataSources.TryGetValue(sourceId, out var srcSpec) &&
                                      srcSpec.Kind == MagicDataSourceKind.LanHttp &&
-                                     MagicLanBroker.TryValidateLanUri(found.ValidatedUrl.AbsoluteUri, _owner._config.Current.LocalApi.Port, out var recheckedLan, out _) &&
+                                     MagicLanBroker.TryValidateLanUri(candidateUri.AbsoluteUri, _owner._config.Current.LocalApi.Port, out var recheckedLan, out _) &&
                                      MagicLanBroker.IsSameLanOrigin(recheckedLan, srcSpec.Url))
                             {
                                 validatedUri = recheckedLan;
@@ -2344,6 +2422,22 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                         if (!ok && !string.IsNullOrEmpty(err))
                             banner = err;
                     }
+                }
+            }
+
+            if (effects.OpenXLogin)
+            {
+                if (_isPreview)
+                {
+                    banner = "添加至桌面后点击登录 X 账号";
+                }
+                else
+                {
+                    banner = "正在打开 X 登录窗口…";
+                    _owner._xTimelineBroker.OpenInteractiveLogin(_rawJson =>
+                    {
+                        _ = Task.Run(() => _owner.RefreshSourcesForRecordAsync(_record, force: true, CancellationToken.None));
+                    });
                 }
             }
 

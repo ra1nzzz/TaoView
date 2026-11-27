@@ -47,7 +47,7 @@ public enum MagicPhase
 }
 
 public enum MagicHealth { Healthy, Degraded, Tripped }
-public enum MagicTrigger { Click, Change, Submit, ToggleRow, RemoveRow, OpenFeedItem }
+public enum MagicTrigger { Click, Change, Submit, ToggleRow, RemoveRow, OpenFeedItem, ToggleFeedPin }
 public enum MagicEdit { Hide, Show, Delete, ResetState, Retry, Resize, RefreshSources, ToggleDockFrame, MoveOrder, SetTopBarSlot }
 
 public enum MagicOutcome
@@ -326,7 +326,8 @@ public sealed record MagicFeedItemView(
     string? TimeText,
     string? SourceName,
     string? UrlHost,
-    bool CanOpen);
+    bool CanOpen,
+    bool IsPinned = false);
 
 public sealed record MagicViewNode(
     string Id,
@@ -361,7 +362,9 @@ public sealed record MagicViewNode(
     string? ActionHint = null,
     ImmutableArray<MagicViewNode> Children = default,
     ImmutableArray<MagicFeedItemView> FeedItems = default,
-    int RotateSeconds = 8);
+    int RotateSeconds = 8,
+    bool FeedPinnable = false,
+    int FeedItemsPerPage = 0);
 
 public sealed record MagicSnapshot(
     Guid WidgetId,

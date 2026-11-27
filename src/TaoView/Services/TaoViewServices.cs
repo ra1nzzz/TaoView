@@ -39,6 +39,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     private readonly AgentCliService _agentCliService;
     private readonly MagicWidgetService _magicWidgetService;
     private readonly LocalApiService _localApiService;
+    private readonly SilentConsoleService _silentConsoleService;
     private readonly ShellCoordinator _shellCoordinator;
     private readonly TrayIconService _trayIconService;
 
@@ -59,6 +60,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     public IAgentCliService AgentClis => _agentCliService;
     public IMagicWidgetService MagicWidgets => _magicWidgetService;
     public ILocalApiService LocalApi => _localApiService;
+    public ISilentConsoleService SilentConsoles => _silentConsoleService;
     public IShellCoordinator Shell => _shellCoordinator;
 
     public TaoViewServices()
@@ -129,6 +131,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _agentCliService = new AgentCliService(_configService);
         _magicWidgetService = new MagicWidgetService(_configService, _shellCoordinator, _desktopItemsService, _agentCliService);
         _localApiService = new LocalApiService(_configService, _magicWidgetService);
+        _silentConsoleService = new SilentConsoleService(_configService);
 
         _winEvents.ForegroundChanged += _ => _windowTrackerService.RefreshNow();
         _winEvents.WindowMinimizeStarting += _ => _windowTrackerService.RefreshNow();
@@ -144,12 +147,14 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     public void RestoreAllNativeStateSafe()
     {
         _hotkeyService.UnregisterAllSafe();
+        _silentConsoleService.RestoreAllSilencedWindows();
         _shellCoordinator.RestoreAllNativeStateSafe();
     }
 
     public void Dispose()
     {
         _hotkeyService.Dispose();
+        _silentConsoleService.Dispose();
         _localApiService.Dispose();
         _magicWidgetService.Dispose();
         _agentCliService.Dispose();

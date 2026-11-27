@@ -74,6 +74,7 @@ public partial class SettingsWindow : Window
         _services.AgentClis.Changed += OnMagicClisChanged;
         _services.MagicWidgets.InstalledChanged += OnMagicInstalledChanged;
         _services.LocalApi.StatusChanged += OnLocalApiStatusChanged;
+        _services.SilentConsoles.SilencedWindowsChanged += OnSilencedConsolesChanged;
 
         PreviewKeyDown += SettingsWindow_PreviewKeyDown;
         Activated += (_, _) => UpdateAboutOrbPlayback();
@@ -90,6 +91,7 @@ public partial class SettingsWindow : Window
         RenderMagicClis(_services.AgentClis.Current);
         RebuildMagicInstalledList(_services.MagicWidgets.Installed);
         RenderLocalApiStatus(_services.LocalApi.Status);
+        RenderSilencedConsoles(_services.SilentConsoles.SilencedWindows);
         RefreshDiagnostics();
         SelectTab(initialTab);
     }
@@ -137,6 +139,7 @@ public partial class SettingsWindow : Window
         _services.AgentClis.Changed -= OnMagicClisChanged;
         _services.MagicWidgets.InstalledChanged -= OnMagicInstalledChanged;
         _services.LocalApi.StatusChanged -= OnLocalApiStatusChanged;
+        _services.SilentConsoles.SilencedWindowsChanged -= OnSilencedConsolesChanged;
         base.OnClosed(e);
     }
 
@@ -240,6 +243,7 @@ public partial class SettingsWindow : Window
             ChkPauseFullscreen.IsChecked = cfg.General.PauseOnFullscreen;
             ChkHideNativeTaskbar.IsChecked = cfg.General.HideNativeTaskbar;
             ChkCleanRecycleBin.IsChecked = cfg.General.CleanRecycleBinOnDiskClean;
+            ChkSilentConsoles.IsChecked = cfg.SilentConsole?.Enabled ?? true;
             SldGlassOpacity.Value = Math.Clamp(cfg.General.GlassOpacity, 0.45, 0.95);
             LblGlassOpacity.Text = $"{cfg.General.GlassOpacity * 100:0}%";
             SelectComboByTag(CmbOrbPalette, cfg.General.FluidOrbPalette);
@@ -2239,6 +2243,218 @@ public partial class SettingsWindow : Window
     private void MagicInstallAgy_Click(object sender, RoutedEventArgs e) => OpenExternalHttps("https://antigravity.google/docs/cli-getting-started");
     private void MagicInstallCodex_Click(object sender, RoutedEventArgs e) => OpenExternalHttps("https://developers.openai.com/codex/cli/");
     private void MagicInstallClaude_Click(object sender, RoutedEventArgs e) => OpenExternalHttps("https://code.claude.com/docs/en/setup");
+
+    private void OnSilencedConsolesChanged(IReadOnlyList<SilencedConsoleInfo> items) =>
+        Dispatcher.BeginInvoke(() => RenderSilencedConsoles(items));
+
+    private void ChkSilentConsoles_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        bool on = ChkSilentConsoles.IsChecked == true;
+        _services.Config.Update(c =>
+        {
+            c.SilentConsole ??= new SilentConsoleSettings();
+            c.SilentConsole.Enabled = on;
+        });
+    }
+
+    private async void ScanFlashTasks_Click(object sender, RoutedEventArgs e) => await RefreshSilentTasksAsync();
+
+    private async void SilenceAllTasks_Click(object sender, RoutedEventArgs e)
+    {
+        BtnSilenceAllTasks.IsEnabled = false;
+        LblSilentTasksStatus.Text = "正在接管会闪黑框的计划任务…";
+        try
+        {
+            var (_, msg) = await _services.SilentConsoles.SilenceAllFlashingTasksAsync();
+            LblSilentTasksStatus.Text = msg;
+            await RefreshSilentTasksAsync(preserveStatus: true);
+        }
+        finally
+        {
+            BtnSilenceAllTasks.IsEnabled = true;
+        }
+    }
+
+    private async void RestoreAllTasks_Click(object sender, RoutedEventArgs e)
+    {
+        BtnRestoreAllTasks.IsEnabled = false;
+        LblSilentTasksStatus.Text = "正在还原计划任务…";
+        try
+        {
+            var (_, msg) = await _services.SilentConsoles.RestoreAllScheduledTasksAsync();
+            LblSilentTasksStatus.Text = msg;
+            await RefreshSilentTasksAsync(preserveStatus: true);
+        }
+        finally
+        {
+            BtnRestoreAllTasks.IsEnabled = true;
+        }
+    }
+
+    private void RestoreAllSilencedConsoles_Click(object sender, RoutedEventArgs e)
+    {
+        _services.SilentConsoles.RestoreAllSilencedWindows();
+    }
+
+    private async Task RefreshSilentTasksAsync(bool preserveStatus = false)
+    {
+        BtnScanFlashTasks.IsEnabled = false;
+        if (!preserveStatus) LblSilentTasksStatus.Text = "正在扫描本机计划任务…";
+        try
+        {
+            var tasks = await _services.SilentConsoles.ScanFlashingScheduledTasksAsync();
+            RenderSilentTasksList(tasks);
+            if (!preserveStatus)
+            {
+                int flashing = tasks.Count(t => !t.IsSilencedByTaoView);
+                int silenced = tasks.Count(t => t.IsSilencedByTaoView);
+                LblSilentTasksStatus.Text = tasks.Count == 0
+                    ? "未检测到会闪黑框的交互式计划任务"
+                    : $"发现 {flashing} 个待静音、{silenced} 个已 0 闪屏静音";
+            }
+        }
+        finally
+        {
+            BtnScanFlashTasks.IsEnabled = true;
+        }
+    }
+
+    private void RenderSilentTasksList(IReadOnlyList<ScheduledTaskSilenceItem> tasks)
+    {
+        SilentTasksListPanel.Children.Clear();
+        foreach (var task in tasks.Take(24))
+        {
+            var item = task;
+            var row = new Border
+            {
+                Background = RowBg,
+                BorderBrush = RowBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 7, 10, 7),
+                Margin = new Thickness(0, 0, 0, 5)
+            };
+
+            var dp = new DockPanel();
+            var actionBtn = new Button
+            {
+                Content = item.IsSilencedByTaoView ? "还原" : "0 闪屏静音",
+                Style = (Style)FindResource(item.IsSilencedByTaoView ? "TaoGlassButtonStyle" : "TaoPrimaryButtonStyle"),
+                Padding = new Thickness(10, 3, 10, 3),
+                FontSize = 11
+            };
+            actionBtn.Click += async (_, _) =>
+            {
+                actionBtn.IsEnabled = false;
+                var (_, msg) = item.IsSilencedByTaoView
+                    ? await _services.SilentConsoles.RestoreScheduledTaskAsync(item.TaskPath, item.TaskName)
+                    : await _services.SilentConsoles.SilenceScheduledTaskAsync(item.TaskPath, item.TaskName);
+                LblSilentTasksStatus.Text = msg;
+                await RefreshSilentTasksAsync(preserveStatus: true);
+            };
+            DockPanel.SetDock(actionBtn, Dock.Right);
+            dp.Children.Add(actionBtn);
+
+            var badge = new Border
+            {
+                Background = item.IsSilencedByTaoView ? MintBadgeBg : AmberBadgeBg,
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 2, 6, 2),
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = item.IsSilencedByTaoView ? "0 闪屏" : "会闪黑框",
+                    FontSize = 10,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = item.IsSilencedByTaoView ? MintTextBrush : AmberTextBrush
+                }
+            };
+            DockPanel.SetDock(badge, Dock.Right);
+            dp.Children.Add(badge);
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            info.Children.Add(new TextBlock { Text = item.TaskName, FontSize = 12, FontWeight = FontWeights.Medium, Foreground = TextPrimary });
+            string detail = item.IsSilencedByTaoView
+                ? $"{item.OriginalExecute ?? item.Execute} {item.OriginalArguments ?? string.Empty}".Trim()
+                : $"{item.Execute} {item.Arguments}".Trim();
+            info.Children.Add(new TextBlock { Text = detail, FontSize = 10.5, Foreground = TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
+            dp.Children.Add(info);
+
+            row.Child = dp;
+            SilentTasksListPanel.Children.Add(row);
+        }
+    }
+
+    private void RenderSilencedConsoles(IReadOnlyList<SilencedConsoleInfo> items)
+    {
+        LblSilencedConsolesCount.Text = $"运行期已静默收纳的后台终端 ({items.Count})";
+        SilencedConsolesListPanel.Children.Clear();
+
+        if (items.Count == 0)
+        {
+            SilencedConsolesListPanel.Children.Add(new TextBlock
+            {
+                Text = "当前没有被静默隐藏的后台终端（手动打开的终端均已放行）",
+                FontSize = 11,
+                Foreground = TextMuted,
+                Margin = new Thickness(2, 2, 0, 2)
+            });
+            return;
+        }
+
+        foreach (var win in items.Take(12))
+        {
+            var item = win;
+            var row = new Border
+            {
+                Background = RowBg,
+                BorderBrush = RowBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 0, 5)
+            };
+
+            var dp = new DockPanel();
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var showBtn = new Button
+            {
+                Content = "显示",
+                Style = (Style)FindResource("TaoGlassButtonStyle"),
+                Padding = new Thickness(8, 2, 8, 2),
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 5, 0)
+            };
+            showBtn.Click += (_, _) => _services.SilentConsoles.RestoreSilencedWindow(item.Hwnd);
+
+            var wlBtn = new Button
+            {
+                Content = "加白名单",
+                Style = (Style)FindResource("TaoGlassButtonStyle"),
+                Padding = new Thickness(8, 2, 8, 2),
+                FontSize = 11
+            };
+            wlBtn.Click += (_, _) => _services.SilentConsoles.WhitelistAndRestoreWindow(item.Hwnd);
+
+            btns.Children.Add(showBtn);
+            btns.Children.Add(wlBtn);
+            DockPanel.SetDock(btns, Dock.Right);
+            dp.Children.Add(btns);
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            info.Children.Add(new TextBlock { Text = $"{item.ProcessName} (父进程: {item.ParentProcessName})", FontSize = 11.5, Foreground = TextPrimary });
+            if (!string.IsNullOrWhiteSpace(item.CommandLine))
+            {
+                info.Children.Add(new TextBlock { Text = item.CommandLine, FontSize = 10, Foreground = TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
+            }
+            dp.Children.Add(info);
+
+            row.Child = dp;
+            SilencedConsolesListPanel.Children.Add(row);
+        }
+    }
 
     private static void OpenExternalHttps(string url)
     {

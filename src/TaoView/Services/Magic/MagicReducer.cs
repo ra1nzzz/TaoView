@@ -12,7 +12,8 @@ internal sealed record MagicReduceEffects(
     string? CopyText,
     Uri? OpenUrl,
     ImmutableArray<MagicActionSpec> HttpRequests = default,
-    string? MediaCommand = null);
+    string? MediaCommand = null,
+    bool OpenXLogin = false);
 
 /// <summary>
 /// Pure transactional state reducer and immutable MagicViewNode snapshot projector.
@@ -293,6 +294,7 @@ internal static class MagicReducer
         string? copyText = null;
         Uri? openUrl = null;
         string? mediaCommand = null;
+        bool openXLogin = false;
         var refreshIds = ImmutableArray.CreateBuilder<string>();
         var httpRequests = ImmutableArray.CreateBuilder<MagicActionSpec>();
 
@@ -539,6 +541,10 @@ internal static class MagicReducer
                     if (!string.IsNullOrWhiteSpace(act.MediaCommand))
                         mediaCommand = act.MediaCommand;
                     break;
+
+                case MagicActionOp.OpenXLogin:
+                    openXLogin = true;
+                    break;
             }
         }
 
@@ -551,7 +557,8 @@ internal static class MagicReducer
             copyText,
             openUrl,
             httpRequests.ToImmutable(),
-            mediaCommand));
+            mediaCommand,
+            openXLogin));
     }
 
     public static (MagicViewNode? Root, ImmutableArray<MagicIssue> Issues) ProjectViewTree(
@@ -659,7 +666,13 @@ internal static class MagicReducer
             case MagicNodeKind.Feed:
             {
                 placeholder = node.EmptyText ?? "暂无资讯";
-                feedItems = BuildMergedFeedItems(node.FeedSources, ctx.Sources, node.WithinHours, ctx.NowUtc);
+                feedItems = BuildMergedFeedItems(
+                    node.FeedSources,
+                    ctx.Sources,
+                    node.WithinHours,
+                    ctx.NowUtc,
+                    pinnedItems: node.FeedPinnable ? ctx.State.PinnedFeedItems : null,
+                    maxItems: node.FeedMaxItems);
                 break;
             }
 
@@ -718,16 +731,49 @@ internal static class MagicReducer
             CanRemoveRow: !node.OnRemove.IsDefaultOrEmpty,
             Children: childrenBuilder,
             FeedItems: feedItems,
-            RotateSeconds: rotateSeconds);
+            RotateSeconds: rotateSeconds,
+            FeedPinnable: node.FeedPinnable,
+            FeedItemsPerPage: node.FeedItemsPerPage);
     }
 
     internal static ImmutableArray<MagicFeedItemView> BuildMergedFeedItems(
         ImmutableArray<string> sourceIds,
         IReadOnlyDictionary<string, MagicSourceDataSnapshot> sources,
         int withinHours,
-        DateTimeOffset nowUtc)
+        DateTimeOffset nowUtc,
+        IReadOnlyList<MagicPinnedFeedItem>? pinnedItems = null,
+        int maxItems = 20)
     {
         if (sourceIds.IsDefaultOrEmpty) return ImmutableArray<MagicFeedItemView>.Empty;
+        int effectiveMax = Math.Clamp(maxItems, 3, 30);
+
+        var localNowDate = nowUtc.ToLocalTime().Date;
+        var builder = ImmutableArray.CreateBuilder<MagicFeedItemView>(effectiveMax);
+        var pinnedKeySet = new HashSet<string>(StringComparer.Ordinal);
+        var pinnedTitleSet = new HashSet<string>(StringComparer.Ordinal);
+
+        // 1. Pinned items ALWAYS stay preserved (never evicted by rolling refreshes!)
+        if (pinnedItems is not null && pinnedItems.Count > 0)
+        {
+            foreach (var pin in pinnedItems.OrderByDescending(p => p.PinnedAtUtc))
+            {
+                if (!sourceIds.Contains(pin.SourceId, StringComparer.Ordinal)) continue;
+                if (!pinnedKeySet.Add(pin.ItemKey)) continue;
+                string normPin = NormalizeTitleForDedup(pin.Title);
+                if (normPin.Length > 0) pinnedTitleSet.Add(normPin);
+
+                Uri? pinUri = !string.IsNullOrWhiteSpace(pin.Url) && Uri.TryCreate(pin.Url, UriKind.Absolute, out var pu) ? pu : null;
+                builder.Add(new MagicFeedItemView(
+                    SourceId: pin.SourceId,
+                    ItemKey: pin.ItemKey,
+                    Title: pin.Title,
+                    TimeText: FormatFeedTime(pin.PublishedUtc, localNowDate),
+                    SourceName: pin.SourceName,
+                    UrlHost: pinUri?.IdnHost,
+                    CanOpen: pinUri is not null,
+                    IsPinned: true));
+            }
+        }
 
         var dedup = new Dictionary<string, (MagicFeedItemRecord Item, int Order)>(StringComparer.Ordinal);
         int order = 0;
@@ -736,8 +782,9 @@ internal static class MagicReducer
             if (!sources.TryGetValue(sid, out var snap) || snap.Items.IsDefaultOrEmpty) continue;
             foreach (var item in snap.Items)
             {
+                if (pinnedKeySet.Contains(item.ItemKey)) continue;
                 string normTitle = NormalizeTitleForDedup(item.Title);
-                if (normTitle.Length == 0) continue;
+                if (normTitle.Length == 0 || pinnedTitleSet.Contains(normTitle)) continue;
 
                 if (dedup.TryGetValue(normTitle, out var existing))
                 {
@@ -755,42 +802,43 @@ internal static class MagicReducer
             }
         }
 
-        if (dedup.Count == 0) return ImmutableArray<MagicFeedItemView>.Empty;
-
-        var sorted = dedup.Values
-            .OrderByDescending(x => x.Item.PublishedUtc ?? DateTimeOffset.MinValue)
-            .ThenBy(x => x.Order)
-            .Select(x => x.Item)
-            .ToList();
-
-        List<MagicFeedItemRecord> selected;
-        if (withinHours > 0)
+        int remainingSlots = Math.Max(0, effectiveMax - builder.Count);
+        if (dedup.Count > 0 && remainingSlots > 0)
         {
-            var cutoff = nowUtc.AddHours(-withinHours);
-            var recent = sorted.Where(i => i.PublishedUtc.HasValue && i.PublishedUtc.Value >= cutoff).ToList();
-            // #205 non-empty fallback: if <3 items within window (e.g. dawn/weekend/no timestamp), keep latest 8
-            selected = recent.Count >= 3
-                ? recent.Take(20).ToList()
-                : sorted.Take(8).ToList();
-        }
-        else
-        {
-            selected = sorted.Take(20).ToList();
-        }
+            var sorted = dedup.Values
+                .OrderByDescending(x => x.Item.PublishedUtc ?? DateTimeOffset.MinValue)
+                .ThenBy(x => x.Order)
+                .Select(x => x.Item)
+                .ToList();
 
-        var localNowDate = nowUtc.ToLocalTime().Date;
-        var builder = ImmutableArray.CreateBuilder<MagicFeedItemView>(selected.Count);
-        foreach (var item in selected)
-        {
-            string? timeText = FormatFeedTime(item.PublishedUtc, localNowDate);
-            builder.Add(new MagicFeedItemView(
-                SourceId: item.SourceId,
-                ItemKey: item.ItemKey,
-                Title: item.Title,
-                TimeText: timeText,
-                SourceName: item.SourceName,
-                UrlHost: item.ValidatedUrl?.IdnHost,
-                CanOpen: item.ValidatedUrl is not null));
+            List<MagicFeedItemRecord> selected;
+            if (withinHours > 0)
+            {
+                var cutoff = nowUtc.AddHours(-withinHours);
+                var recent = sorted.Where(i => i.PublishedUtc.HasValue && i.PublishedUtc.Value >= cutoff).ToList();
+                // #205 non-empty fallback: if <3 items within window (e.g. dawn/weekend/no timestamp), keep latest 8
+                selected = recent.Count >= 3
+                    ? recent.Take(remainingSlots).ToList()
+                    : sorted.Take(Math.Min(8, remainingSlots)).ToList();
+            }
+            else
+            {
+                selected = sorted.Take(remainingSlots).ToList();
+            }
+
+            foreach (var item in selected)
+            {
+                string? timeText = FormatFeedTime(item.PublishedUtc, localNowDate);
+                builder.Add(new MagicFeedItemView(
+                    SourceId: item.SourceId,
+                    ItemKey: item.ItemKey,
+                    Title: item.Title,
+                    TimeText: timeText,
+                    SourceName: item.SourceName,
+                    UrlHost: item.ValidatedUrl?.IdnHost,
+                    CanOpen: item.ValidatedUrl is not null,
+                    IsPinned: false));
+            }
         }
 
         return builder.ToImmutable();

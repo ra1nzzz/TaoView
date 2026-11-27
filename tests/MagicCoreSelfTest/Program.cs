@@ -2330,6 +2330,124 @@ try
         return startsProbing && recoveredOnRetry && wave1NoReady && reProbedWithoutForce;
     });
 
+    // 28. Zero-flash SilentRunnerHost codec, ConsoleOriginClassifier & ScheduledTask detection
+    {
+        var origSpec = new TaoView.Native.SilentRunSpec("powershell.exe", "-NoProfile -File \"C:\\test\\job.ps1\"", "C:\\test", WaitForExit: true);
+        string encoded = TaoView.Native.SilentRunnerHost.EncodeSpec(origSpec);
+        bool decodedOk = TaoView.Native.SilentRunnerHost.TryDecodeSpec(encoded, out var decodedSpec) &&
+                         decodedSpec is not null &&
+                         decodedSpec.Execute == origSpec.Execute &&
+                         decodedSpec.Arguments == origSpec.Arguments &&
+                         decodedSpec.WorkingDirectory == origSpec.WorkingDirectory;
+        Check("SilentRunnerHost encodes & decodes base64 spec losslessly", decodedOk);
+
+        // User manually opened terminals MUST be allowed; Task Scheduler / WMI / script consoles MUST be silenced
+        bool allowWt = TaoView.Native.ConsoleOriginClassifier.Classify("WindowsTerminal", "svchost", "services", "WindowsTerminal.exe -Embedding") == TaoView.Native.ConsoleOriginVerdict.AllowUserInteractive;
+        bool allowManualCmd = TaoView.Native.ConsoleOriginClassifier.Classify("cmd", "explorer", "", "C:\\Windows\\system32\\cmd.exe") == TaoView.Native.ConsoleOriginVerdict.AllowUserInteractive;
+        bool allowTaoTerminal = TaoView.Native.ConsoleOriginClassifier.Classify("pwsh", "TaoView", "", "pwsh.exe") == TaoView.Native.ConsoleOriginVerdict.AllowUserInteractive;
+        bool silenceSchedTask = TaoView.Native.ConsoleOriginClassifier.Classify("powershell", "svchost", "services", "powershell.exe -WindowStyle Hidden -File hw-tunnel.ps1") == TaoView.Native.ConsoleOriginVerdict.SilenceBackground;
+        bool silenceWmiPy = TaoView.Native.ConsoleOriginClassifier.Classify("python", "WmiPrvSE", "svchost", "python.exe -B watch.py") == TaoView.Native.ConsoleOriginVerdict.SilenceBackground;
+        bool silenceWhitelistOverride = TaoView.Native.ConsoleOriginClassifier.Classify("powershell", "svchost", "services", "powershell.exe -File keep-me.ps1", new[] { "keep-me.ps1" }) == TaoView.Native.ConsoleOriginVerdict.AllowUserInteractive;
+        Check("ConsoleOriginClassifier preserves user-opened terminals & silences scheduled/WMI/script consoles with whitelist override",
+            allowWt && allowManualCmd && allowTaoTerminal && silenceSchedTask && silenceWmiPy && silenceWhitelistOverride);
+
+        Check("SilentConsoleService identifies flashing console actions and skips pythonw/TaoView",
+            SilentConsoleService.IsFlashingConsoleAction("powershell.exe", "-WindowStyle Hidden -File a.ps1") &&
+            SilentConsoleService.IsFlashingConsoleAction("cmd", "/c run.bat") &&
+            SilentConsoleService.IsFlashingConsoleAction(@"C:\venv\Scripts\python.exe", "collect.py") &&
+            !SilentConsoleService.IsFlashingConsoleAction(@"C:\Program Files\Python312\pythonw.exe", "a.py") &&
+            !SilentConsoleService.IsFlashingConsoleAction(@"D:\Programs\TaoView\TaoView.exe", "--silent-run --b64 abc"));
+    }
+
+    // 29. X (Twitter) Timeline builtin://x-timeline + pinnable 3-screen 15-item sliding window + MagicSchema support
+    {
+        const string xPrompt = "复用我的本地登录态做一个x(推特)的时间线，每30分钟刷新一次，可钉住某条消息不移除，其它的自动移（留3屏共15条）";
+        string genPrompt = MagicSchema.BuildGenerationPrompt(xPrompt, MagicSize.Square17, null, wrapInTransportObject: false);
+        Check("MagicSchema detects X timeline intent and injects builtin://x-timeline & pinnable spec",
+            MagicSchema.IsXTimelineRequirement(xPrompt) &&
+            genPrompt.Contains("builtin://x-timeline", StringComparison.Ordinal) &&
+            genPrompt.Contains("\"pinnable\":true", StringComparison.Ordinal) &&
+            genPrompt.Contains("openXLogin", StringComparison.Ordinal));
+
+        string xManifest = """
+        {
+          "schemaVersion": "magic-widget-v1",
+          "title": "X 时间线",
+          "icon": "globe",
+          "sizePreset": "17x17",
+          "accentColor": "#3D7FFF",
+          "capabilities": ["network", "openHttps"],
+          "dataSources": [
+            { "id": "x", "url": "builtin://x-timeline", "refreshSeconds": 1800 }
+          ],
+          "root": {
+            "type": "vstack",
+            "gap": 6,
+            "align": "stretch",
+            "children": [
+              {
+                "type": "hstack",
+                "align": "spaceBetween",
+                "children": [
+                  { "type": "text", "text": "X 时间线", "role": "caption", "tone": "primary" },
+                  {
+                    "type": "hstack",
+                    "gap": 4,
+                    "children": [
+                      { "id": "btnLogin", "type": "iconButton", "icon": "key", "label": "登录 X", "onClick": [{ "op": "openXLogin" }] },
+                      { "id": "btnRef", "type": "iconButton", "icon": "refreshcw", "label": "刷新", "onClick": [{ "op": "refreshSource", "source": "x" }] }
+                    ]
+                  }
+                ]
+              },
+              { "id": "xFeed", "type": "feed", "grow": 1, "sources": ["x"], "pinnable": true, "maxItems": 15, "itemsPerPage": 5, "rotateSeconds": 10 }
+            ]
+          }
+        }
+        """;
+        var xPlanRes = MagicValidator.ValidateAndCompile(xManifest, Guid.NewGuid());
+        Check("MagicValidator compiles builtin://x-timeline with 30m refresh, pinnable feed (15 items / 5 per page) & openXLogin",
+            xPlanRes.Outcome == MagicOutcome.Ok &&
+            xPlanRes.Value is not null &&
+            xPlanRes.Value.DataSources["x"].Kind == MagicDataSourceKind.BuiltinXTimeline &&
+            xPlanRes.Value.DataSources["x"].RefreshSeconds == 1800 &&
+            xPlanRes.Value.NodesById["xFeed"].FeedPinnable &&
+            xPlanRes.Value.NodesById["xFeed"].FeedMaxItems == 15 &&
+            xPlanRes.Value.NodesById["xFeed"].FeedItemsPerPage == 5);
+
+        // Verify tweet JSON extraction
+        string sampleScriptOut = "\"{\\\"loggedIn\\\":true,\\\"needsLogin\\\":false,\\\"items\\\":[{\\\"id\\\":\\\"1001\\\",\\\"handle\\\":\\\"@openai\\\",\\\"text\\\":\\\"Hello X timeline\\\",\\\"url\\\":\\\"https://x.com/openai/status/1001\\\",\\\"time\\\":\\\"2026-11-27T05:00:00Z\\\"}]}\"";
+        var parsedX = MagicXTimelineBroker.ParseExtractedTweetsJson(sampleScriptOut, "x");
+        Check("MagicXTimelineBroker parses extracted WebView2 tweet JSON cleanly",
+            parsedX.LoggedIn && !parsedX.NeedsLogin && parsedX.Items.Length == 1 &&
+            parsedX.Items[0].ItemKey == "x:1001" &&
+            parsedX.Items[0].ValidatedUrl?.AbsoluteUri == "https://x.com/openai/status/1001");
+
+        // Verify pinned item survives rolling refresh while total stays capped at 15 (3 screens x 5)
+        var nowUtc = DateTimeOffset.UtcNow;
+        var pinnedOld = new MagicPinnedFeedItem("x", "x:old-pinned", "@founder: Important pinned tweet", "https://x.com/founder/status/999", nowUtc.AddHours(-5), "@founder", nowUtc.AddHours(-4));
+        var liveTweets = Enumerable.Range(1, 18)
+            .Select(i => new MagicFeedItemRecord("x", $"x:live-{i}", $"@user{i}: Tweet number {i}", new Uri($"https://x.com/user{i}/status/{i}"), nowUtc.AddMinutes(-i), $"@user{i}"))
+            .ToImmutableArray();
+        var srcMap = new Dictionary<string, MagicSourceDataSnapshot>
+        {
+            ["x"] = new MagicSourceDataSnapshot { SourceId = "x", Items = liveTweets, LastSuccessUtc = nowUtc }
+        };
+        var merged = MagicReducer.BuildMergedFeedItems(
+            ImmutableArray.Create("x"),
+            srcMap,
+            withinHours: 0,
+            nowUtc: nowUtc,
+            pinnedItems: new[] { pinnedOld },
+            maxItems: 15);
+        Check("Pinnable feed preserves pinned item permanently and caps rolling window to 15 items (3 screens x 5)",
+            merged.Length == 15 &&
+            merged[0].ItemKey == "x:old-pinned" &&
+            merged[0].IsPinned &&
+            merged.Count(m => !m.IsPinned) == 14 &&
+            merged.All(m => m.ItemKey != "x:live-18"));
+    }
+
     widgetService.Dispose();
     agentService.Dispose();
 }

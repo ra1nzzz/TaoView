@@ -13,6 +13,14 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // Fast zero-flash silent runner mode (`TaoView.exe --silent-run --b64 <spec>`):
+        // executes BEFORE single-instance mutex & WPF windows so scheduled tasks launch on CreateDesktopW("TaoView_Silent") with 0-frame flash!
+        if (TaoView.Native.SilentRunnerHost.TryHandleSilentRunArgs(e.Args, out int silentExitCode))
+        {
+            Environment.Exit(silentExitCode);
+            return;
+        }
+
         base.OnStartup(e);
 
         _singleInstanceMutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);

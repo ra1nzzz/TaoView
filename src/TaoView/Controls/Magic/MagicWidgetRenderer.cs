@@ -57,6 +57,7 @@ public sealed class MagicWidgetRenderer
     private readonly Dictionary<string, int> _listPages;
     private readonly MagicActionHandler _onAction;
     private readonly Action<string, string, string> _onOpenFeedItem;
+    private readonly Action<string, string, string> _onToggleFeedPin;
     private readonly Action _requestRerender;
     private readonly Action<string?, int> _onFocusChanged;
     private readonly MagicSize _cardSize;
@@ -76,7 +77,8 @@ public sealed class MagicWidgetRenderer
         Action<string?, int> onFocusChanged,
         Action<string, string, string>? onOpenFeedItem = null,
         MagicSize cardSize = MagicSize.Wide17x8,
-        bool isSourceLoading = false)
+        bool isSourceLoading = false,
+        Action<string, string, string>? onToggleFeedPin = null)
     {
         _resourceHost = resourceHost;
         _inputDrafts = inputDrafts;
@@ -85,6 +87,7 @@ public sealed class MagicWidgetRenderer
         _requestRerender = requestRerender;
         _onFocusChanged = onFocusChanged;
         _onOpenFeedItem = onOpenFeedItem ?? ((_, _, _) => { });
+        _onToggleFeedPin = onToggleFeedPin ?? ((_, _, _) => { });
         _cardSize = cardSize;
         _isSourceLoading = isSourceLoading;
     }
@@ -795,7 +798,10 @@ public sealed class MagicWidgetRenderer
             accentColor: ResolveToneColor(node.Tone == MagicTone.Primary ? MagicTone.Accent : node.Tone, accent),
             initialPage: savedPage,
             onPageChanged: nextPage => _listPages[nodeId] = nextPage,
-            onOpenItem: _onOpenFeedItem);
+            onOpenItem: _onOpenFeedItem,
+            pinnable: node.FeedPinnable,
+            itemsPerPageOverride: node.FeedItemsPerPage,
+            onTogglePin: _onToggleFeedPin);
         RenderedFeeds.Add(feed);
         return feed;
     }

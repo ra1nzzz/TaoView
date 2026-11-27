@@ -749,6 +749,33 @@ internal static class MagicValidator
                 continue;
             }
 
+            // Case 1B: Built-in X (Twitter) Timeline provider ("builtin://x-timeline")
+            if (rawUrl.Equals(MagicXTimelineBroker.BuiltinUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                int xRefresh = 1800; // Default 30 minutes
+                if (item.TryGetProperty("refreshSeconds", out var xrfEl) && TryGetFiniteNumber(xrfEl, out var xrfNum))
+                    xRefresh = Math.Clamp((int)Math.Round(xrfNum), 300, 86_400);
+
+                var xFields = ImmutableArray.Create(
+                    new MagicSourceFieldSpec("loggedIn", "$.loggedIn", ImmutableArray<MagicJsonPathSegment>.Empty, MagicValueKind.Boolean, false),
+                    new MagicSourceFieldSpec("count", "$.count", ImmutableArray<MagicJsonPathSegment>.Empty, MagicValueKind.Number, 0.0),
+                    new MagicSourceFieldSpec("statusText", "$.statusText", ImmutableArray<MagicJsonPathSegment>.Empty, MagicValueKind.String, "待同步"));
+
+                derivedCaps.Add("network");
+                derivedCaps.Add("openHttps");
+                dataSources[id] = new MagicDataSourceSpec(
+                    Id: id,
+                    Url: new Uri(MagicXTimelineBroker.BuiltinUrl),
+                    RefreshSeconds: xRefresh,
+                    Fields: xFields,
+                    RawSeriesPath: null,
+                    SeriesSegments: ImmutableArray<MagicJsonPathSegment>.Empty,
+                    Format: MagicDataSourceFormat.Json,
+                    Kind: MagicDataSourceKind.BuiltinXTimeline,
+                    RawUrlTemplate: MagicXTimelineBroker.BuiltinUrl);
+                continue;
+            }
+
             // Case 2: Local loopback HTTP ("http://127.0.0.1:<port>/..." or "http://localhost:<port>/...")
             bool isLoopbackCandidate =
                 rawUrl.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase) ||
@@ -1025,6 +1052,9 @@ internal static class MagicValidator
         var feedSources = ImmutableArray<string>.Empty;
         int rotateSeconds = 8;
         int withinHours = 0;
+        bool feedPinnable = false;
+        int feedMaxItems = 20;
+        int feedItemsPerPage = 0;
 
         var onClick = ImmutableArray<MagicActionSpec>.Empty;
         var onChange = ImmutableArray<MagicActionSpec>.Empty;
@@ -1221,7 +1251,7 @@ internal static class MagicValidator
                 {
                     // Auto-bind declared feed-capable sources (or all declared sources) when omitted
                     var feedCapable = ctx.DataSources.Values
-                        .Where(s => s.Format == MagicDataSourceFormat.Rss || !string.IsNullOrEmpty(s.RawItemsPath))
+                        .Where(s => s.Format == MagicDataSourceFormat.Rss || !string.IsNullOrEmpty(s.RawItemsPath) || s.Kind == MagicDataSourceKind.BuiltinXTimeline)
                         .Select(s => s.Id)
                         .ToList();
                     foreach (string sid in (feedCapable.Count > 0 ? feedCapable : ctx.DataSources.Keys.ToList()).Take(MaxDataSources))
@@ -1254,6 +1284,21 @@ internal static class MagicValidator
                 if (el.TryGetProperty("withinHours", out var whEl) && TryGetFiniteNumber(whEl, out double whVal))
                 {
                     withinHours = Math.Clamp((int)Math.Round(whVal), 0, 168);
+                }
+
+                if (el.TryGetProperty("pinnable", out var pinEl) && pinEl.ValueKind == JsonValueKind.True)
+                {
+                    feedPinnable = true;
+                }
+
+                if (TryGetNumericProperty(el, out double maxItVal, "maxItems", "limit"))
+                {
+                    feedMaxItems = Math.Clamp((int)Math.Round(maxItVal), 3, 30);
+                }
+
+                if (TryGetNumericProperty(el, out double ippVal, "itemsPerPage", "pageSize"))
+                {
+                    feedItemsPerPage = Math.Clamp((int)Math.Round(ippVal), 1, 8);
                 }
 
                 emptyText = el.TryGetProperty("emptyText", out var fetEl) && fetEl.ValueKind == JsonValueKind.String
@@ -1314,7 +1359,10 @@ internal static class MagicValidator
             Children: children,
             FeedSources: feedSources,
             RotateSeconds: rotateSeconds,
-            WithinHours: withinHours);
+            WithinHours: withinHours,
+            FeedPinnable: feedPinnable,
+            FeedMaxItems: feedMaxItems,
+            FeedItemsPerPage: feedItemsPerPage);
 
         ctx.NodesById[id] = plan;
         return plan;
@@ -1616,6 +1664,14 @@ internal static class MagicValidator
                     }
                     ctx.DerivedCaps.Add("mediaControl");
                     list.Add(new MagicActionSpec(op, MediaCommand: normCmd));
+                    break;
+                }
+                case MagicActionOp.OpenXLogin:
+                {
+                    if (!allowClipboardAndUrl)
+                        ctx.Issues.Add(new("ACTION_NOT_ALLOWED", aPtr, "openXLogin 仅允许用于 button / iconButton 点击事件"));
+                    ctx.DerivedCaps.Add("network");
+                    list.Add(new MagicActionSpec(op));
                     break;
                 }
             }
@@ -1951,6 +2007,7 @@ internal static class MagicValidator
             case "openUrl": op = MagicActionOp.OpenUrl; return true;
             case "httpRequest": op = MagicActionOp.HttpRequest; return true;
             case "mediaControl": op = MagicActionOp.MediaControl; return true;
+            case "openXLogin": op = MagicActionOp.OpenXLogin; return true;
             default: op = default; return false;
         }
     }

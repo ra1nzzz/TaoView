@@ -26,12 +26,12 @@ public partial class MagicStudioWindow : Window
 {
     private static readonly (string Label, string Prompt, MagicSurface? Surface)[] QuickIdeas =
     {
+        ("X 时间线", "复用我的本地登录态做一个X(推特)的时间线，每30分钟刷新一次，可钉住某条消息不移除，其它的自动移（留3屏共15条）", MagicSurface.Widget),
         ("FomoPlay 顶栏歌词", "帮我把 FomoPlay 的歌词和播放控件添加到顶栏", MagicSurface.TopBar),
         ("24h AI 资讯", "帮我做一个滚动的24小时AI资讯小组件，每3小时自动更新。", MagicSurface.Widget),
         ("番茄钟 25m", "做一个 25 分钟番茄钟倒计时，带圆环进度、开始/暂停与重置按钮，记录完成轮数", MagicSurface.Widget),
         ("每日喝水", "做一个每日 8 杯水打卡方卡，显示已喝杯数进度环和 +1 / 重置按钮", MagicSurface.Widget),
-        ("Dock 动图装饰", "在 Dock 增加一个可爱的动图装饰图标", MagicSurface.Dock),
-        ("极简待办", "做一个桌面待办清单，支持输入框新增事项、勾选完成、清理已完成", MagicSurface.Widget)
+        ("Dock 动图装饰", "在 Dock 增加一个可爱的动图装饰图标", MagicSurface.Dock)
     };
 
     private static readonly Brush MintFg = Freeze(Color.FromRgb(0x3A, 0xD2, 0x9F));
