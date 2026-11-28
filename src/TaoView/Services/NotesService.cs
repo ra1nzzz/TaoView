@@ -231,6 +231,182 @@ public sealed class NotesService : INotesService, IDisposable
         return true;
     }
 
+    private const int MaxVersionsPerNote = 30;
+
+    public IReadOnlyList<QuickNoteVersion> GetNoteVersions(string noteId)
+    {
+        if (string.IsNullOrWhiteSpace(noteId)) return Array.Empty<QuickNoteVersion>();
+        lock (_lock)
+        {
+            var note = _store.Notes.FirstOrDefault(n => !n.IsDeleted && n.Id.Equals(noteId, StringComparison.OrdinalIgnoreCase));
+            if (note is null || note.Versions is null || note.Versions.Count == 0)
+                return Array.Empty<QuickNoteVersion>();
+
+            return note.Versions
+                .OrderByDescending(v => v.VersionNumber)
+                .Select(CloneVersion)
+                .ToList();
+        }
+    }
+
+    public QuickNoteEntry? ApplyVersionedUpdate(string noteId, string newContent, string source, string summary)
+    {
+        if (string.IsNullOrWhiteSpace(noteId)) return null;
+        string normalized = newContent ?? string.Empty;
+        string cleanSource = string.IsNullOrWhiteSpace(source) ? "ai-apply" : source.Trim();
+        string cleanSummary = string.IsNullOrWhiteSpace(summary) ? "版本化修改" : summary.Trim();
+
+        QuickNoteEntry? updated = null;
+        IReadOnlyList<QuickNoteEntry>? history = null;
+        bool isActive = false;
+
+        lock (_lock)
+        {
+            var note = _store.Notes.FirstOrDefault(n => !n.IsDeleted && n.Id.Equals(noteId, StringComparison.OrdinalIgnoreCase));
+            if (note is null) return null;
+
+            note.Versions ??= new List<QuickNoteVersion>();
+            var now = DateTime.UtcNow;
+
+            // 1. Always preserve pre-modification baseline snapshot if latest saved version differs from current content!
+            EnsureBaselineSnapshotLocked(note, now, baselineLabel: cleanSource == "rollback" ? "回滚前自动快照" : "修改前自动基线");
+
+            // 2. Advance version number and record new version snapshot
+            int nextVer = Math.Max(note.CurrentVersionNumber, note.Versions.Count > 0 ? note.Versions.Max(v => v.VersionNumber) : 0) + 1;
+            note.Content = normalized;
+            note.Title = DeriveTitle(normalized);
+            note.UpdatedAtUtc = now;
+            note.IsDeleted = false;
+            note.CurrentVersionNumber = nextVer;
+
+            note.Versions.Add(new QuickNoteVersion
+            {
+                VersionId = Guid.NewGuid().ToString("N")[..10],
+                VersionNumber = nextVer,
+                Title = note.Title,
+                Content = normalized,
+                CreatedAtUtc = now,
+                Source = cleanSource,
+                Summary = cleanSummary
+            });
+
+            TrimVersionsLocked(note);
+            SaveStoreInternal(_store);
+
+            updated = CloneNote(note);
+            history = GetHistoryLocked();
+            isActive = _store.ActiveNoteId.Equals(note.Id, StringComparison.OrdinalIgnoreCase);
+        }
+
+        ScheduleAutoSyncIfEnabled();
+
+        DispatchUi(() =>
+        {
+            if (isActive && updated is not null) ActiveNoteChanged?.Invoke(updated);
+            if (history is not null) HistoryChanged?.Invoke(history);
+        });
+        return updated;
+    }
+
+    public QuickNoteEntry? RollbackNoteToVersion(string noteId, string versionId)
+    {
+        if (string.IsNullOrWhiteSpace(noteId) || string.IsNullOrWhiteSpace(versionId)) return null;
+
+        string targetContent;
+        int targetVersionNum;
+        lock (_lock)
+        {
+            var note = _store.Notes.FirstOrDefault(n => !n.IsDeleted && n.Id.Equals(noteId, StringComparison.OrdinalIgnoreCase));
+            var ver = note?.Versions?.FirstOrDefault(v => v.VersionId.Equals(versionId, StringComparison.OrdinalIgnoreCase));
+            if (note is null || ver is null) return null;
+            targetContent = ver.Content ?? string.Empty;
+            targetVersionNum = ver.VersionNumber;
+        }
+
+        return ApplyVersionedUpdate(noteId, targetContent, "rollback", $"回滚至 v{targetVersionNum}");
+    }
+
+    public QuickNoteEntry? SaveManualCheckpoint(string noteId, string? summary = null)
+    {
+        if (string.IsNullOrWhiteSpace(noteId)) return null;
+        string cleanSummary = string.IsNullOrWhiteSpace(summary) ? "手动保存快照" : summary.Trim();
+
+        QuickNoteEntry? updated = null;
+        IReadOnlyList<QuickNoteEntry>? history = null;
+        bool isActive = false;
+
+        lock (_lock)
+        {
+            var note = _store.Notes.FirstOrDefault(n => !n.IsDeleted && n.Id.Equals(noteId, StringComparison.OrdinalIgnoreCase));
+            if (note is null) return null;
+
+            note.Versions ??= new List<QuickNoteVersion>();
+            var now = DateTime.UtcNow;
+            int nextVer = Math.Max(note.CurrentVersionNumber, note.Versions.Count > 0 ? note.Versions.Max(v => v.VersionNumber) : 0) + 1;
+            if (note.Versions.Count == 0 && note.CurrentVersionNumber <= 1)
+                nextVer = 1;
+
+            note.CurrentVersionNumber = nextVer;
+            note.Versions.Add(new QuickNoteVersion
+            {
+                VersionId = Guid.NewGuid().ToString("N")[..10],
+                VersionNumber = nextVer,
+                Title = note.Title,
+                Content = note.Content ?? string.Empty,
+                CreatedAtUtc = now,
+                Source = "manual",
+                Summary = cleanSummary
+            });
+
+            TrimVersionsLocked(note);
+            SaveStoreInternal(_store);
+
+            updated = CloneNote(note);
+            history = GetHistoryLocked();
+            isActive = _store.ActiveNoteId.Equals(note.Id, StringComparison.OrdinalIgnoreCase);
+        }
+
+        DispatchUi(() =>
+        {
+            if (isActive && updated is not null) ActiveNoteChanged?.Invoke(updated);
+            if (history is not null) HistoryChanged?.Invoke(history);
+        });
+        return updated;
+    }
+
+    private static void EnsureBaselineSnapshotLocked(QuickNoteEntry note, DateTime nowUtc, string baselineLabel)
+    {
+        var latest = note.Versions.OrderByDescending(v => v.VersionNumber).FirstOrDefault();
+        if (latest is not null && string.Equals(latest.Content, note.Content ?? string.Empty, StringComparison.Ordinal))
+            return;
+
+        int baseVer = note.Versions.Count == 0
+            ? Math.Max(1, note.CurrentVersionNumber)
+            : Math.Max(note.CurrentVersionNumber, note.Versions.Max(v => v.VersionNumber)) + 1;
+
+        note.CurrentVersionNumber = baseVer;
+        note.Versions.Add(new QuickNoteVersion
+        {
+            VersionId = Guid.NewGuid().ToString("N")[..10],
+            VersionNumber = baseVer,
+            Title = note.Title,
+            Content = note.Content ?? string.Empty,
+            CreatedAtUtc = nowUtc.AddMilliseconds(-1),
+            Source = "auto-before-ai",
+            Summary = baselineLabel
+        });
+    }
+
+    private static void TrimVersionsLocked(QuickNoteEntry note)
+    {
+        if (note.Versions.Count <= MaxVersionsPerNote) return;
+        note.Versions = note.Versions
+            .OrderByDescending(v => v.VersionNumber)
+            .Take(MaxVersionsPerNote)
+            .OrderBy(v => v.VersionNumber)
+            .ToList();
+    }
+
     internal Func<string, string> TokenProtector { get; set; } = DpapiHelper.ProtectToBase64;
 
     public void SaveToken(string? plaintextToken)
@@ -554,7 +730,20 @@ public sealed class NotesService : INotesService, IDisposable
         CreatedAtUtc = n.CreatedAtUtc,
         UpdatedAtUtc = n.UpdatedAtUtc,
         IsDeleted = n.IsDeleted,
-        RemoteSha = n.RemoteSha
+        RemoteSha = n.RemoteSha,
+        CurrentVersionNumber = n.CurrentVersionNumber > 0 ? n.CurrentVersionNumber : 1,
+        Versions = n.Versions?.Select(CloneVersion).ToList() ?? new List<QuickNoteVersion>()
+    };
+
+    private static QuickNoteVersion CloneVersion(QuickNoteVersion v) => new()
+    {
+        VersionId = v.VersionId,
+        VersionNumber = v.VersionNumber,
+        Title = v.Title,
+        Content = v.Content,
+        CreatedAtUtc = v.CreatedAtUtc,
+        Source = v.Source,
+        Summary = v.Summary
     };
 
     private static void OpenUrl(string url)

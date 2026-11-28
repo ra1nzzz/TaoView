@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -6,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using TaoView.Controls;
+using TaoView.Controls.Magic;
 using TaoView.Controls.Motion;
 using TaoView.Models;
 using TaoView.Services;
@@ -16,6 +18,7 @@ using Clipboard = System.Windows.Clipboard;
 using Color = System.Windows.Media.Color;
 using Cursors = System.Windows.Input.Cursors;
 using FontFamily = System.Windows.Media.FontFamily;
+using HorizontalAlignment = System.Windows.HorizontalAlignment;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using Orientation = System.Windows.Controls.Orientation;
 
@@ -113,7 +116,6 @@ internal static class QuickNotesPreviewHelper
             }
         }
 
-        // Handle unclosed fenced block gracefully
         if (inCode && codeBuf.Count > 0)
         {
             string codeText = string.Join(Environment.NewLine, codeBuf).TrimEnd();
@@ -143,6 +145,7 @@ public partial class QuickNotesPreviewWindow : Window
     private static readonly Brush AccentBlueBrush = Freeze(Color.FromArgb(0xFF, 0x59, 0xA4, 0xFF));
     private static readonly Brush SuccessMintBrush = Freeze(Color.FromArgb(0xFF, 0x3A, 0xD2, 0x9F));
     private static readonly Brush WarnAmberBrush = Freeze(Color.FromArgb(0xFF, 0xF2, 0xBE, 0x00));
+    private static readonly Brush DangerRedBrush = Freeze(Color.FromArgb(0xFF, 0xFF, 0x6B, 0x6B));
     private static readonly Brush ActiveItemBgBrush = Freeze(Color.FromArgb(0x2E, 0x3D, 0x7F, 0xFF));
     private static readonly Brush ActiveItemBorderBrush = Freeze(Color.FromArgb(0x7A, 0x59, 0xA4, 0xFF));
     private static readonly Brush IdleItemBgBrush = Freeze(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF));
@@ -150,16 +153,28 @@ public partial class QuickNotesPreviewWindow : Window
     private static readonly Brush SubtleBorderBrush = Freeze(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF));
     private static readonly Brush CodeBlockBgBrush = Freeze(Color.FromArgb(0x42, 0x09, 0x0B, 0x10));
     private static readonly Brush ActiveModeBgBrush = Freeze(Color.FromArgb(0x3C, 0x3D, 0x7F, 0xFF));
+    private static readonly Brush UserBubbleBgBrush = Freeze(Color.FromArgb(0x34, 0x3D, 0x7F, 0xFF));
+    private static readonly Brush AiBubbleBgBrush = Freeze(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush ProposalBgBrush = Freeze(Color.FromArgb(0x36, 0x0A, 0x13, 0x24));
+    private static readonly Brush ProposalBorderBrush = Freeze(Color.FromArgb(0x66, 0x59, 0xA4, 0xFF));
+    private static readonly Brush AppliedMintBgBrush = Freeze(Color.FromArgb(0x2A, 0x3A, 0xD2, 0x9F));
 
     private readonly ITaoViewServices _services;
+    private readonly QuickNotesAiChatService _aiChat;
     private readonly DispatcherTimer _saveDebounceTimer;
     private readonly DispatcherTimer _saveIconResetTimer;
     private readonly DispatcherTimer _copyIconResetTimer;
+    private readonly Dictionary<string, List<QuickNotesChatTurn>> _chatByNoteId = new(StringComparer.OrdinalIgnoreCase);
 
+    private CancellationTokenSource? _aiRunCts;
+    private bool _isAiRunning;
+    private bool _isBindingProvider;
     private bool _isUpdatingEditor;
     private bool _hasUnsavedEdits;
     private bool _isQuickCopyMode;
     private bool _isSidebarVisible = true;
+    private bool _isAiSidebarVisible = true;
+    private bool _isVersionsTabActive;
     private bool _isClosingAnimated;
     private double _editorFontSize = 15.0;
     private string _pendingContent = string.Empty;
@@ -170,6 +185,7 @@ public partial class QuickNotesPreviewWindow : Window
     public QuickNotesPreviewWindow(ITaoViewServices services)
     {
         _services = services;
+        _aiChat = new QuickNotesAiChatService(services.AgentClis);
         InitializeComponent();
 
         _saveDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
@@ -197,12 +213,18 @@ public partial class QuickNotesPreviewWindow : Window
         _services.Notes.ActiveNoteChanged += OnNotesActiveChanged;
         _services.Notes.HistoryChanged += OnNotesHistoryChanged;
         _services.Notes.SyncStateChanged += OnNotesSyncStateChanged;
+        _services.AgentClis.Changed += OnAgentClisChanged;
 
         TaoMotion.ApplyHighContrastFallback(RootSurface);
         ApplyModeVisuals();
+        ApplyAiSidebarVisuals();
+        ApplyRightTabVisuals();
+        BindProviderCombo(_services.AgentClis.Current);
         LoadActiveNoteIntoEditor(_services.Notes.GetActiveNote(), focusEditor: true);
         RenderHistoryList();
         RenderSyncStatus(_services.Notes.SyncState);
+
+        _ = RefreshAgentClisAsync(forceRefresh: false);
     }
 
     private static SolidColorBrush Freeze(Color c)
@@ -211,6 +233,19 @@ public partial class QuickNotesPreviewWindow : Window
         br.Freeze();
         return br;
     }
+
+    private async Task RefreshAgentClisAsync(bool forceRefresh)
+    {
+        try
+        {
+            var clis = await _services.AgentClis.DetectAsync(forceRefresh);
+            await Dispatcher.InvokeAsync(() => BindProviderCombo(clis));
+        }
+        catch { }
+    }
+
+    private void OnAgentClisChanged(ImmutableArray<AgentCliInfo> clis) =>
+        Dispatcher.BeginInvoke(() => BindProviderCombo(clis));
 
     private void OnWindowLoaded(object sender, RoutedEventArgs e)
     {
@@ -224,6 +259,9 @@ public partial class QuickNotesPreviewWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        try { _aiRunCts?.Cancel(); _aiRunCts?.Dispose(); } catch { }
+        _aiRunCts = null;
+
         FlushPendingSave();
         _saveDebounceTimer.Stop();
         _saveIconResetTimer.Stop();
@@ -232,6 +270,7 @@ public partial class QuickNotesPreviewWindow : Window
         _services.Notes.ActiveNoteChanged -= OnNotesActiveChanged;
         _services.Notes.HistoryChanged -= OnNotesHistoryChanged;
         _services.Notes.SyncStateChanged -= OnNotesSyncStateChanged;
+        _services.AgentClis.Changed -= OnAgentClisChanged;
     }
 
     public void BringToFrontAndFocus()
@@ -314,6 +353,7 @@ public partial class QuickNotesPreviewWindow : Window
 
     private void LoadActiveNoteIntoEditor(QuickNoteEntry entry, bool focusEditor)
     {
+        bool switchedNote = !string.Equals(_activeNoteId, entry.Id, StringComparison.OrdinalIgnoreCase);
         _activeNoteId = entry.Id;
         _pendingContent = entry.Content ?? string.Empty;
         _hasUnsavedEdits = false;
@@ -335,6 +375,10 @@ public partial class QuickNotesPreviewWindow : Window
         if (_isQuickCopyMode)
             RenderQuickCopyBlocks();
 
+        if (switchedNote)
+            RenderChatMessages();
+        RenderVersionsList();
+
         if (focusEditor && !_isQuickCopyMode)
         {
             NoteEditor.Focus();
@@ -348,6 +392,12 @@ public partial class QuickNotesPreviewWindow : Window
             ? entry.Title
             : DeriveInlineTitle(_pendingContent);
         HeaderTitleText.Text = title;
+
+        int verNum = entry is not null ? Math.Max(1, entry.CurrentVersionNumber) : Math.Max(1, _services.Notes.GetActiveNote().CurrentVersionNumber);
+        HeaderVersionText.Text = $"v{verNum}";
+
+        var versions = _services.Notes.GetNoteVersions(_activeNoteId);
+        VersionsTabLabel.Text = versions.Count > 0 ? $"版本 ({versions.Count})" : "版本历史";
 
         DateTime updatedLocal = (entry?.UpdatedAtUtc ?? DateTime.UtcNow).ToLocalTime();
         HeaderMetaText.Text = _hasUnsavedEdits
@@ -414,7 +464,6 @@ public partial class QuickNotesPreviewWindow : Window
 
     private void OnNotesActiveChanged(QuickNoteEntry entry) => Dispatcher.BeginInvoke(() =>
     {
-        // Don't clobber active typing for the exact same note
         if (string.Equals(entry.Id, _activeNoteId, StringComparison.OrdinalIgnoreCase) &&
             NoteEditor.IsKeyboardFocused &&
             _hasUnsavedEdits)
@@ -425,9 +474,816 @@ public partial class QuickNotesPreviewWindow : Window
         RenderHistoryList();
     });
 
-    private void OnNotesHistoryChanged(IReadOnlyList<QuickNoteEntry> history) => Dispatcher.BeginInvoke(RenderHistoryList);
+    private void OnNotesHistoryChanged(IReadOnlyList<QuickNoteEntry> history) => Dispatcher.BeginInvoke(() =>
+    {
+        RenderHistoryList();
+        if (_isVersionsTabActive) RenderVersionsList();
+    });
 
     private void OnNotesSyncStateChanged(NotesSyncState state) => Dispatcher.BeginInvoke(() => RenderSyncStatus(state));
+
+    #region Unified Magic Panel Agent Selector & AI Sidebar
+
+    private void BindProviderCombo(ImmutableArray<AgentCliInfo> clis)
+    {
+        _isBindingProvider = true;
+        try
+        {
+            string preferred = _services.Config.Current.MagicWidgets?.PreferredProvider ?? "auto";
+            MagicProvider currentSelected = GetSelectedProviderOrDefault(preferred);
+
+            CmbAiProvider.Items.Clear();
+
+            var firstReady = clis.IsDefault ? null : clis.FirstOrDefault(c => c.Availability == MagicAvailability.Ready && c.Provider != MagicProvider.OpenCode);
+            string autoLabel = firstReady != null
+                ? $"自动（优先 {ShortProviderLabel(firstReady.Provider)}）"
+                : "自动（默认 agy）";
+
+            CmbAiProvider.Items.Add(BuildProviderComboItem(
+                iconProvider: firstReady?.Provider ?? MagicProvider.Auto,
+                tagProvider: MagicProvider.Auto,
+                label: autoLabel,
+                enabled: true));
+
+            if (!clis.IsDefault)
+            {
+                foreach (var c in clis)
+                {
+                    if (c.Provider == MagicProvider.OpenCode) continue;
+                    string ver = string.IsNullOrWhiteSpace(c.Version) ? "" : $" {c.Version}";
+                    string suffix = c.Availability == MagicAvailability.Ready ? "就绪" : c.StatusText;
+                    CmbAiProvider.Items.Add(BuildProviderComboItem(
+                        iconProvider: c.Provider,
+                        tagProvider: c.Provider,
+                        label: $"{c.DisplayName}{ver} · {suffix}",
+                        enabled: c.Availability == MagicAvailability.Ready));
+                }
+            }
+
+            SelectProviderCombo(currentSelected);
+        }
+        finally
+        {
+            _isBindingProvider = false;
+        }
+    }
+
+    private MagicProvider GetSelectedProviderOrDefault(string preferredConfig)
+    {
+        if (CmbAiProvider.SelectedItem is ComboBoxItem sel && sel.IsEnabled && sel.Tag is MagicProvider p)
+            return p;
+        return Enum.TryParse<MagicProvider>(preferredConfig, ignoreCase: true, out var parsed)
+            ? parsed
+            : MagicProvider.Auto;
+    }
+
+    private void SelectProviderCombo(MagicProvider provider)
+    {
+        foreach (var obj in CmbAiProvider.Items)
+        {
+            if (obj is ComboBoxItem ci && ci.IsEnabled && ci.Tag is MagicProvider p && p == provider)
+            {
+                CmbAiProvider.SelectedItem = ci;
+                return;
+            }
+        }
+        if (CmbAiProvider.Items.Count > 0)
+            CmbAiProvider.SelectedIndex = 0;
+    }
+
+    private static ComboBoxItem BuildProviderComboItem(MagicProvider iconProvider, MagicProvider tagProvider, string label, bool enabled)
+    {
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        sp.Children.Add(new AgentBrandIcon { Provider = iconProvider, IconSize = 14, Margin = new Thickness(0, 0, 7, 0) });
+        sp.Children.Add(new TextBlock
+        {
+            Text = label,
+            FontSize = 11.5,
+            Foreground = enabled ? PrimaryTextBrush : MutedTextBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        return new ComboBoxItem
+        {
+            Tag = tagProvider,
+            IsEnabled = enabled,
+            Content = sp
+        };
+    }
+
+    private void CmbAiProvider_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isBindingProvider) return;
+        if (CmbAiProvider.SelectedItem is ComboBoxItem ci && ci.Tag is MagicProvider p)
+        {
+            string val = p.ToString().ToLowerInvariant();
+            _services.Config.Update(cfg => cfg.MagicWidgets.PreferredProvider = val);
+        }
+    }
+
+    private async void BtnRefreshClis_Click(object sender, RoutedEventArgs e)
+    {
+        BtnRefreshClis.IsEnabled = false;
+        try
+        {
+            await RefreshAgentClisAsync(forceRefresh: true);
+        }
+        finally
+        {
+            BtnRefreshClis.IsEnabled = true;
+        }
+    }
+
+    private void BtnClearChat_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_activeNoteId)) return;
+        _chatByNoteId.Remove(_activeNoteId);
+        RenderChatMessages();
+    }
+
+    private void QuickPromptChip_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is string promptText && !string.IsNullOrWhiteSpace(promptText))
+        {
+            _ = SendAiMessageAsync(promptText);
+        }
+    }
+
+    private void AiInputBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        AiInputPlaceholder.Visibility = string.IsNullOrEmpty(AiInputBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void AiInputBox_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
+        {
+            e.Handled = true;
+            if (!_isAiRunning)
+            {
+                string msg = AiInputBox.Text;
+                AiInputBox.Text = string.Empty;
+                _ = SendAiMessageAsync(msg);
+            }
+        }
+    }
+
+    private void BtnAiSend_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isAiRunning)
+        {
+            try { _aiRunCts?.Cancel(); } catch { }
+            return;
+        }
+
+        string msg = AiInputBox.Text;
+        if (string.IsNullOrWhiteSpace(msg)) return;
+        AiInputBox.Text = string.Empty;
+        _ = SendAiMessageAsync(msg);
+    }
+
+    private List<QuickNotesChatTurn> GetCurrentChatList()
+    {
+        if (!_chatByNoteId.TryGetValue(_activeNoteId, out var list))
+        {
+            list = new List<QuickNotesChatTurn>();
+            _chatByNoteId[_activeNoteId] = list;
+        }
+        return list;
+    }
+
+    private async Task SendAiMessageAsync(string userText)
+    {
+        string trimmed = (userText ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed) || _isAiRunning) return;
+
+        FlushPendingSave();
+        if (!_isAiSidebarVisible)
+        {
+            _isAiSidebarVisible = true;
+            ApplyAiSidebarVisuals();
+        }
+        if (_isVersionsTabActive)
+        {
+            _isVersionsTabActive = false;
+            ApplyRightTabVisuals();
+        }
+
+        var noteSnapshot = _services.Notes.GetActiveNote();
+        string noteId = noteSnapshot.Id;
+        var chatList = GetCurrentChatList();
+        var historySnapshot = chatList.ToList();
+
+        chatList.Add(new QuickNotesChatTurn(IsUser: true, Text: trimmed));
+        RenderChatMessages();
+
+        _isAiRunning = true;
+        BtnAiSend.Content = "停止";
+        AiComposerHint.Text = "正在调用本地 CLI 思考中…";
+
+        var selectedProvider = GetSelectedProviderOrDefault(_services.Config.Current.MagicWidgets?.PreferredProvider ?? "auto");
+        _aiRunCts?.Dispose();
+        _aiRunCts = new CancellationTokenSource();
+        var ct = _aiRunCts.Token;
+
+        try
+        {
+            var result = await _aiChat.SendMessageAsync(selectedProvider, noteSnapshot, historySnapshot, trimmed, ct);
+
+            if (!_chatByNoteId.TryGetValue(noteId, out var targetChat))
+            {
+                targetChat = new List<QuickNotesChatTurn>();
+                _chatByNoteId[noteId] = targetChat;
+            }
+
+            if (result.Succeeded)
+            {
+                targetChat.Add(new QuickNotesChatTurn(
+                    IsUser: false,
+                    Text: result.ReplyText,
+                    Provider: result.UsedProvider,
+                    ProposedContent: result.ProposedContent,
+                    ProposalSummary: result.ProposalSummary,
+                    AddedLines: result.AddedLines,
+                    RemovedLines: result.RemovedLines,
+                    ElapsedMs: result.ElapsedMs));
+            }
+            else
+            {
+                targetChat.Add(new QuickNotesChatTurn(
+                    IsUser: false,
+                    Text: result.ErrorMessage ?? "AI 回复失败",
+                    Provider: result.UsedProvider,
+                    ElapsedMs: result.ElapsedMs,
+                    IsError: true));
+            }
+        }
+        catch (Exception ex)
+        {
+            chatList.Add(new QuickNotesChatTurn(IsUser: false, Text: $"调用异常：{ex.Message}", IsError: true));
+        }
+        finally
+        {
+            _isAiRunning = false;
+            BtnAiSend.Content = "发送";
+            AiComposerHint.Text = "AI 改稿不直接覆盖，确认后生成新版本";
+            RenderChatMessages();
+        }
+    }
+
+    private void RenderChatMessages()
+    {
+        AiChatListPanel.Children.Clear();
+        var turns = GetCurrentChatList();
+
+        if (turns.Count == 0 && !_isAiRunning)
+        {
+            var welcome = new Border
+            {
+                CornerRadius = new CornerRadius(11),
+                Background = IdleItemBgBrush,
+                BorderBrush = SubtleBorderBrush,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 6, 0, 8)
+            };
+            var sp = new StackPanel();
+            sp.Children.Add(new TextBlock
+            {
+                Text = "便签 AI 协作助手",
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = PrimaryTextBrush
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = "复用魔法面板本地引擎（agy / codex / stepcode 等）：\n• 直接提问、头脑风暴或讨论当前便签\n• 要求润色/改写/整理时，AI 会生成「修改提案卡」\n• 点击「应用为新版本」才写入，绝不直接覆盖，随时可在版本历史一键回滚",
+                FontSize = 11,
+                LineHeight = 18,
+                Foreground = SecondaryTextBrush,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 5, 0, 0)
+            });
+            welcome.Child = sp;
+            AiChatListPanel.Children.Add(welcome);
+            return;
+        }
+
+        for (int i = 0; i < turns.Count; i++)
+        {
+            int turnIdx = i;
+            var turn = turns[i];
+
+            if (turn.IsUser)
+            {
+                var bubble = new Border
+                {
+                    CornerRadius = new CornerRadius(11, 11, 3, 11),
+                    Background = UserBubbleBgBrush,
+                    BorderBrush = ActiveItemBorderBrush,
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(10, 7, 10, 7),
+                    Margin = new Thickness(32, 0, 0, 8),
+                    HorizontalAlignment = HorizontalAlignment.Right
+                };
+                bubble.Child = new TextBlock
+                {
+                    Text = turn.Text,
+                    FontSize = 12,
+                    LineHeight = 18,
+                    Foreground = PrimaryTextBrush,
+                    TextWrapping = TextWrapping.Wrap
+                };
+                AiChatListPanel.Children.Add(bubble);
+                continue;
+            }
+
+            // AI / Error bubble
+            var aiCard = new Border
+            {
+                CornerRadius = new CornerRadius(11, 11, 11, 3),
+                Background = AiBubbleBgBrush,
+                BorderBrush = turn.IsError ? DangerRedBrush : SubtleBorderBrush,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 12, 8)
+            };
+
+            var stack = new StackPanel();
+
+            // Bubble meta header
+            var metaRow = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+            var copyReplyBtn = new Button
+            {
+                Style = (Style)FindResource("TaoTopBarButtonStyle"),
+                Width = 22,
+                Height = 22,
+                Padding = new Thickness(0),
+                ToolTip = "复制此回复",
+                Content = new MorphIcon { IconName = "Copy", IconSize = 11, Foreground = MutedTextBrush }
+            };
+            copyReplyBtn.Click += (_, _) =>
+            {
+                if (TrySetClipboardText(turn.Text))
+                    TaoMotion.FlashButtonFeedback(copyReplyBtn, "✓", 900);
+            };
+            DockPanel.SetDock(copyReplyBtn, Dock.Right);
+            metaRow.Children.Add(copyReplyBtn);
+
+            var leftMeta = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (turn.Provider.HasValue)
+            {
+                leftMeta.Children.Add(new AgentBrandIcon { Provider = turn.Provider.Value, IconSize = 12.5, Margin = new Thickness(0, 0, 5, 0) });
+            }
+            string provName = turn.Provider.HasValue ? ShortProviderLabel(turn.Provider.Value) : "AI";
+            string timeTag = turn.ElapsedMs > 0 ? $" · {turn.ElapsedMs / 1000.0:0.1}s" : string.Empty;
+            leftMeta.Children.Add(new TextBlock
+            {
+                Text = $"{provName}{timeTag}",
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = turn.IsError ? DangerRedBrush : AccentBlueBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            metaRow.Children.Add(leftMeta);
+            stack.Children.Add(metaRow);
+
+            // Reply text
+            stack.Children.Add(new TextBlock
+            {
+                Text = turn.Text,
+                FontSize = 12,
+                LineHeight = 19,
+                Foreground = turn.IsError ? WarnAmberBrush : PrimaryTextBrush,
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            // Versioned edit proposal card (never auto-overwrites!)
+            if (!turn.IsError && !string.IsNullOrWhiteSpace(turn.ProposedContent))
+            {
+                var propBorder = new Border
+                {
+                    CornerRadius = new CornerRadius(9),
+                    Background = turn.AppliedVersionNumber.HasValue ? AppliedMintBgBrush : ProposalBgBrush,
+                    BorderBrush = turn.AppliedVersionNumber.HasValue ? SuccessMintBrush : ProposalBorderBrush,
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(9, 8, 9, 8),
+                    Margin = new Thickness(0, 8, 0, 0)
+                };
+                var pStack = new StackPanel();
+
+                var pHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+                string diffText = $"+{turn.AddedLines} / -{turn.RemovedLines} 行";
+                var diffBadge = new TextBlock
+                {
+                    Text = diffText,
+                    FontSize = 10,
+                    Foreground = SecondaryTextBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Typography = { NumeralAlignment = FontNumeralAlignment.Tabular }
+                };
+                DockPanel.SetDock(diffBadge, Dock.Right);
+                pHeader.Children.Add(diffBadge);
+                pHeader.Children.Add(new TextBlock
+                {
+                    Text = $"修改提案 · {turn.ProposalSummary ?? "建议修订"}",
+                    FontSize = 11,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = PrimaryTextBrush,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                pStack.Children.Add(pHeader);
+
+                var previewBox = new Border
+                {
+                    CornerRadius = new CornerRadius(7),
+                    Background = CodeBlockBgBrush,
+                    BorderBrush = SubtleBorderBrush,
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(8, 6, 8, 6),
+                    Margin = new Thickness(0, 0, 0, 7),
+                    MaxHeight = 150
+                };
+                previewBox.Child = new ScrollViewer
+                {
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    Content = new TextBlock
+                    {
+                        Text = turn.ProposedContent,
+                        FontSize = 11,
+                        LineHeight = 17,
+                        Foreground = SecondaryTextBrush,
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                };
+                pStack.Children.Add(previewBox);
+
+                var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+                var copyPropBtn = new Button
+                {
+                    Style = (Style)FindResource("TaoTopBarButtonStyle"),
+                    Height = 25,
+                    Padding = new Thickness(8, 0, 8, 0),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    FontSize = 11,
+                    Content = "复制提案"
+                };
+                string proposedCopy = turn.ProposedContent;
+                copyPropBtn.Click += (_, _) =>
+                {
+                    if (TrySetClipboardText(proposedCopy))
+                        TaoMotion.FlashButtonFeedback(copyPropBtn, "已复制 ✓", 1000);
+                };
+                btnRow.Children.Add(copyPropBtn);
+
+                var applyBtn = new Button
+                {
+                    Style = (Style)FindResource(turn.AppliedVersionNumber.HasValue ? "TaoGlassButtonStyle" : "TaoPrimaryButtonStyle"),
+                    Height = 25,
+                    Padding = new Thickness(10, 0, 10, 0),
+                    FontSize = 11,
+                    Content = turn.AppliedVersionNumber.HasValue
+                        ? $"已应用为 v{turn.AppliedVersionNumber.Value}"
+                        : "应用为新版本",
+                    IsEnabled = !turn.AppliedVersionNumber.HasValue
+                };
+                applyBtn.Click += (_, _) => ApplyProposalAsVersion(turnIdx);
+                btnRow.Children.Add(applyBtn);
+
+                pStack.Children.Add(btnRow);
+                propBorder.Child = pStack;
+                stack.Children.Add(propBorder);
+            }
+
+            aiCard.Child = stack;
+            AiChatListPanel.Children.Add(aiCard);
+        }
+
+        if (_isAiRunning)
+        {
+            var loading = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Background = IdleItemBgBrush,
+                BorderBrush = SubtleBorderBrush,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 24, 8)
+            };
+            loading.Child = new TextBlock
+            {
+                Text = "AI 正在阅读便签并思考中…",
+                FontSize = 11.5,
+                Foreground = AccentBlueBrush
+            };
+            AiChatListPanel.Children.Add(loading);
+        }
+
+        Dispatcher.BeginInvoke(() => AiChatScroll.ScrollToEnd(), DispatcherPriority.Loaded);
+    }
+
+    private void ApplyProposalAsVersion(int turnIndex)
+    {
+        var turns = GetCurrentChatList();
+        if (turnIndex < 0 || turnIndex >= turns.Count) return;
+        var turn = turns[turnIndex];
+        if (string.IsNullOrWhiteSpace(turn.ProposedContent)) return;
+
+        FlushPendingSave();
+        string provLabel = turn.Provider.HasValue ? ShortProviderLabel(turn.Provider.Value) : "AI";
+        string summary = $"AI ({provLabel}) · {turn.ProposalSummary ?? "修改"}";
+
+        var updated = _services.Notes.ApplyVersionedUpdate(_activeNoteId, turn.ProposedContent, "ai-apply", summary);
+        if (updated is null) return;
+
+        turns[turnIndex] = turn with { AppliedVersionNumber = updated.CurrentVersionNumber };
+        LoadActiveNoteIntoEditor(updated, focusEditor: false);
+        RenderChatMessages();
+        RenderHistoryList();
+    }
+
+    #endregion
+
+    #region Version History & Rollback Pane
+
+    private void RenderVersionsList()
+    {
+        VersionsListPanel.Children.Clear();
+        var versions = _services.Notes.GetNoteVersions(_activeNoteId);
+        int curVer = Math.Max(1, _services.Notes.GetActiveNote().CurrentVersionNumber);
+        VersionsSummaryText.Text = versions.Count == 0
+            ? $"当前 v{curVer} · 暂无历史快照"
+            : $"当前 v{curVer} · 共 {versions.Count} 个版本快照";
+        VersionsTabLabel.Text = versions.Count > 0 ? $"版本 ({versions.Count})" : "版本历史";
+
+        if (versions.Count == 0)
+        {
+            VersionsListPanel.Children.Add(new TextBlock
+            {
+                Text = "每次应用 AI 修改、回滚或点击上方「+ 保存快照」时，系统都会自动保留完整版本记录，随时可一键回滚。",
+                FontSize = 11.5,
+                LineHeight = 19,
+                Foreground = MutedTextBrush,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(4, 18, 4, 0)
+            });
+            return;
+        }
+
+        foreach (var ver in versions)
+        {
+            bool isCurrent = ver.VersionNumber == curVer && string.Equals(ver.Content, _pendingContent, StringComparison.Ordinal);
+
+            var card = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Background = isCurrent ? ActiveItemBgBrush : IdleItemBgBrush,
+                BorderBrush = isCurrent ? ActiveItemBorderBrush : SubtleBorderBrush,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 7)
+            };
+
+            var stack = new StackPanel();
+
+            // Header row: vN badge + source tag + time
+            var topRow = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            var timeTxt = new TextBlock
+            {
+                Text = FormatRelativeTime(ver.CreatedAtUtc.ToLocalTime()),
+                FontSize = 10,
+                Foreground = MutedTextBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(timeTxt, Dock.Right);
+            topRow.Children.Add(timeTxt);
+
+            var badgeRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            badgeRow.Children.Add(new TextBlock
+            {
+                Text = $"v{ver.VersionNumber}",
+                FontSize = 11.5,
+                FontWeight = FontWeights.Bold,
+                Foreground = isCurrent ? SuccessMintBrush : AccentBlueBrush,
+                Margin = new Thickness(0, 0, 6, 0)
+            });
+            badgeRow.Children.Add(new TextBlock
+            {
+                Text = isCurrent ? "当前版本" : FormatVersionSourceLabel(ver.Source),
+                FontSize = 10,
+                Foreground = isCurrent ? SuccessMintBrush : SecondaryTextBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            topRow.Children.Add(badgeRow);
+            stack.Children.Add(topRow);
+
+            // Summary line
+            if (!string.IsNullOrWhiteSpace(ver.Summary))
+            {
+                stack.Children.Add(new TextBlock
+                {
+                    Text = ver.Summary,
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = PrimaryTextBrush,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Margin = new Thickness(0, 0, 0, 3)
+                });
+            }
+
+            // Snippet
+            string snippet = (ver.Content ?? string.Empty).Replace("\r", " ").Replace("\n", " ").Trim();
+            if (snippet.Length > 72) snippet = snippet[..72] + "…";
+            var snippetTb = new TextBlock
+            {
+                Text = string.IsNullOrEmpty(snippet) ? "（空内容）" : snippet,
+                FontSize = 10.5,
+                Foreground = MutedTextBrush,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+            stack.Children.Add(snippetTb);
+
+            // Expandable full content preview
+            var fullPreviewBox = new Border
+            {
+                Visibility = Visibility.Collapsed,
+                CornerRadius = new CornerRadius(7),
+                Background = CodeBlockBgBrush,
+                BorderBrush = SubtleBorderBrush,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(8, 6, 8, 6),
+                Margin = new Thickness(0, 0, 0, 6),
+                MaxHeight = 160
+            };
+            fullPreviewBox.Child = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = new TextBlock
+                {
+                    Text = ver.Content ?? string.Empty,
+                    FontSize = 11,
+                    LineHeight = 17,
+                    Foreground = SecondaryTextBrush,
+                    TextWrapping = TextWrapping.Wrap
+                }
+            };
+            stack.Children.Add(fullPreviewBox);
+
+            // Actions row
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+
+            var previewBtn = new Button
+            {
+                Style = (Style)FindResource("TaoTopBarButtonStyle"),
+                Height = 23,
+                Padding = new Thickness(7, 0, 7, 0),
+                Margin = new Thickness(0, 0, 5, 0),
+                FontSize = 10.5,
+                Content = "查看全文"
+            };
+            previewBtn.Click += (_, _) =>
+            {
+                bool show = fullPreviewBox.Visibility != Visibility.Visible;
+                fullPreviewBox.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                previewBtn.Content = show ? "收起" : "查看全文";
+            };
+            actions.Children.Add(previewBtn);
+
+            var copyVerBtn = new Button
+            {
+                Style = (Style)FindResource("TaoTopBarButtonStyle"),
+                Height = 23,
+                Padding = new Thickness(7, 0, 7, 0),
+                Margin = new Thickness(0, 0, 5, 0),
+                FontSize = 10.5,
+                Content = "复制"
+            };
+            string verContent = ver.Content ?? string.Empty;
+            copyVerBtn.Click += (_, _) =>
+            {
+                if (TrySetClipboardText(verContent))
+                    TaoMotion.FlashButtonFeedback(copyVerBtn, "已复制", 900);
+            };
+            actions.Children.Add(copyVerBtn);
+
+            if (!isCurrent)
+            {
+                var rollbackBtn = new Button
+                {
+                    Style = (Style)FindResource("TaoGlassButtonStyle"),
+                    Height = 23,
+                    Padding = new Thickness(8, 0, 8, 0),
+                    FontSize = 10.5,
+                    Content = "回滚到此版"
+                };
+                string versionId = ver.VersionId;
+                rollbackBtn.Click += (_, _) =>
+                {
+                    TaoMotion.ArmOrExecute(rollbackBtn, "确认回滚", () =>
+                    {
+                        FlushPendingSave();
+                        var rolled = _services.Notes.RollbackNoteToVersion(_activeNoteId, versionId);
+                        if (rolled is not null)
+                        {
+                            LoadActiveNoteIntoEditor(rolled, focusEditor: false);
+                            RenderHistoryList();
+                        }
+                    });
+                };
+                actions.Children.Add(rollbackBtn);
+            }
+
+            stack.Children.Add(actions);
+            card.Child = stack;
+            VersionsListPanel.Children.Add(card);
+        }
+    }
+
+    private void BtnSaveSnapshot_Click(object sender, RoutedEventArgs e)
+    {
+        FlushPendingSave();
+        var saved = _services.Notes.SaveManualCheckpoint(_activeNoteId, "手动保存快照");
+        if (saved is not null)
+        {
+            UpdateHeaderAndStats(saved);
+            RenderVersionsList();
+            TaoMotion.FlashButtonFeedback(BtnSaveSnapshot, $"已存 v{saved.CurrentVersionNumber}", 1100);
+        }
+    }
+
+    private void BtnToggleAiSidebar_Click(object sender, RoutedEventArgs e)
+    {
+        _isAiSidebarVisible = !_isAiSidebarVisible;
+        ApplyAiSidebarVisuals();
+    }
+
+    private void BtnOpenVersions_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_isAiSidebarVisible)
+        {
+            _isAiSidebarVisible = true;
+            ApplyAiSidebarVisuals();
+        }
+        _isVersionsTabActive = true;
+        ApplyRightTabVisuals();
+        RenderVersionsList();
+    }
+
+    private void BtnTabAiChat_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_isVersionsTabActive) return;
+        _isVersionsTabActive = false;
+        ApplyRightTabVisuals();
+    }
+
+    private void BtnTabVersions_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isVersionsTabActive) return;
+        _isVersionsTabActive = true;
+        ApplyRightTabVisuals();
+        RenderVersionsList();
+    }
+
+    private void ApplyAiSidebarVisuals()
+    {
+        AiSidebarPanel.Visibility = _isAiSidebarVisible ? Visibility.Visible : Visibility.Collapsed;
+        AiSidebarSeparator.Visibility = _isAiSidebarVisible ? Visibility.Visible : Visibility.Collapsed;
+        AiSidebarColumn.Width = _isAiSidebarVisible ? new GridLength(346) : new GridLength(0);
+        AiSepColumn.Width = _isAiSidebarVisible ? new GridLength(1) : new GridLength(0);
+        BtnToggleAiSidebar.Background = _isAiSidebarVisible ? ActiveModeBgBrush : Brushes.Transparent;
+    }
+
+    private void ApplyRightTabVisuals()
+    {
+        AiChatPane.Visibility = _isVersionsTabActive ? Visibility.Collapsed : Visibility.Visible;
+        VersionsPane.Visibility = _isVersionsTabActive ? Visibility.Visible : Visibility.Collapsed;
+        BtnTabAiChat.Background = _isVersionsTabActive ? Brushes.Transparent : ActiveModeBgBrush;
+        BtnTabVersions.Background = _isVersionsTabActive ? ActiveModeBgBrush : Brushes.Transparent;
+    }
+
+    private static string ShortProviderLabel(MagicProvider p) => p switch
+    {
+        MagicProvider.Agy => "agy",
+        MagicProvider.Codex => "codex",
+        MagicProvider.StepCode => "stepcode",
+        MagicProvider.Claude => "claude",
+        MagicProvider.Gemini => "gemini",
+        MagicProvider.Kimi => "kimi",
+        _ => "auto"
+    };
+
+    private static string FormatVersionSourceLabel(string? source) => (source ?? string.Empty).ToLowerInvariant() switch
+    {
+        "ai-apply" => "AI 修订",
+        "auto-before-ai" => "自动基线",
+        "rollback" => "版本回滚",
+        "manual" => "手动快照",
+        _ => "历史版本"
+    };
+
+    #endregion
 
     private void RenderSyncStatus(NotesSyncState state)
     {
@@ -486,7 +1342,7 @@ public partial class QuickNotesPreviewWindow : Window
                 Text = string.IsNullOrEmpty(q) ? "暂无历史便签" : "没有匹配的便签",
                 FontSize = 11.5,
                 Foreground = MutedTextBrush,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 24, 0, 0)
             });
             return;
@@ -531,9 +1387,11 @@ public partial class QuickNotesPreviewWindow : Window
                 Margin = new Thickness(0, 2, 0, 2),
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
+
+            string verMeta = note.Versions.Count > 0 ? $" · v{Math.Max(1, note.CurrentVersionNumber)}" : string.Empty;
             textStack.Children.Add(new TextBlock
             {
-                Text = FormatRelativeTime(note.UpdatedAtUtc.ToLocalTime()),
+                Text = FormatRelativeTime(note.UpdatedAtUtc.ToLocalTime()) + verMeta,
                 FontSize = 9.5,
                 Foreground = MutedTextBrush
             });
@@ -605,7 +1463,7 @@ public partial class QuickNotesPreviewWindow : Window
                 Text = "当前便签为空，切回「编辑」模式输入内容后即可按行一键复制。",
                 FontSize = 13,
                 Foreground = MutedTextBrush,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 48, 0, 0)
             });
             return;
@@ -922,7 +1780,7 @@ public partial class QuickNotesPreviewWindow : Window
         _isSidebarVisible = !_isSidebarVisible;
         SidebarPanel.Visibility = _isSidebarVisible ? Visibility.Visible : Visibility.Collapsed;
         SidebarSeparator.Visibility = _isSidebarVisible ? Visibility.Visible : Visibility.Collapsed;
-        SidebarColumn.Width = _isSidebarVisible ? new GridLength(216) : new GridLength(0);
+        SidebarColumn.Width = _isSidebarVisible ? new GridLength(206) : new GridLength(0);
         SidebarSepColumn.Width = _isSidebarVisible ? new GridLength(1) : new GridLength(0);
     }
 

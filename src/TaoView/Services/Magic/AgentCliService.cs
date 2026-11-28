@@ -51,6 +51,22 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
                 Path.Combine(AppData(), @"npm\codex.cmd")
             }),
         new(
+            MagicProvider.StepCode,
+            "step",
+            "Step Code CLI",
+            new Uri("https://stepfun.ai"),
+            () => new[]
+            {
+                Path.Combine(UserProfile(), @".stepcode\bin\step.exe"),
+                Path.Combine(UserProfile(), @".stepcode\bin\stepcode.exe"),
+                Path.Combine(LocalAppData(), @"Programs\stepcode\step.exe"),
+                Path.Combine(LocalAppData(), @"stepcode\bin\step.exe"),
+                Path.Combine(UserProfile(), @".local\bin\step.exe"),
+                Path.Combine(UserProfile(), @".local\bin\stepcode.exe"),
+                Path.Combine(AppData(), @"npm\step.cmd"),
+                Path.Combine(AppData(), @"npm\stepcode.cmd")
+            }),
+        new(
             MagicProvider.Claude,
             "claude",
             "Claude Code",
@@ -220,7 +236,10 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
             Path.Combine(userProfile, @".gemini\oauth_creds.json"),
             Path.Combine(userProfile, @".kimi\config.toml"),
             Path.Combine(userProfile, @".kimi\auth.json"),
-            Path.Combine(userProfile, @".kimi\token.json")
+            Path.Combine(userProfile, @".kimi\token.json"),
+            Path.Combine(userProfile, @".stepcode\auth.json"),
+            Path.Combine(userProfile, @".stepcode\step-login.json"),
+            Path.Combine(userProfile, @".stepcode\agent\auth.json")
         };
 
         var parts = new List<string>(files.Length + 8);
@@ -254,7 +273,7 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
         }
         catch { parts.Add("0"); }
 
-        string[] envKeys = { "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "KIMI_API_KEY", "MOONSHOT_API_KEY" };
+        string[] envKeys = { "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "KIMI_API_KEY", "MOONSHOT_API_KEY", "STEP_API_KEY" };
         int envMask = 0;
         for (int i = 0; i < envKeys.Length; i++)
         {
@@ -299,6 +318,21 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
                         return MagicAuthState.Unknown;
                     }
                     return MagicAuthState.Absent;
+                }
+
+                case MagicProvider.StepCode:
+                {
+                    if (!string.IsNullOrWhiteSpace(getEnv("STEP_API_KEY")))
+                        return MagicAuthState.Present;
+                    string stepDir = Path.Combine(userProfile, ".stepcode");
+                    if (HasNonEmptyFile(Path.Combine(stepDir, "auth.json"), 4) ||
+                        HasNonEmptyFile(Path.Combine(stepDir, "step-login.json"), 4) ||
+                        HasNonEmptyFile(Path.Combine(stepDir, @"agent\auth.json"), 4))
+                    {
+                        return MagicAuthState.Present;
+                    }
+                    // Step Code may store OAuth/keyring/WSL credentials outside Windows %USERPROFILE%\.stepcode
+                    return Directory.Exists(stepDir) ? MagicAuthState.Absent : MagicAuthState.Unknown;
                 }
 
                 case MagicProvider.Claude:
@@ -470,6 +504,10 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
         }
 
         var candidate = FindBestExecutable(spec, pathDirs, nodeExe);
+        if (candidate is null && spec.Provider == MagicProvider.StepCode)
+        {
+            candidate = await TryFindWslStepCodeExecutableAsync(spec, ct).ConfigureAwait(false);
+        }
         if (candidate is null)
         {
             return (new AgentCliInfo(
@@ -482,7 +520,7 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
                 "未安装"), null);
         }
 
-        if (!candidate.IsNativeExe && !candidate.IsSupportedShim)
+        if (!candidate.IsNativeExe && !candidate.IsSupportedShim && !candidate.IsWslWrapped)
         {
             return (new AgentCliInfo(
                 spec.Provider,
@@ -494,13 +532,19 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
                 "暂不支持该脚本包装"), null);
         }
 
-        // Run fast 3s --version probe inside isolated temp dir
+        // Run fast --version probe inside isolated temp dir
         string probeDir = Path.Combine(MagicJobProcessRunner.GetTempBaseRoot(), "probe-" + Guid.NewGuid().ToString("N")[..10]);
         try
         {
             string fileName;
-            var args = new List<string>(2);
-            if (!string.IsNullOrEmpty(candidate.UnwrappedNodeExe) && !string.IsNullOrEmpty(candidate.UnwrappedNodeEntryScript))
+            var args = new List<string>(4);
+            if (candidate.IsWslWrapped && !string.IsNullOrEmpty(candidate.WslLinuxPath))
+            {
+                fileName = candidate.ExecutablePath;
+                args.Add("--");
+                args.Add(candidate.WslLinuxPath);
+            }
+            else if (!string.IsNullOrEmpty(candidate.UnwrappedNodeExe) && !string.IsNullOrEmpty(candidate.UnwrappedNodeEntryScript))
             {
                 fileName = candidate.UnwrappedNodeExe;
                 args.Add(candidate.UnwrappedNodeEntryScript);
@@ -530,7 +574,9 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
             if (res.Started && !res.TimedOut && !res.Cancelled && res.ExitCode == 0)
             {
                 string version = ExtractVersionLine(res.Stdout, res.Stderr);
-                var authState = CheckLocalCredentials(spec.Provider, UserProfile(), Environment.GetEnvironmentVariable);
+                var authState = candidate.IsWslWrapped
+                    ? MagicAuthState.Present
+                    : CheckLocalCredentials(spec.Provider, UserProfile(), Environment.GetEnvironmentVariable);
                 if (authState == MagicAuthState.Absent)
                 {
                     return (new AgentCliInfo(
@@ -543,13 +589,14 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
                         "未登录"), null);
                 }
 
-                string status = string.IsNullOrEmpty(version) ? "就绪" : $"{version} · 就绪";
+                string suffix = candidate.IsWslWrapped ? " (WSL) · 就绪" : " · 就绪";
+                string status = string.IsNullOrEmpty(version) ? "就绪" : $"{version}{suffix}";
                 return (new AgentCliInfo(
                     spec.Provider,
                     spec.DisplayName,
                     MagicAvailability.Ready,
                     version,
-                    candidate.ExecutablePath,
+                    candidate.IsWslWrapped ? $"wsl:{candidate.WslLinuxPath}" : candidate.ExecutablePath,
                     spec.InstallUri,
                     status), candidate);
             }
@@ -595,13 +642,18 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
         foreach (string p in spec.FixedPaths()) Consider(p);
 
         // 2. Safe PATH directories (strictly native .exe before .cmd)
+        string[] cmdAliases = spec.Provider == MagicProvider.StepCode
+            ? new[] { "step", "stepcode" }
+            : new[] { spec.CommandName };
         foreach (string dir in pathDirs)
         {
-            Consider(Path.Combine(dir, spec.CommandName + ".exe"));
+            foreach (string alias in cmdAliases)
+                Consider(Path.Combine(dir, alias + ".exe"));
         }
         foreach (string dir in pathDirs)
         {
-            Consider(Path.Combine(dir, spec.CommandName + ".cmd"));
+            foreach (string alias in cmdAliases)
+                Consider(Path.Combine(dir, alias + ".cmd"));
         }
 
         // Native .exe ALWAYS wins over .cmd shim
@@ -647,6 +699,60 @@ public sealed class AgentCliService : IAgentCliService, IDisposable
         }
 
         return null;
+    }
+
+    private async Task<MagicCliExecutable?> TryFindWslStepCodeExecutableAsync(ProviderSpec spec, CancellationToken ct)
+    {
+        string wslExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "wsl.exe");
+        if (!File.Exists(wslExe)) return null;
+
+        string probeDir = Path.Combine(MagicJobProcessRunner.GetTempBaseRoot(), "wsl-step-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var procSpec = new MagicProcessSpec(
+                FileName: wslExe,
+                Arguments: new[]
+                {
+                    "--",
+                    "bash",
+                    "-lc",
+                    "for p in \"$(command -v step 2>/dev/null)\" \"$(command -v stepcode 2>/dev/null)\" \"$HOME/.stepcode/bin/step\" /root/.stepcode/bin/step; do if [ -n \"$p\" ] && [ -x \"$p\" ]; then echo \"$p\"; exit 0; fi; done; exit 1"
+                },
+                WorkingDirectory: Path.Combine(probeDir, "work"),
+                TempRootDirectory: probeDir,
+                StdinUtf8: null,
+                TimeoutMs: 3500,
+                MaxStdoutBytes: 2048,
+                MaxStderrBytes: 1024);
+
+            var res = await _runner.RunAsync(procSpec, ct).ConfigureAwait(false);
+            if (!res.Started || res.TimedOut || res.Cancelled || res.ExitCode != 0)
+                return null;
+
+            string linuxPath = ExtractVersionLine(res.Stdout, string.Empty);
+            if (string.IsNullOrWhiteSpace(linuxPath) || !linuxPath.StartsWith('/'))
+                return null;
+
+            return new MagicCliExecutable(
+                spec.Provider,
+                spec.DisplayName,
+                wslExe,
+                null,
+                null,
+                spec.InstallUri,
+                IsNativeExe: false,
+                IsSupportedShim: true,
+                IsWslWrapped: true,
+                WslLinuxPath: linuxPath);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            TryDeleteDirectory(probeDir);
+        }
     }
 
     internal static bool TryUnwrapNpmCmd(

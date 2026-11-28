@@ -345,4 +345,6 @@ internal sealed record MagicCliExecutable(
     string? UnwrappedNodeEntryScript,
     Uri InstallUri,
     bool IsNativeExe,
-    bool IsSupportedShim);
+    bool IsSupportedShim,
+    bool IsWslWrapped = false,
+    string? WslLinuxPath = null);

@@ -2485,6 +2485,56 @@ try
             caretLine == "second line");
     }
 
+    // 26. QuickNotes AI Sidebar: StepCode adapter, proposal parser & versioned rollback
+    {
+        var wslStepCli = new MagicCliExecutable(
+            MagicProvider.StepCode, "Step Code CLI", @"C:\Windows\System32\wsl.exe",
+            null, null, new Uri("https://stepfun.ai"), IsNativeExe: false, IsSupportedShim: true,
+            IsWslWrapped: true, WslLinuxPath: "/root/.stepcode/bin/step");
+        var (stepSpec, _) = MagicProviderAdapters.BuildProcessSpec(wslStepCli, "整理便签", Path.Combine(tempDataDir, "step-attempt"));
+        var (plainOk, plainReply, _) = MagicProviderAdapters.ExtractPlainTextReply(MagicProvider.Agy, "{\"status\":\"SUCCESS\",\"response\":\"你好，这是讨论回复\"}", null);
+        Check("MagicProviderAdapters supports StepCode (native/WSL) & plain-text chat reply decoding",
+            stepSpec.FileName.EndsWith("wsl.exe", StringComparison.OrdinalIgnoreCase) &&
+            stepSpec.Arguments.Contains("/root/.stepcode/bin/step") &&
+            stepSpec.Arguments.Contains("--no-tools") &&
+            stepSpec.Arguments.Contains("--print") &&
+            plainOk &&
+            plainReply == "你好，这是讨论回复");
+
+        string aiRaw = "我帮你把待办拆成清晰条目：\n<<<TAOVIEW_NOTE_PROPOSAL summary=\"结构化待办\">>>\n- [ ] 完成发布\n- [ ] 检查日志\n<<<END_TAOVIEW_NOTE_PROPOSAL>>>";
+        var parsedProp = QuickNotesAiChatService.ParseReply(aiRaw, "完成发布");
+        var parsedChat = QuickNotesAiChatService.ParseReply("我觉得这个方案可行，可以先灰度 10%。", "完成发布");
+        Check("QuickNotesAiChatService parses edit proposal with diff counts & leaves pure discussion untouched",
+            parsedProp.ReplyText.Contains("待办拆成清晰条目") &&
+            parsedProp.ProposalSummary == "结构化待办" &&
+            parsedProp.ProposedContent == "- [ ] 完成发布\n- [ ] 检查日志" &&
+            parsedProp.AddedLines == 2 &&
+            parsedProp.RemovedLines == 1 &&
+            parsedChat.ProposedContent is null &&
+            parsedChat.ReplyText.Contains("灰度 10%"));
+
+        var verCfg = new TestConfigService(Path.Combine(tempDataDir, "notes-ver"));
+        Directory.CreateDirectory(verCfg.DataDirectory);
+        using var verNotes = new NotesService(verCfg, new GitHubNotesSyncService());
+        var n0 = verNotes.CreateNewNote();
+        verNotes.UpdateActiveNoteContent("原始草稿 V1");
+        var v2 = verNotes.ApplyVersionedUpdate(n0.Id, "AI 润色版本 V2", "ai-apply", "AI (agy) 润色");
+        var versionsAfterAi = verNotes.GetNoteVersions(n0.Id);
+        var baseSnap = versionsAfterAi.FirstOrDefault(v => v.Content == "原始草稿 V1");
+        var v3 = baseSnap is not null ? verNotes.RollbackNoteToVersion(n0.Id, baseSnap.VersionId) : null;
+        var versionsAfterRollback = verNotes.GetNoteVersions(n0.Id);
+        Check("NotesService versions AI edits with auto-baseline & supports lossless rollback",
+            v2 is not null &&
+            v2.Content == "AI 润色版本 V2" &&
+            versionsAfterAi.Count == 2 &&
+            baseSnap is not null &&
+            v3 is not null &&
+            v3.Content == "原始草稿 V1" &&
+            v3.CurrentVersionNumber == 3 &&
+            versionsAfterRollback.Count == 3 &&
+            versionsAfterRollback[0].Source == "rollback");
+    }
+
     widgetService.Dispose();
     agentService.Dispose();
 }

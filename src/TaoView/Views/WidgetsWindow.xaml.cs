@@ -4699,6 +4699,7 @@ public partial class WidgetsWindow : Window
     {
         MagicProvider.Agy => "agy",
         MagicProvider.Codex => "codex",
+        MagicProvider.StepCode => "stepcode",
         MagicProvider.Claude => "claude",
         MagicProvider.Gemini => "gemini",
         MagicProvider.Kimi => "kimi",

@@ -361,6 +361,17 @@ public static class GitHubRouteIds
     public const string CustomProxy = "custom-proxy";
 }
 
+public sealed class QuickNoteVersion
+{
+    public string VersionId { get; set; } = Guid.NewGuid().ToString("N")[..10];
+    public int VersionNumber { get; set; } = 1;
+    public string Title { get; set; } = string.Empty;
+    public string Content { get; set; } = string.Empty;
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    public string Source { get; set; } = "manual"; // manual | ai-apply | auto-before-ai | rollback
+    public string Summary { get; set; } = string.Empty;
+}
+
 public sealed class QuickNoteEntry
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];
@@ -370,6 +381,8 @@ public sealed class QuickNoteEntry
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
     public bool IsDeleted { get; set; } = false;
     public string? RemoteSha { get; set; }
+    public int CurrentVersionNumber { get; set; } = 1;
+    public List<QuickNoteVersion> Versions { get; set; } = new();
 }
 
 public sealed class GitHubRouteProbeResult

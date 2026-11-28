@@ -1418,16 +1418,26 @@ public sealed class GitHubNotesSyncService : IDisposable
                 return;
             }
 
-            if (item.UpdatedAtUtc > existing.UpdatedAtUtc)
+            bool takeIncoming = item.UpdatedAtUtc > existing.UpdatedAtUtc ||
+                (item.UpdatedAtUtc == existing.UpdatedAtUtc &&
+                 ((item.IsDeleted && !existing.IsDeleted) ||
+                  (item.IsDeleted == existing.IsDeleted && item.Content.Length > existing.Content.Length)));
+
+            if (takeIncoming)
             {
-                map[item.Id] = CloneNote(item);
+                var merged = CloneNote(item);
+                // Preserve local version snapshots when remote payload does not carry version history
+                if (merged.Versions.Count == 0 && existing.Versions.Count > 0)
+                {
+                    merged.Versions = existing.Versions.Select(CloneVersion).ToList();
+                    merged.CurrentVersionNumber = Math.Max(merged.CurrentVersionNumber, existing.CurrentVersionNumber);
+                }
+                map[item.Id] = merged;
             }
-            else if (item.UpdatedAtUtc == existing.UpdatedAtUtc)
+            else if (existing.Versions.Count == 0 && item.Versions.Count > 0)
             {
-                if (item.IsDeleted && !existing.IsDeleted)
-                    map[item.Id] = CloneNote(item);
-                else if (item.Content.Length > existing.Content.Length)
-                    map[item.Id] = CloneNote(item);
+                existing.Versions = item.Versions.Select(CloneVersion).ToList();
+                existing.CurrentVersionNumber = Math.Max(existing.CurrentVersionNumber, item.CurrentVersionNumber);
             }
         }
 
@@ -1480,7 +1490,20 @@ public sealed class GitHubNotesSyncService : IDisposable
         CreatedAtUtc = n.CreatedAtUtc,
         UpdatedAtUtc = n.UpdatedAtUtc,
         IsDeleted = n.IsDeleted,
-        RemoteSha = n.RemoteSha
+        RemoteSha = n.RemoteSha,
+        CurrentVersionNumber = n.CurrentVersionNumber > 0 ? n.CurrentVersionNumber : 1,
+        Versions = n.Versions?.Select(CloneVersion).ToList() ?? new List<QuickNoteVersion>()
+    };
+
+    private static QuickNoteVersion CloneVersion(QuickNoteVersion v) => new()
+    {
+        VersionId = v.VersionId,
+        VersionNumber = v.VersionNumber,
+        Title = v.Title,
+        Content = v.Content,
+        CreatedAtUtc = v.CreatedAtUtc,
+        Source = v.Source,
+        Summary = v.Summary
     };
 
     private static string FormatGitHubHttpError(HttpStatusCode code, string owner, string repo) => code switch

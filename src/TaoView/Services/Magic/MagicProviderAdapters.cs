@@ -140,6 +140,22 @@ internal static class MagicProviderAdapters
                 abortTokens = CodexAbortStderrTokens;
                 break;
 
+            case MagicProvider.StepCode:
+                cliArgs.Add("--print");
+                cliArgs.Add("--mode");
+                cliArgs.Add("text");
+                cliArgs.Add("--no-session");
+                cliArgs.Add("--no-tools");
+                cliArgs.Add("--no-extensions");
+                cliArgs.Add("--no-update-check");
+                cliArgs.Add("--non-interactive-approval");
+                cliArgs.Add("deny");
+                cliArgs.Add("--thinking");
+                cliArgs.Add("low");
+                cliArgs.Add("--");
+                cliArgs.Add(prompt);
+                break;
+
             case MagicProvider.Claude:
                 cliArgs.Add("-p");
                 cliArgs.Add("--output-format");
@@ -188,8 +204,15 @@ internal static class MagicProviderAdapters
         }
 
         string fileName;
-        var finalArgs = new List<string>(cliArgs.Count + 2);
-        if (!string.IsNullOrEmpty(cli.UnwrappedNodeExe) && !string.IsNullOrEmpty(cli.UnwrappedNodeEntryScript))
+        var finalArgs = new List<string>(cliArgs.Count + 4);
+        if (cli.IsWslWrapped && !string.IsNullOrEmpty(cli.WslLinuxPath))
+        {
+            fileName = cli.ExecutablePath;
+            finalArgs.Add("--");
+            finalArgs.Add(cli.WslLinuxPath);
+            finalArgs.AddRange(cliArgs);
+        }
+        else if (!string.IsNullOrEmpty(cli.UnwrappedNodeExe) && !string.IsNullOrEmpty(cli.UnwrappedNodeEntryScript))
         {
             fileName = cli.UnwrappedNodeExe;
             finalArgs.Add(cli.UnwrappedNodeEntryScript);
@@ -253,6 +276,7 @@ internal static class MagicProviderAdapters
         {
             MagicProvider.Agy => DecodeAgyEnvelope(rawPayload, out envelopeError),
             MagicProvider.Codex => DecodeTransportOrRaw(rawPayload),
+            MagicProvider.StepCode => rawPayload.Trim(),
             MagicProvider.Claude => DecodeClaudeEnvelope(rawPayload),
             MagicProvider.Gemini => DecodeGeminiEnvelope(rawPayload),
             MagicProvider.OpenCode => DecodeOpenCodeNdjson(rawPayload),
@@ -285,6 +309,56 @@ internal static class MagicProviderAdapters
             return (false, cleaned, true, "该需求超出安全桌面小组件边界");
 
         return (true, cleaned, false, string.Empty);
+    }
+
+    public static (bool Ok, string ReplyText, string Error) ExtractPlainTextReply(
+        MagicProvider provider,
+        string stdout,
+        string? outputFilePath)
+    {
+        string rawPayload = string.Empty;
+
+        if (provider == MagicProvider.Codex && !string.IsNullOrEmpty(outputFilePath))
+        {
+            try
+            {
+                var fi = new FileInfo(outputFilePath);
+                if (fi.Exists && !fi.Attributes.HasFlag(FileAttributes.ReparsePoint) && fi.Length <= 393_216)
+                    rawPayload = File.ReadAllText(outputFilePath, Encoding.UTF8);
+            }
+            catch (Exception ex)
+            {
+                return (false, string.Empty, $"读取输出失败：{ex.Message}");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(rawPayload))
+            rawPayload = stdout ?? string.Empty;
+
+        if (string.IsNullOrWhiteSpace(rawPayload))
+            return (false, string.Empty, "CLI 返回内容为空");
+
+        string? envelopeError = null;
+        string extracted = provider switch
+        {
+            MagicProvider.Agy => DecodeAgyEnvelope(rawPayload, out envelopeError),
+            MagicProvider.Codex => DecodeTransportOrRaw(rawPayload),
+            MagicProvider.StepCode => rawPayload.Trim(),
+            MagicProvider.Claude => DecodeClaudeEnvelope(rawPayload),
+            MagicProvider.Gemini => DecodeGeminiEnvelope(rawPayload),
+            MagicProvider.OpenCode => DecodeOpenCodeNdjson(rawPayload),
+            MagicProvider.Kimi => rawPayload.Trim(),
+            _ => rawPayload.Trim()
+        };
+
+        if (!string.IsNullOrWhiteSpace(envelopeError))
+            return (false, string.Empty, envelopeError);
+
+        string trimmed = (extracted ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+            return (false, string.Empty, "未能解析出回复内容");
+
+        return (true, trimmed, string.Empty);
     }
 
     private static string DecodeAgyEnvelope(string stdout, out string? envelopeError)

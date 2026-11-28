@@ -44,6 +44,7 @@ public sealed class AgentBrandIcon : FrameworkElement
     private static readonly ConcurrentDictionary<MagicProvider, BitmapImage?> BrandBitmaps = new();
     private static readonly DrawingGroup AgyDrawing = BuildAgyDrawing();
     private static readonly DrawingGroup CodexDrawing = BuildCodexDrawing();
+    private static readonly DrawingGroup StepCodeDrawing = BuildStepCodeDrawing();
     private static readonly DrawingGroup ClaudeDrawing = BuildClaudeDrawing();
     private static readonly DrawingGroup GeminiDrawing = BuildGeminiDrawing();
     private static readonly DrawingGroup KimiDrawing = BuildKimiDrawing();
@@ -92,6 +93,7 @@ public sealed class AgentBrandIcon : FrameworkElement
         {
             MagicProvider.Agy => AgyDrawing,
             MagicProvider.Codex => CodexDrawing,
+            MagicProvider.StepCode => StepCodeDrawing,
             MagicProvider.Claude => ClaudeDrawing,
             MagicProvider.Gemini => GeminiDrawing,
             MagicProvider.Kimi => KimiDrawing,
@@ -353,6 +355,33 @@ public sealed class AgentBrandIcon : FrameworkElement
         var cyanDot = new EllipseGeometry(new Point(17.2, 6.8), 1.65, 1.65);
         cyanDot.Freeze();
         g.Children.Add(new GeometryDrawing(FreezeBrush(Color.FromRgb(0x38, 0xBD, 0xF8)), null, cyanDot));
+
+        g.Freeze();
+        return g;
+    }
+
+    private static DrawingGroup BuildStepCodeDrawing()
+    {
+        var g = new DrawingGroup();
+        var bg = new RectangleGeometry(new Rect(2.2, 2.2, 19.6, 19.6), 5.2, 5.2);
+        bg.Freeze();
+        var bgBrush = new LinearGradientBrush(Color.FromRgb(0x0E, 0x2B, 0x2A), Color.FromRgb(0x09, 0x1A, 0x22), new Point(0, 0), new Point(1, 1));
+        bgBrush.Freeze();
+        var bgPen = new Pen(FreezeBrush(Color.FromArgb(0x66, 0x2D, 0xD4, 0xBF)), 1.0);
+        bgPen.Freeze();
+        g.Children.Add(new GeometryDrawing(bgBrush, bgPen, bg));
+
+        var stepPen = new Pen(FreezeBrush(Color.FromRgb(0x3A, 0xE8, 0xC6)), 2.2)
+        {
+            StartLineCap = PenLineCap.Round,
+            EndLineCap = PenLineCap.Round,
+            LineJoin = PenLineJoin.Round
+        };
+        stepPen.Freeze();
+
+        var stair = Geometry.Parse("M 6.2 16.5 L 10.2 16.5 L 10.2 12.2 L 14.2 12.2 L 14.2 7.8 L 18.0 7.8");
+        stair.Freeze();
+        g.Children.Add(new GeometryDrawing(null, stepPen, stair));
 
         g.Freeze();
         return g;

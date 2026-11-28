@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 namespace TaoView.Models;
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
-public enum MagicProvider { Auto, Agy, Codex, Claude, Gemini, OpenCode, Kimi }
+public enum MagicProvider { Auto, Agy, Codex, StepCode, Claude, Gemini, OpenCode, Kimi }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum MagicSize { Square8, Wide17x8, Square17, Tall8x17 }

@@ -289,6 +289,11 @@ public interface INotesService
     void UpdateActiveNoteContent(string content);
     bool DeleteNote(string noteId);
 
+    IReadOnlyList<QuickNoteVersion> GetNoteVersions(string noteId);
+    QuickNoteEntry? ApplyVersionedUpdate(string noteId, string newContent, string source, string summary);
+    QuickNoteEntry? RollbackNoteToVersion(string noteId, string versionId);
+    QuickNoteEntry? SaveManualCheckpoint(string noteId, string? summary = null);
+
     void SaveToken(string? plaintextToken);
     void ClearToken();
     string GetMaskedTokenPreview();

@@ -234,6 +234,7 @@ public sealed class MagicInspectDialog : Window
     {
         MagicProvider.Agy => "Antigravity",
         MagicProvider.Codex => "Codex",
+        MagicProvider.StepCode => "Step Code",
         MagicProvider.Claude => "Claude",
         MagicProvider.Kimi => "Kimi",
         MagicProvider.OpenCode => "OpenCode",
