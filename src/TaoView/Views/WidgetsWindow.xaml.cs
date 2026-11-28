@@ -102,6 +102,7 @@ public partial class WidgetsWindow : Window
     private MorphIcon? _notesSaveIcon;
     private TextBlock? _notesSyncBadgeText;
     private UIElement? _notesCardAnchor;
+    private QuickNotesPreviewWindow? _notesPreviewWindow;
     private bool _isUpdatingNotesBox;
     private bool _hasUnsavedNoteEdits;
     private string _pendingNotesContent = string.Empty;
@@ -408,6 +409,7 @@ public partial class WidgetsWindow : Window
             _magicCreatorPendingNetDraft = null;
         }
         try { _magicStudioWindow?.Close(); } catch { }
+        try { _notesPreviewWindow?.Close(); } catch { }
 
         _services.Config.ConfigChanged -= OnConfigChanged;
         _services.DesktopItems.ItemsChanged -= OnDesktopItemsChanged;
@@ -2888,8 +2890,20 @@ public partial class WidgetsWindow : Window
 
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
 
-        // Right action buttons: "+" (Create New Note) & "三横" (History Drawer) — ButtonBase exempt from card dragging!
+        // Right action buttons: Expand Preview, "+" (Create New Note) & "三横" (History Drawer) — ButtonBase exempt from card dragging!
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        var expandNoteBtn = new Button
+        {
+            Style = (Style)FindResource("TaoTopBarButtonStyle"),
+            Width = 22,
+            Height = 22,
+            Padding = new Thickness(0),
+            Margin = new Thickness(0, 0, 3, 0),
+            ToolTip = "放大预览与编辑（双击标题栏也可打开）",
+            Content = new MorphIcon { IconName = "Maximize2", IconSize = 12, Foreground = SecondaryText }
+        };
+        expandNoteBtn.Click += (_, _) => OpenQuickNotesPreview();
 
         var addNoteBtn = new Button
         {
@@ -2929,12 +2943,27 @@ public partial class WidgetsWindow : Window
                 NotesHistoryPopup.VerticalOffset = -24;
             });
 
+        actions.Children.Add(expandNoteBtn);
         actions.Children.Add(addNoteBtn);
         actions.Children.Add(historyBtn);
         DockPanel.SetDock(actions, Dock.Right);
         header.Children.Add(actions);
 
-        var titleStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var titleStack = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = Brushes.Transparent,
+            ToolTip = "双击放大预览与编辑"
+        };
+        titleStack.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ClickCount == 2)
+            {
+                e.Handled = true;
+                OpenQuickNotesPreview();
+            }
+        };
         _notesSaveIcon = new MorphIcon { IconName = "PenLine", IconSize = 13, Foreground = SecondaryText, Spring = MorphSpring.Snappy, Margin = new Thickness(0, 0, 6, 0) };
         titleStack.Children.Add(_notesSaveIcon);
         titleStack.Children.Add(new TextBlock { Text = "随手便签", FontSize = 12, FontWeight = FontWeights.Medium, Foreground = SecondaryText, VerticalAlignment = VerticalAlignment.Center });
@@ -2997,6 +3026,23 @@ public partial class WidgetsWindow : Window
 
         UpdateNotesSyncBadge(_services.Notes.SyncState);
         return grid;
+    }
+
+    private void OpenQuickNotesPreview()
+    {
+        FlushPendingNotesBeforeSwitch();
+        TaoMotion.ClosePopup(NotesHistoryPopup, NotesHistorySurface, offsetY: 0.0);
+
+        if (_notesPreviewWindow != null && _notesPreviewWindow.IsLoaded)
+        {
+            _notesPreviewWindow.BringToFrontAndFocus();
+            return;
+        }
+
+        _notesPreviewWindow = new QuickNotesPreviewWindow(_services);
+        _notesPreviewWindow.Closed += (_, _) => _notesPreviewWindow = null;
+        _notesPreviewWindow.Show();
+        _notesPreviewWindow.Activate();
     }
 
     private void FlushPendingNotesBeforeSwitch()

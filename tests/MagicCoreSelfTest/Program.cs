@@ -2458,6 +2458,33 @@ try
             merged.All(m => m.ItemKey != "x:live-18"));
     }
 
+    // 25. QuickNotes Expanded Preview Helper (code blocks, safe URLs, caret line, stats)
+    {
+        string mdSample =
+            "待办清单：看文档 https://github.com/ra1nzzz/TaoView 即可\n" +
+            "\n" +
+            "```bash\n" +
+            "dotnet build -c Release\n" +
+            "git status\n" +
+            "```\n" +
+            "危险链接 javascript:alert(1) 不应提取\n";
+        var blocks = TaoView.Views.QuickNotesPreviewHelper.BuildCopyBlocks(mdSample);
+        var stats = TaoView.Views.QuickNotesPreviewHelper.ComputeStats(mdSample);
+        string caretLine = TaoView.Views.QuickNotesPreviewHelper.GetLineAtCaret("first\nsecond line\nthird", 8);
+        Check("QuickNotesPreviewHelper parses fenced code blocks, safe http URLs & blocks javascript: links",
+            blocks.Count == 3 &&
+            !blocks[0].IsCodeBlock &&
+            blocks[0].FirstHttpUrl == "https://github.com/ra1nzzz/TaoView" &&
+            blocks[1].IsCodeBlock &&
+            blocks[1].Text.Contains("dotnet build -c Release") &&
+            blocks[1].Text.Contains("git status") &&
+            !blocks[2].IsCodeBlock &&
+            blocks[2].FirstHttpUrl is null &&
+            stats.CharCount == mdSample.Length &&
+            stats.LineCount == 8 &&
+            caretLine == "second line");
+    }
+
     widgetService.Dispose();
     agentService.Dispose();
 }

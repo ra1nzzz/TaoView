@@ -1,0 +1,351 @@
+<Window x:Class="TaoView.Views.QuickNotesPreviewWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:TaoView.Controls"
+        Title="随手便签 · 放大预览与编辑"
+        Width="800" Height="560"
+        MinWidth="540" MinHeight="380"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="CanResize"
+        ShowInTaskbar="True"
+        WindowStartupLocation="CenterScreen"
+        FontFamily="{StaticResource TaoFontFamily}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        PreviewKeyDown="Window_PreviewKeyDown">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0"
+                      CornerRadius="16"
+                      GlassFrameThickness="0"
+                      ResizeBorderThickness="7"
+                      UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+
+    <Border x:Name="RootSurface"
+            Margin="10"
+            CornerRadius="16"
+            Background="#F214151A"
+            BorderBrush="#38FFFFFF"
+            BorderThickness="1"
+            Effect="{StaticResource TaoPopupShadow}"
+            RenderTransformOrigin="0.5,0.5">
+        <Grid ClipToBounds="True">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="48" />
+                <RowDefinition Height="1" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="1" />
+                <RowDefinition Height="34" />
+            </Grid.RowDefinitions>
+
+            <!-- Specular top hairline -->
+            <Border Grid.Row="0" Height="1" VerticalAlignment="Top" Margin="16,0"
+                    Background="{StaticResource TaoSpecularTopHighlightBrush}" IsHitTestVisible="False" />
+
+            <!-- Row 0: Header Bar -->
+            <Grid Grid.Row="0" Background="Transparent" Margin="12,0,10,0"
+                  MouseLeftButtonDown="Header_MouseLeftButtonDown">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Left: Sidebar Toggle + Save Morph Icon + Title & Timestamp -->
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="BtnToggleSidebar"
+                            Style="{StaticResource TaoTopBarButtonStyle}"
+                            Width="28" Height="28" Padding="0" Margin="0,0,8,0"
+                            ToolTip="展开/收起历史便签栏"
+                            Click="BtnToggleSidebar_Click">
+                        <controls:MorphIcon IconName="PanelLeft" IconSize="14" Foreground="#D8FFFFFF" />
+                    </Button>
+
+                    <controls:MorphIcon x:Name="HeaderSaveIcon"
+                                        IconName="PenLine" IconSize="14.5"
+                                        Foreground="#59A4FF" Spring="Snappy"
+                                        Margin="0,0,8,0" VerticalAlignment="Center" />
+
+                    <StackPanel VerticalAlignment="Center" MaxWidth="260">
+                        <TextBlock x:Name="HeaderTitleText"
+                                   Text="随手便签"
+                                   FontSize="13.5" FontWeight="SemiBold"
+                                   Foreground="#FFFFFFFF"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="HeaderMetaText"
+                                   Text="自动保存"
+                                   FontSize="10.5"
+                                   Foreground="#80FFFFFF"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- Right: Mode Toggle + Copy + Font Size + Pin + Sync + Close -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <!-- Edit / Quick-Copy Segmented Switch -->
+                    <Border CornerRadius="8" Background="#16FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1"
+                            Padding="2" Margin="0,0,8,0" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="BtnModeEdit"
+                                    Content="编辑"
+                                    Height="24" Padding="10,0" FontSize="11.5"
+                                    Style="{StaticResource TaoTopBarButtonStyle}"
+                                    ToolTip="大窗口自由编辑（Ctrl+F 查找，Ctrl+S 立即保存）"
+                                    Click="BtnModeEdit_Click" />
+                            <Button x:Name="BtnModeCopy"
+                                    Content="速抄"
+                                    Height="24" Padding="10,0" FontSize="11.5"
+                                    Style="{StaticResource TaoTopBarButtonStyle}"
+                                    ToolTip="按行/代码块拆卡，单击任意行一键复制，双击回编辑"
+                                    Click="BtnModeCopy_Click" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Primary Copy Button -->
+                    <Button x:Name="BtnCopyMain"
+                            Style="{StaticResource TaoPrimaryButtonStyle}"
+                            Height="28" Padding="10,0" Margin="0,0,6,0"
+                            ToolTip="复制全文或当前选中内容（Ctrl+Shift+C）"
+                            Click="BtnCopyMain_Click">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <controls:MorphIcon x:Name="CopyBtnIcon" IconName="Copy" IconSize="12.5" Foreground="#FFFFFFFF" Margin="0,0,5,0" />
+                            <TextBlock x:Name="CopyBtnLabel" Text="复制全文" FontSize="11.5" FontWeight="Medium" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
+                    <!-- Font Size Stepper -->
+                    <Border CornerRadius="8" Background="#12FFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1"
+                            Padding="1" Margin="0,0,6,0" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="BtnFontDown" Content="A-" Width="26" Height="24" Padding="0" FontSize="11"
+                                    Style="{StaticResource TaoTopBarButtonStyle}"
+                                    ToolTip="缩小字号（Ctrl + 滚轮）" Click="BtnFontDown_Click" />
+                            <Button x:Name="BtnFontUp" Content="A+" Width="26" Height="24" Padding="0" FontSize="11"
+                                    Style="{StaticResource TaoTopBarButtonStyle}"
+                                    ToolTip="放大字号（Ctrl + 滚轮）" Click="BtnFontUp_Click" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Pin Topmost -->
+                    <Button x:Name="BtnPin"
+                            Style="{StaticResource TaoTopBarButtonStyle}"
+                            Width="28" Height="28" Padding="0" Margin="0,0,4,0"
+                            ToolTip="置顶浮窗（方便对照编辑和复制）"
+                            Click="BtnPin_Click">
+                        <controls:MorphIcon x:Name="PinIcon" IconName="Pin" IconSize="13.5" Foreground="#B3FFFFFF" />
+                    </Button>
+
+                    <!-- Manual GitHub Sync -->
+                    <Button x:Name="BtnSync"
+                            Style="{StaticResource TaoTopBarButtonStyle}"
+                            Width="28" Height="28" Padding="0" Margin="0,0,4,0"
+                            ToolTip="立即同步至 GitHub 私有仓库"
+                            Click="BtnSync_Click">
+                        <controls:MorphIcon x:Name="SyncIcon" IconName="RefreshCw" IconSize="13" Foreground="#B3FFFFFF" />
+                    </Button>
+
+                    <!-- Close -->
+                    <Button Style="{StaticResource TaoCloseButtonStyle}"
+                            Width="28" Height="28" Padding="0"
+                            ToolTip="关闭预览（Esc）"
+                            Click="BtnClose_Click">
+                        <controls:MorphIcon IconName="X" IconSize="12.5" Foreground="#FFFFFFFF" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <Border Grid.Row="1" Background="#1AFFFFFF" />
+
+            <!-- Row 2: Main Split Body -->
+            <Grid Grid.Row="2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="SidebarColumn" Width="216" />
+                    <ColumnDefinition x:Name="SidebarSepColumn" Width="1" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Left History Sidebar -->
+                <Grid x:Name="SidebarPanel" Grid.Column="0" Background="#0DFFFFFF">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Search + New Note -->
+                    <Grid Grid.Row="0" Margin="10,10,10,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border Grid.Column="0" CornerRadius="8" Background="#14FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" Height="30">
+                            <Grid>
+                                <controls:MorphIcon IconName="Search" IconSize="12" Foreground="#73FFFFFF"
+                                                    HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0"
+                                                    IsHitTestVisible="False" />
+                                <TextBlock x:Name="SidebarSearchPlaceholder"
+                                           Text="搜索便签…" FontSize="11.5" Foreground="#66FFFFFF"
+                                           VerticalAlignment="Center" Margin="26,0,8,0"
+                                           IsHitTestVisible="False" />
+                                <TextBox x:Name="SidebarSearchBox"
+                                         Background="Transparent" BorderThickness="0"
+                                         Foreground="#FFFFFFFF" CaretBrush="#3D7FFF"
+                                         FontSize="11.5" VerticalContentAlignment="Center"
+                                         Padding="24,0,8,0"
+                                         TextChanged="SidebarSearchBox_TextChanged" />
+                            </Grid>
+                        </Border>
+
+                        <Button Grid.Column="1"
+                                Style="{StaticResource TaoTopBarButtonStyle}"
+                                Width="30" Height="30" Padding="0" Margin="6,0,0,0"
+                                ToolTip="新建便签（Ctrl+N）"
+                                Click="BtnNewNote_Click">
+                            <controls:MorphIcon IconName="Plus" IconSize="14" Foreground="#FFFFFFFF" />
+                        </Button>
+                    </Grid>
+
+                    <ScrollViewer Grid.Row="1"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  Padding="8,0,8,10">
+                        <StackPanel x:Name="HistoryListPanel" />
+                    </ScrollViewer>
+                </Grid>
+
+                <Border x:Name="SidebarSeparator" Grid.Column="1" Background="#18FFFFFF" />
+
+                <!-- Right Content Pane -->
+                <Grid Grid.Column="2" Margin="12,10,12,10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Inline Find Bar (Ctrl+F) -->
+                    <Border x:Name="FindBar" Grid.Row="0" Visibility="Collapsed"
+                            CornerRadius="10" Background="#1CFFFFFF" BorderBrush="#2CFFFFFF" BorderThickness="1"
+                            Padding="10,6" Margin="0,0,0,8">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid Grid.Column="0">
+                                <controls:MorphIcon IconName="Search" IconSize="12.5" Foreground="#88FFFFFF"
+                                                    HorizontalAlignment="Left" VerticalAlignment="Center" Margin="2,0,0,0"
+                                                    IsHitTestVisible="False" />
+                                <TextBlock x:Name="FindPlaceholder" Text="在当前便签中查找… (Enter 下一个)"
+                                           FontSize="12" Foreground="#66FFFFFF" VerticalAlignment="Center" Margin="22,0,0,0"
+                                           IsHitTestVisible="False" />
+                                <TextBox x:Name="FindInputBox"
+                                         Background="Transparent" BorderThickness="0"
+                                         Foreground="#FFFFFFFF" CaretBrush="#3D7FFF"
+                                         FontSize="12" Padding="20,0,6,0" VerticalContentAlignment="Center"
+                                         TextChanged="FindInputBox_TextChanged"
+                                         KeyDown="FindInputBox_KeyDown" />
+                            </Grid>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="FindCountText" Text="" FontSize="11" Foreground="#99FFFFFF"
+                                           VerticalAlignment="Center" Margin="6,0,8,0" Typography.NumeralAlignment="Tabular" />
+                                <Button Style="{StaticResource TaoTopBarButtonStyle}" Width="24" Height="24" Padding="0" Margin="0,0,2,0"
+                                        ToolTip="上一个匹配（Shift+Enter）" Click="BtnFindPrev_Click">
+                                    <controls:MorphIcon IconName="ChevronUp" IconSize="12" Foreground="#D8FFFFFF" />
+                                </Button>
+                                <Button Style="{StaticResource TaoTopBarButtonStyle}" Width="24" Height="24" Padding="0" Margin="0,0,4,0"
+                                        ToolTip="下一个匹配（Enter）" Click="BtnFindNext_Click">
+                                    <controls:MorphIcon IconName="ChevronDown" IconSize="12" Foreground="#D8FFFFFF" />
+                                </Button>
+                                <Button Style="{StaticResource TaoTopBarButtonStyle}" Width="24" Height="24" Padding="0"
+                                        ToolTip="关闭查找" Click="BtnFindClose_Click">
+                                    <controls:MorphIcon IconName="X" IconSize="11.5" Foreground="#B3FFFFFF" />
+                                </Button>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- Mode 1: Large Comfortable Editor -->
+                    <Border x:Name="EditorContainer" Grid.Row="1"
+                            CornerRadius="12" Background="#28000000" BorderBrush="#1CFFFFFF" BorderThickness="1"
+                            PreviewMouseWheel="ContentArea_PreviewMouseWheel">
+                        <Grid>
+                            <TextBlock x:Name="EditorPlaceholder"
+                                       Text="在这里自由编辑长文、命令或灵感片段…&#x0a;&#x0a;小技巧：切换到右上角「速抄」模式，可按行或代码块一键单击复制。"
+                                       FontSize="14" LineHeight="23"
+                                       Foreground="#55FFFFFF"
+                                       Margin="18,15,18,15"
+                                       TextWrapping="Wrap"
+                                       IsHitTestVisible="False" />
+
+                            <TextBox x:Name="NoteEditor"
+                                     AcceptsReturn="True"
+                                     AcceptsTab="True"
+                                     TextWrapping="Wrap"
+                                     Background="Transparent"
+                                     BorderThickness="0"
+                                     Foreground="#F2FFFFFF"
+                                     CaretBrush="#59A4FF"
+                                     SelectionBrush="#773D7FFF"
+                                     FontSize="15"
+                                     Padding="16,13,16,13"
+                                     VerticalScrollBarVisibility="Auto"
+                                     HorizontalScrollBarVisibility="Disabled"
+                                     TextChanged="NoteEditor_TextChanged"
+                                     SelectionChanged="NoteEditor_SelectionChanged">
+                                <TextBox.ContextMenu>
+                                    <ContextMenu Style="{StaticResource TaoContextMenuStyle}">
+                                        <MenuItem Header="复制选中" Style="{StaticResource TaoMenuItemStyle}" Click="MenuCopySelection_Click" />
+                                        <MenuItem Header="复制当前行" Style="{StaticResource TaoMenuItemStyle}" Click="MenuCopyCurrentLine_Click" />
+                                        <MenuItem Header="复制全文 (Ctrl+Shift+C)" Style="{StaticResource TaoMenuItemStyle}" Click="BtnCopyMain_Click" />
+                                        <Separator Style="{StaticResource TaoMenuSeparatorStyle}" />
+                                        <MenuItem Header="粘贴纯文本" Style="{StaticResource TaoMenuItemStyle}" Click="MenuPastePlain_Click" />
+                                        <MenuItem Header="全选 (Ctrl+A)" Style="{StaticResource TaoMenuItemStyle}" Click="MenuSelectAll_Click" />
+                                    </ContextMenu>
+                                </TextBox.ContextMenu>
+                            </TextBox>
+                        </Grid>
+                    </Border>
+
+                    <!-- Mode 2: Quick-Copy Interactive Card Preview -->
+                    <Border x:Name="QuickCopyContainer" Grid.Row="1" Visibility="Collapsed"
+                            CornerRadius="12" Background="#22000000" BorderBrush="#1CFFFFFF" BorderThickness="1"
+                            PreviewMouseWheel="ContentArea_PreviewMouseWheel">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="12,10">
+                            <StackPanel x:Name="QuickCopyListPanel" />
+                        </ScrollViewer>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <Border Grid.Row="3" Background="#18FFFFFF" />
+
+            <!-- Row 4: Footer Status Bar -->
+            <Grid Grid.Row="4" Margin="14,0,14,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="StatsText"
+                               Text="0 字 · 0 行"
+                               FontSize="11" Foreground="#88FFFFFF"
+                               VerticalAlignment="Center"
+                               Typography.NumeralAlignment="Tabular" />
+                    <TextBlock Text=" · " FontSize="11" Foreground="#44FFFFFF" VerticalAlignment="Center" />
+                    <TextBlock x:Name="FooterSyncText"
+                               Text="本地自动保存"
+                               FontSize="11" Foreground="#88FFFFFF"
+                               VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+
+                <TextBlock Grid.Column="1"
+                           Text="Esc 关闭 · Ctrl+Shift+C 复制全文 · Ctrl+F 查找"
+                           FontSize="10.5" Foreground="#59FFFFFF"
+                           VerticalAlignment="Center" />
+            </Grid>
+        </Grid>
+    </Border>
+</Window>
