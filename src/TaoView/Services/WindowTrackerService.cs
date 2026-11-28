@@ -17,7 +17,10 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
     private readonly IIconExtractor _iconExtractor;
     private readonly IGenieService _genie;
     private readonly Action<SettingsTab> _openSettingsAction;
+    private readonly ITrayBridge? _trayBridge;
+    private readonly Func<DisplayInfo>? _primaryDisplayProvider;
     private readonly System.Threading.Timer _pollTimer;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _inFlightPinActivations = new(StringComparer.OrdinalIgnoreCase);
     private int _refreshing;
 
     private IReadOnlyList<WindowItem> _runningWindows = Array.Empty<WindowItem>();
@@ -31,13 +34,17 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
         IWindowEnumerator enumerator,
         IIconExtractor iconExtractor,
         IGenieService genie,
-        Action<SettingsTab> openSettingsAction)
+        Action<SettingsTab> openSettingsAction,
+        ITrayBridge? trayBridge = null,
+        Func<DisplayInfo>? primaryDisplayProvider = null)
     {
         _config = config;
         _enumerator = enumerator;
         _iconExtractor = iconExtractor;
         _genie = genie;
         _openSettingsAction = openSettingsAction;
+        _trayBridge = trayBridge;
+        _primaryDisplayProvider = primaryDisplayProvider;
 
         _pollTimer = new System.Threading.Timer(_ => RefreshNow(), null, 200, 1500);
     }
@@ -114,6 +121,221 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
             _enumerator.FocusWindow(hwnd);
             Task.Delay(120).ContinueWith(_ => RefreshNow());
         }
+    }
+
+    public bool IsWindowAliveAndVisible(nint hwnd) => _enumerator.IsWindowAliveAndVisible(hwnd);
+
+    public void ActivateOrToggleWindowGroup(IReadOnlyList<nint> hwnds, Rect? dockIconScreenRectDip = null)
+    {
+        if (hwnds is null || hwnds.Count == 0) return;
+
+        var aliveHwnds = hwnds.Where(h => _enumerator.IsWindowAliveAndVisible(h)).Distinct().ToList();
+        if (aliveHwnds.Count == 0) return;
+
+        var snapshot = _runningWindows;
+        var groupItems = new List<WindowItem>(aliveHwnds.Count);
+        foreach (nint h in aliveHwnds)
+        {
+            var found = snapshot.FirstOrDefault(w => w.Hwnd == h);
+            if (found is not null)
+                groupItems.Add(found);
+            else
+                groupItems.Add(new WindowItem { Hwnd = h });
+        }
+
+        nint fgHwnd = _enumerator.GetForegroundWindowInfo().Hwnd;
+        var decision = DockActivationPolicy.ChooseMultiWindowAction(groupItems, fgHwnd);
+        switch (decision.Kind)
+        {
+            case DockWindowGroupActionKind.Minimize:
+                MinimizeWindow(decision.TargetHwnd, dockIconScreenRectDip);
+                break;
+            case DockWindowGroupActionKind.Restore:
+                RestoreWindow(decision.TargetHwnd, dockIconScreenRectDip);
+                break;
+            case DockWindowGroupActionKind.Activate:
+                _enumerator.FocusWindow(decision.TargetHwnd);
+                Task.Delay(120).ContinueWith(_ => RefreshNow());
+                break;
+        }
+    }
+
+    public bool HasRunningBackgroundProcess(PinnedAppItem pinned)
+    {
+        if (pinned is null || DockActivationPolicy.IsMultiWindowOrShellApp(pinned))
+            return false;
+        return FindRunningProcessIdsForPin(pinned).Count > 0;
+    }
+
+    public void ActivateOrLaunchPinnedApp(PinnedAppItem pinned, Rect? dockIconScreenRectDip = null)
+    {
+        if (pinned is null || string.IsNullOrWhiteSpace(pinned.ExecutablePath)) return;
+
+        string pinKey = !string.IsNullOrWhiteSpace(pinned.Id) ? pinned.Id : pinned.ExecutablePath;
+        if (!_inFlightPinActivations.TryAdd(pinKey, 0))
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                // 1. Live visible window check (eliminates 1.5s poll staleness)
+                var liveVisible = _enumerator.EnumerateVisibleWindows(_config.Current.Dock.PinnedApps);
+                var matchedVisible = liveVisible.Where(w => WindowIdentityHelper.IsPinnedAppMatch(pinned, w)).ToList();
+                if (matchedVisible.Count > 0)
+                {
+                    var fg = _enumerator.GetForegroundWindowInfo().Hwnd;
+                    var action = DockActivationPolicy.ChooseMultiWindowAction(matchedVisible, fg);
+                    var dispatcher = System.Windows.Application.Current?.Dispatcher;
+                    Action runUi = () =>
+                    {
+                        switch (action.Kind)
+                        {
+                            case DockWindowGroupActionKind.Minimize:
+                                MinimizeWindow(action.TargetHwnd, dockIconScreenRectDip);
+                                break;
+                            case DockWindowGroupActionKind.Restore:
+                                RestoreWindow(action.TargetHwnd, dockIconScreenRectDip);
+                                break;
+                            case DockWindowGroupActionKind.Activate:
+                                _enumerator.FocusWindow(action.TargetHwnd);
+                                break;
+                        }
+                    };
+                    if (dispatcher is not null) dispatcher.BeginInvoke(runUi);
+                    else runUi();
+                    Thread.Sleep(120);
+                    RefreshNow();
+                    return;
+                }
+
+                // 2. Multi-window / shell / browser apps always open a new window when 0 windows are visible
+                if (DockActivationPolicy.IsMultiWindowOrShellApp(pinned))
+                {
+                    LaunchApp(pinned.ExecutablePath, pinned.Arguments);
+                    return;
+                }
+
+                // 3. Check if a matching process is ALREADY running (minimized to tray / background)
+                var runningPids = FindRunningProcessIdsForPin(pinned);
+                if (runningPids.Count == 0)
+                {
+                    LaunchApp(pinned.ExecutablePath, pinned.Arguments);
+                    return;
+                }
+
+                var aliases = DockActivationPolicy.GetEquivalentProcessNames(pinned);
+                var localizedHints = DockActivationPolicy.BuildLocalizedHints(pinned);
+
+                // 3a. Preferred wake path: invoke the app's real native System Tray icon via UIA (alpha=0 invisible, 0% taskbar flash!)
+                bool trayInvoked = false;
+                if (_trayBridge is not null)
+                {
+                    var display = _primaryDisplayProvider?.Invoke() ?? DisplayHelper.GetPrimaryDisplay();
+                    trayInvoked = _trayBridge.TryActivateTrayIconForApp(
+                        item => DockActivationPolicy.MatchesRealTrayItem(pinned, aliases, localizedHints, item),
+                        display);
+
+                    if (trayInvoked)
+                    {
+                        // Wait briefly for the woken window to surface and focus it cleanly
+                        for (int i = 0; i < 9; i++)
+                        {
+                            Thread.Sleep(50);
+                            var afterTray = _enumerator.EnumerateVisibleWindows(_config.Current.Dock.PinnedApps);
+                            var woke = afterTray.FirstOrDefault(w => WindowIdentityHelper.IsPinnedAppMatch(pinned, w));
+                            if (woke is not null)
+                            {
+                                _enumerator.FocusWindow(woke.Hwnd);
+                                RefreshNow();
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                // 3b. Fallback wake path: restore a high-confidence hidden top-level main window directly
+                bool hiddenRestored = false;
+                nint hiddenHwnd = _enumerator.FindHiddenRestorableWindowForPids(runningPids, localizedHints);
+                if (hiddenHwnd != 0)
+                {
+                    hiddenRestored = _enumerator.RevealHiddenWindow(hiddenHwnd);
+                    if (hiddenRestored)
+                    {
+                        Thread.Sleep(120);
+                        RefreshNow();
+                        return;
+                    }
+                }
+
+                // 3c. Safety gate: NEVER blindly launch a second Weixin/WeChat/QQ/tray-resident instance (prevents new login window!)
+                if (DockActivationPolicy.ShouldFallbackLaunchWhenProcessRunning(pinned, trayInvoked, hiddenRestored))
+                {
+                    LaunchApp(pinned.ExecutablePath, pinned.Arguments);
+                }
+                else
+                {
+                    RefreshNow();
+                }
+            }
+            catch { }
+            finally
+            {
+                // Short cooldown prevents accidental double-click from racing with tray wake-up
+                Thread.Sleep(260);
+                _inFlightPinActivations.TryRemove(pinKey, out _);
+            }
+        });
+    }
+
+    private static List<int> FindRunningProcessIdsForPin(PinnedAppItem pinned)
+    {
+        var pids = new List<int>();
+        int selfPid = Environment.ProcessId;
+        try
+        {
+            foreach (var proc in Process.GetProcesses())
+            {
+                try
+                {
+                    if (proc.Id == selfPid) continue;
+                    string? exePath = TryGetProcessImagePathSafe(proc.Id);
+                    if (DockActivationPolicy.MatchesRunningProcess(pinned, proc.ProcessName, exePath))
+                    {
+                        pids.Add(proc.Id);
+                    }
+                }
+                catch { }
+                finally { proc.Dispose(); }
+            }
+        }
+        catch { }
+        return pids;
+    }
+
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool QueryFullProcessImageNameW(nint hProcess, uint dwFlags, System.Text.StringBuilder lpExeName, ref uint lpdwSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(nint hObject);
+
+    private static string? TryGetProcessImagePathSafe(int pid)
+    {
+        nint h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, unchecked((uint)pid));
+        if (h == 0) return null;
+        try
+        {
+            var sb = new System.Text.StringBuilder(520);
+            uint len = (uint)sb.Capacity;
+            return QueryFullProcessImageNameW(h, 0, sb, ref len) ? sb.ToString() : null;
+        }
+        catch { return null; }
+        finally { CloseHandle(h); }
     }
 
     public void MinimizeWindow(nint hwnd, Rect? dockIconScreenRectDip = null)

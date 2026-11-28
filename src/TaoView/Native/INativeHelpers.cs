@@ -58,6 +58,7 @@ public interface ITrayBridge
     bool IsNativeOverflowVisible();
     IReadOnlyList<SystemTrayItem> EnumerateTrayItems(bool includeOverflow, DisplayInfo primaryDisplay);
     bool LeftClickTrayItem(string itemId, DisplayInfo primaryDisplay);
+    bool TryActivateTrayIconForApp(Func<SystemTrayItem, bool> matcher, DisplayInfo primaryDisplay);
     bool RightClickTrayItem(string itemId, System.Windows.Point screenDip, DisplayInfo primaryDisplay);
     bool ToggleNativeOverflowFlyout(Rect anchorButtonScreenDip, DisplayInfo primaryDisplay);
     ulong ComputeTrayVisualHash();
@@ -70,6 +71,9 @@ public interface IWindowEnumerator
     bool MinimizeWindow(nint hwnd);
     bool RestoreWindow(nint hwnd);
     bool CloseWindow(nint hwnd);
+    bool IsWindowAliveAndVisible(nint hwnd);
+    nint FindHiddenRestorableWindowForPids(IReadOnlyCollection<int> pids, IReadOnlyList<string> titleHints);
+    bool RevealHiddenWindow(nint hwnd);
     bool IsForegroundFullscreen(DisplayInfo primary);
     bool IsAnyWindowMaximized(DisplayInfo primary);
     bool IsAnyWindowOverlappingRect(Rect dipRect, DisplayInfo primary, nint ignoreHwnd);

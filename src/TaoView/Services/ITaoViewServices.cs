@@ -105,6 +105,10 @@ public interface IWindowTrackerService
     event Action<IReadOnlyList<WindowItem>>? WindowsChanged;
     void RefreshNow();
     void ActivateOrToggleWindow(nint hwnd, Rect? dockIconScreenRectDip = null);
+    void ActivateOrToggleWindowGroup(IReadOnlyList<nint> hwnds, Rect? dockIconScreenRectDip = null);
+    void ActivateOrLaunchPinnedApp(PinnedAppItem pinned, Rect? dockIconScreenRectDip = null);
+    bool HasRunningBackgroundProcess(PinnedAppItem pinned);
+    bool IsWindowAliveAndVisible(nint hwnd);
     void MinimizeWindow(nint hwnd, Rect? dockIconScreenRectDip = null);
     void RestoreWindow(nint hwnd, Rect? dockIconScreenRectDip = null);
     void CloseWindow(nint hwnd);

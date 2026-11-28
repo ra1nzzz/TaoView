@@ -115,7 +115,9 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
             _windowEnumerator,
             _iconExtractor,
             _genieService,
-            tab => _shellCoordinator.OpenSettings(tab));
+            tab => _shellCoordinator.OpenSettings(tab),
+            _trayBridge,
+            primaryProvider);
 
         _desktopItemsService = new DesktopItemsService(_configService, _iconExtractor);
         _systemMonitorService = new SystemMonitorService(_configService, _metricsCollector, _windowEnumerator);

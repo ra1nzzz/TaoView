@@ -111,6 +111,12 @@ public sealed class WindowEnumerator : IWindowEnumerator
     private static extern bool ShowWindowAsync(nint hWnd, int nCmdShow);
 
     [DllImport("user32.dll")]
+    private static extern bool ShowWindow(nint hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(nint hWnd);
+
+    [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(nint hWnd);
 
     [DllImport("user32.dll")]
@@ -250,6 +256,120 @@ public sealed class WindowEnumerator : IWindowEnumerator
     {
         if (hwnd == 0 || !IsWindow(hwnd)) return false;
         return PostMessageW(hwnd, Win32Constants.WM_CLOSE, 0, 0);
+    }
+
+    public bool IsWindowAliveAndVisible(nint hwnd)
+    {
+        if (hwnd == 0 || !IsWindow(hwnd)) return false;
+        return IsWindowVisible(hwnd);
+    }
+
+    private static readonly HashSet<string> HiddenHelperClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "IME", "MSCTFIME UI", "Default IME", "GDI+ Hook Window Class",
+        "OleMainThreadWndClass", "CicMarshalWndClass", "Chrome_MessageWindow",
+        "TrayIconMessageWindow", "DummyDWMListenerWindow", "Qt5QWindowToolSaveBits",
+        "Qt6QWindowToolSaveBits", "QToolTip", "tooltips_class32", "Static", "Button"
+    };
+
+    private static readonly HashSet<string> PreferredMainWindowClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "WeChatMainWndForPC", "mmui::MainWindow", "Qt51514QWindowIcon",
+        "TXGuiFoundation", "Chrome_WidgetWin_1"
+    };
+
+    public nint FindHiddenRestorableWindowForPids(IReadOnlyCollection<int> pids, IReadOnlyList<string> titleHints)
+    {
+        if (pids is null || pids.Count == 0) return 0;
+        var pidSet = pids is HashSet<int> hs ? hs : new HashSet<int>(pids);
+
+        nint bestHwnd = 0;
+        int bestScore = int.MinValue;
+
+        EnumWindows((hwnd, _) =>
+        {
+            if (IsWindowVisible(hwnd)) return true;
+
+            GetWindowThreadProcessId(hwnd, out uint rawPid);
+            int pid = unchecked((int)rawPid);
+            if (!pidSet.Contains(pid)) return true;
+
+            string cls = GetWindowClass(hwnd);
+            if (string.IsNullOrEmpty(cls) || IgnoredClasses.Contains(cls) || HiddenHelperClasses.Contains(cls))
+                return true;
+
+            long style = GetWindowLongPtrW(hwnd, Win32Constants.GWL_STYLE).ToInt64();
+            if ((style & 0x40000000L) != 0) return true; // WS_CHILD
+
+            long exStyle = GetWindowLongPtrW(hwnd, Win32Constants.GWL_EXSTYLE).ToInt64();
+            if ((exStyle & Win32Constants.WS_EX_TOOLWINDOW) != 0) return true;
+
+            bool isAppWindow = (exStyle & Win32Constants.WS_EX_APPWINDOW) != 0;
+            nint owner = GetWindow(hwnd, 4); // GW_OWNER
+            if (!isAppWindow && owner != 0) return true;
+
+            string title = GetWindowTitle(hwnd);
+            bool hasTitle = !string.IsNullOrWhiteSpace(title);
+            bool preferredClass = PreferredMainWindowClasses.Contains(cls);
+
+            // Require realistic main-window bounds (check normal placement if currently iconic)
+            int w = 0, h = 0;
+            if (GetWindowRect(hwnd, out RECT rc) && rc.Width > 0 && rc.Height > 0 && !IsIconic(hwnd))
+            {
+                w = rc.Width;
+                h = rc.Height;
+            }
+            else
+            {
+                var wp = new WINDOWPLACEMENT { length = (uint)Marshal.SizeOf<WINDOWPLACEMENT>() };
+                if (GetWindowPlacement(hwnd, ref wp))
+                {
+                    w = wp.rcNormalPosition.Width;
+                    h = wp.rcNormalPosition.Height;
+                }
+            }
+
+            if (w < 240 || h < 160) return true;
+            if (!hasTitle && !preferredClass) return true;
+
+            int score = Math.Min(w * h / 1000, 1000);
+            if (preferredClass) score += 2000;
+            if (isAppWindow) score += 400;
+            if (hasTitle) score += 600;
+            if (hasTitle && titleHints is not null)
+            {
+                foreach (string hint in titleHints)
+                {
+                    if (!string.IsNullOrWhiteSpace(hint) &&
+                        title.Contains(hint, StringComparison.OrdinalIgnoreCase))
+                    {
+                        score += 1500;
+                        break;
+                    }
+                }
+            }
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestHwnd = hwnd;
+            }
+            return true;
+        }, 0);
+
+        return bestHwnd;
+    }
+
+    public bool RevealHiddenWindow(nint hwnd)
+    {
+        if (hwnd == 0 || !IsWindow(hwnd)) return false;
+        ShowWindow(hwnd, Win32Constants.SW_SHOW);
+        if (IsIconic(hwnd))
+        {
+            ShowWindow(hwnd, Win32Constants.SW_RESTORE);
+        }
+        BringWindowToTop(hwnd);
+        return SetForegroundWindow(hwnd);
     }
 
     public bool IsForegroundFullscreen(DisplayInfo primary)

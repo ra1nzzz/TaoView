@@ -2535,6 +2535,41 @@ try
             versionsAfterRollback[0].Source == "rollback");
     }
 
+    // 27. Dock Smart Activation Policy (Weixin/WeChat tray wake, alias matching, multi-window cycling)
+    {
+        var weixinPin = new PinnedAppItem { Id = "pin-wx", Name = "Weixin", ExecutablePath = @"C:\Program Files\Tencent\Weixin\Weixin.exe", Kind = PinnedItemKind.App };
+        var edgePin = new PinnedAppItem { Id = "pin-edge", Name = "Microsoft Edge", ExecutablePath = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", Kind = PinnedItemKind.App };
+        var discordPin = new PinnedAppItem { Id = "pin-dc", Name = "Discord", ExecutablePath = @"C:\Users\u\AppData\Local\Discord\Update.exe", Arguments = "--processStart Discord.exe", Kind = PinnedItemKind.App };
+
+        var wxAliases = DockActivationPolicy.GetEquivalentProcessNames(weixinPin);
+        var wxHints = DockActivationPolicy.BuildLocalizedHints(weixinPin);
+        var realTrayWx = new SystemTrayItem { Id = "overflow:2:微信", Tooltip = "微信", DisplayName = "微信", ProcessName = "Weixin", ExecutablePath = @"C:\Program Files\Tencent\Weixin\Weixin.exe" };
+        var regFallbackWx = new SystemTrayItem { Id = "reg:0:Weixin", Tooltip = "微信", DisplayName = "微信", ProcessName = "Weixin", ExecutablePath = @"C:\Program Files\Tencent\Weixin\Weixin.exe" };
+
+        Check("DockActivationPolicy wakes tray-resident Weixin/WeChat/Discord without spawning duplicate login window & preserves browser/shell multi-window launch",
+            !DockActivationPolicy.IsMultiWindowOrShellApp(weixinPin) &&
+            DockActivationPolicy.IsTrayResidentSingleInstanceApp(weixinPin) &&
+            DockActivationPolicy.IsMultiWindowOrShellApp(edgePin) &&
+            DockActivationPolicy.GetPrimaryExecutableName(discordPin) == "Discord" &&
+            DockActivationPolicy.MatchesRunningProcess(weixinPin, "WeChat", null) &&
+            DockActivationPolicy.MatchesRunningProcess(discordPin, "Discord", null) &&
+            !DockActivationPolicy.MatchesRunningProcess(edgePin, "msedge", null) &&
+            DockActivationPolicy.MatchesRealTrayItem(weixinPin, wxAliases, wxHints, realTrayWx) &&
+            !DockActivationPolicy.MatchesRealTrayItem(weixinPin, wxAliases, wxHints, regFallbackWx) &&
+            !DockActivationPolicy.ShouldFallbackLaunchWhenProcessRunning(weixinPin, trayIconInvoked: false, hiddenWindowRestored: false) &&
+            DockActivationPolicy.ShouldFallbackLaunchWhenProcessRunning(edgePin, trayIconInvoked: false, hiddenWindowRestored: false));
+
+        var singleFg = DockActivationPolicy.ChooseMultiWindowAction(new[] { new WindowItem { Hwnd = 101, IsActive = true } }, 101);
+        var multiCycle = DockActivationPolicy.ChooseMultiWindowAction(
+            new[] { new WindowItem { Hwnd = 201, IsActive = true }, new WindowItem { Hwnd = 202, IsMinimized = true } }, 201);
+        var multiBg = DockActivationPolicy.ChooseMultiWindowAction(
+            new[] { new WindowItem { Hwnd = 301, IsMinimized = true }, new WindowItem { Hwnd = 302, IsMinimized = false } }, 999);
+        Check("DockActivationPolicy minimizes single foreground window, cycles active multi-window group & focuses non-minimized background window",
+            singleFg.Kind == DockWindowGroupActionKind.Minimize && singleFg.TargetHwnd == 101 &&
+            multiCycle.Kind == DockWindowGroupActionKind.Restore && multiCycle.TargetHwnd == 202 &&
+            multiBg.Kind == DockWindowGroupActionKind.Activate && multiBg.TargetHwnd == 302);
+    }
+
     widgetService.Dispose();
     agentService.Dispose();
 }

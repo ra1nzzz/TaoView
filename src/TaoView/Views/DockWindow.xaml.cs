@@ -776,11 +776,26 @@ public partial class DockWindow : Window
         DockItemsPanel.Children.Add(container);
     }
 
+    private string _lastClickedSlotKey = string.Empty;
+    private long _lastSlotClickTickMs;
+
     private void ExecuteSlotClick(DockSlot slot)
     {
+        // Guard against accidental double-clicks firing duplicate launches or bouncing a just-restored window
+        long nowMs = Environment.TickCount64;
+        if (string.Equals(_lastClickedSlotKey, slot.SlotKey, StringComparison.Ordinal) &&
+            nowMs - _lastSlotClickTickMs < 320)
+        {
+            return;
+        }
+        _lastClickedSlotKey = slot.SlotKey;
+        _lastSlotClickTickMs = nowMs;
+
         if (slot.PinnedItem != null && slot.PinnedItem.Kind is PinnedItemKind.ThisPC or PinnedItemKind.RecycleBin or PinnedItemKind.WindowsSettings)
         {
-            if (slot.PinnedItem.Kind == PinnedItemKind.WindowsSettings && slot.PrimaryWindow != null)
+            if (slot.PinnedItem.Kind == PinnedItemKind.WindowsSettings &&
+                slot.PrimaryWindow != null &&
+                _services.Windows.IsWindowAliveAndVisible(slot.PrimaryWindow.Hwnd))
             {
                 _services.Windows.ActivateOrToggleWindow(slot.PrimaryWindow.Hwnd, GetIconBoundsScreenDip(slot.PrimaryWindow.Hwnd));
             }
@@ -793,14 +808,24 @@ public partial class DockWindow : Window
 
         if (slot.PrimaryWindow != null)
         {
-            var iconRect = GetIconBoundsScreenDip(slot.PrimaryWindow.Hwnd);
-            _services.Windows.ActivateOrToggleWindow(slot.PrimaryWindow.Hwnd, iconRect);
-            return;
+            var aliveHwnds = slot.MatchedHwnds.Count > 0
+                ? slot.MatchedHwnds.Where(h => _services.Windows.IsWindowAliveAndVisible(h)).ToList()
+                : (_services.Windows.IsWindowAliveAndVisible(slot.PrimaryWindow.Hwnd)
+                    ? new List<nint> { slot.PrimaryWindow.Hwnd }
+                    : new List<nint>());
+
+            if (aliveHwnds.Count > 0)
+            {
+                var iconRect = GetIconBoundsScreenDip(aliveHwnds[0]) ?? GetElementScreenDipRect(slot.IconTile);
+                _services.Windows.ActivateOrToggleWindowGroup(aliveHwnds, iconRect);
+                return;
+            }
         }
 
         if (slot.PinnedItem != null && !string.IsNullOrWhiteSpace(slot.PinnedItem.ExecutablePath))
         {
-            _services.Windows.LaunchApp(slot.PinnedItem.ExecutablePath, slot.PinnedItem.Arguments);
+            var iconRect = GetElementScreenDipRect(slot.IconTile);
+            _services.Windows.ActivateOrLaunchPinnedApp(slot.PinnedItem, iconRect);
         }
     }
 
@@ -902,6 +927,18 @@ public partial class DockWindow : Window
         if (slot.PinnedItem != null && slot.PinnedItem.Kind is PinnedItemKind.App or PinnedItemKind.Folder)
         {
             var pin = slot.PinnedItem;
+
+            if (slot.PrimaryWindow == null && _services.Windows.HasRunningBackgroundProcess(pin))
+            {
+                var wakeItem = new MenuItem
+                {
+                    Header = "唤醒窗口（托盘运行中）",
+                    Icon = CreateDockMenuIcon("ExternalLink", accentBrush),
+                    Style = itemStyle
+                };
+                wakeItem.Click += (_, _) => _services.Windows.ActivateOrLaunchPinnedApp(pin, GetElementScreenDipRect(slot.IconTile));
+                menu.Items.Add(wakeItem);
+            }
 
             var launchNew = new MenuItem
             {

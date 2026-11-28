@@ -477,6 +477,113 @@ public sealed class TrayBridge : ITrayBridge
         }
     }
 
+    /// <summary>
+    /// Finds and invokes a real Windows 11 UIA NotifyItemIcon (promoted first, then silent alpha=0 overflow)
+    /// matching the target app so tray-resident apps (Weixin/WeChat/QQ/Feishu/Clash/etc.) wake cleanly via their
+    /// native tray click handler instead of spawning a new login/duplicate window.
+    /// Never uses synthetic reg: fallback items or Process.Start.
+    /// </summary>
+    public bool TryActivateTrayIconForApp(Func<SystemTrayItem, bool> matcher, DisplayInfo primaryDisplay)
+    {
+        if (matcher is null) return false;
+        lock (_opLock)
+        {
+            nint bridge = FindTaskbarBridge();
+            if (bridge == 0) return false;
+
+            var regLookup = LoadNotifyIconRegistryLookup();
+            var runningProcs = SnapshotRunningProcesses();
+            var unnamedFallbacks = BuildRunningUnnamedTrayFallbackQueue(regLookup, runningProcs);
+            int unnamedCursor = 0;
+
+            // 1. Check promoted NotifyItemIcons first (zero overflow open needed!)
+            try
+            {
+                var root = AutomationElement.FromHandle(bridge);
+                var promotedEls = FindAllDescendants(root, e =>
+                    string.Equals(e.Current.AutomationId, "NotifyItemIcon", StringComparison.OrdinalIgnoreCase), 6);
+
+                for (int i = 0; i < promotedEls.Count; i++)
+                {
+                    var el = promotedEls[i];
+                    string rawName = SafeGet(() => el.Current.Name) ?? string.Empty;
+                    var resolved = ResolveDisplayAndExe(rawName, regLookup, runningProcs, unnamedFallbacks, ref unnamedCursor);
+                    var probe = new SystemTrayItem
+                    {
+                        Id = $"promoted:{i}:{rawName}",
+                        Tooltip = string.IsNullOrWhiteSpace(rawName) ? resolved.DisplayName : rawName,
+                        DisplayName = resolved.DisplayName,
+                        ProcessName = resolved.ProcessName,
+                        ExecutablePath = resolved.ExePath,
+                        ProcessId = resolved.ProcessId,
+                        IsPromoted = true
+                    };
+                    if (matcher(probe))
+                    {
+                        bool invoked = TryInvokeElement(el);
+                        _taskbar.EnsureHiddenIfEnabled();
+                        if (invoked) return true;
+                    }
+                }
+            }
+            catch { }
+
+            // 2. Check overflow NotifyItemIcons silently (alpha=0 taskbar hold -> 0% taskbar flash)
+            nint existingOvf = FindWindowW("TopLevelWindowForOverflowXamlIsland", null);
+            bool wasVisible = existingOvf != 0 && IsWindowVisible(existingOvf);
+            bool openedByUs = false;
+            try
+            {
+                if (!wasVisible)
+                {
+                    existingOvf = OpenOverflowSilently(bridge);
+                    openedByUs = existingOvf != 0 && IsWindowVisible(existingOvf);
+                }
+
+                if (existingOvf != 0 && IsWindowVisible(existingOvf))
+                {
+                    nint ovfBridge = FindChildBridge(existingOvf);
+                    var ovfRoot = AutomationElement.FromHandle(ovfBridge != 0 ? ovfBridge : existingOvf);
+                    var ovfEls = FindAllDescendants(ovfRoot, e =>
+                        string.Equals(e.Current.AutomationId, "NotifyItemIcon", StringComparison.OrdinalIgnoreCase), 7);
+
+                    for (int i = 0; i < ovfEls.Count; i++)
+                    {
+                        var el = ovfEls[i];
+                        string rawName = SafeGet(() => el.Current.Name) ?? string.Empty;
+                        var resolved = ResolveDisplayAndExe(rawName, regLookup, runningProcs, unnamedFallbacks, ref unnamedCursor);
+                        var probe = new SystemTrayItem
+                        {
+                            Id = $"overflow:{i}:{rawName}",
+                            Tooltip = string.IsNullOrWhiteSpace(rawName) ? resolved.DisplayName : rawName,
+                            DisplayName = resolved.DisplayName,
+                            ProcessName = resolved.ProcessName,
+                            ExecutablePath = resolved.ExePath,
+                            ProcessId = resolved.ProcessId,
+                            IsPromoted = false
+                        };
+                        if (matcher(probe))
+                        {
+                            bool invoked = TryInvokeElement(el);
+                            if (invoked) return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (openedByUs)
+                {
+                    CloseOverflowSilently(bridge);
+                }
+                _taskbar.EnsureHiddenIfEnabled();
+            }
+
+            return false;
+        }
+    }
+
     public bool RightClickTrayItem(string itemId, System.Windows.Point screenDip, DisplayInfo primaryDisplay)
     {
         lock (_opLock)
