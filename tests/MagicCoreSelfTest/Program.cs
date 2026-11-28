@@ -158,10 +158,20 @@ Console.WriteLine("=== TaoView Magic Widget Core Automated Self-Tests ===");
     var s2 = new QuickNotesSyncSettings { PreferredRoute = "auto", CustomProxyBaseUrl = "" };
     Check("Route cache key changes when custom proxy cleared/changed",
         GitHubNotesSyncService.BuildRouteSettingsKey(s1) != GitHubNotesSyncService.BuildRouteSettingsKey(s2));
-    Check("Corrupt remote notes JSON fails closed instead of empty overwrite",
+    var sampleNotes = new List<QuickNoteEntry>
+    {
+        new() { Id = "n1", Title = "测试便签", Content = "round-trip", CreatedAtUtc = new DateTime(2026, 11, 28, 0, 0, 0, DateTimeKind.Utc), UpdatedAtUtc = new DateTime(2026, 11, 28, 0, 0, 0, DateTimeKind.Utc) }
+    };
+    string serializedEnv = GitHubNotesSyncService.SerializeNotesEnvelope(sampleNotes);
+    Check("Corrupt remote notes JSON fails closed and PascalCase/camelCase envelopes both round-trip",
         !GitHubNotesSyncService.TryDeserializeNotesEnvelope("{broken json", out _) &&
         !GitHubNotesSyncService.TryDeserializeNotesEnvelope("{\"unexpected\":1}", out _) &&
-        GitHubNotesSyncService.TryDeserializeNotesEnvelope("{\"schemaVersion\":1,\"notes\":[]}", out _));
+        GitHubNotesSyncService.TryDeserializeNotesEnvelope("{\"schemaVersion\":1,\"notes\":[]}", out _) &&
+        GitHubNotesSyncService.TryDeserializeNotesEnvelope("{\"SchemaVersion\":1,\"Notes\":[]}", out _) &&
+        GitHubNotesSyncService.TryDeserializeNotesEnvelope(serializedEnv, out var roundTripNotes) &&
+        roundTripNotes.Count == 1 &&
+        roundTripNotes[0].Id == "n1" &&
+        roundTripNotes[0].Content == "round-trip");
 }
 
 // 4. Expression Engine + Countdown/Stopwatch state machine

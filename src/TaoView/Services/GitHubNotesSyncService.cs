@@ -1343,7 +1343,7 @@ public sealed class GitHubNotesSyncService : IDisposable
             using var doc = JsonDocument.Parse(json);
             if (doc.RootElement.ValueKind == JsonValueKind.Object)
             {
-                if (!doc.RootElement.TryGetProperty("notes", out var notesEl) || notesEl.ValueKind != JsonValueKind.Array)
+                if (!TryGetPropertyIgnoreCase(doc.RootElement, "notes", out var notesEl) || notesEl.ValueKind != JsonValueKind.Array)
                     return false;
                 var env = JsonSerializer.Deserialize<RemoteNotesEnvelope>(json, JsonOptions);
                 if (env?.Notes is null) return false;
@@ -1365,7 +1365,23 @@ public sealed class GitHubNotesSyncService : IDisposable
         }
     }
 
-    private static string SerializeNotesEnvelope(List<QuickNoteEntry> notes)
+    private static bool TryGetPropertyIgnoreCase(JsonElement obj, string propertyName, out JsonElement value)
+    {
+        if (obj.TryGetProperty(propertyName, out value))
+            return true;
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (prop.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                value = prop.Value;
+                return true;
+            }
+        }
+        value = default;
+        return false;
+    }
+
+    internal static string SerializeNotesEnvelope(List<QuickNoteEntry> notes)
     {
         var envelope = new RemoteNotesEnvelope
         {
@@ -1427,8 +1443,19 @@ public sealed class GitHubNotesSyncService : IDisposable
 
     private static bool AreNoteListsEquivalent(List<QuickNoteEntry> a, List<QuickNoteEntry> b)
     {
-        var mapA = a.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
-        var mapB = b.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
+        static Dictionary<string, QuickNoteEntry> IndexById(List<QuickNoteEntry> list)
+        {
+            var map = new Dictionary<string, QuickNoteEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var n in list)
+            {
+                if (string.IsNullOrWhiteSpace(n.Id)) continue;
+                map[n.Id] = n;
+            }
+            return map;
+        }
+
+        var mapA = IndexById(a);
+        var mapB = IndexById(b);
         if (mapA.Count != mapB.Count) return false;
 
         foreach (var (id, na) in mapA)
