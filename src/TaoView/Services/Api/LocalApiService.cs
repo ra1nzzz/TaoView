@@ -31,7 +31,7 @@ public sealed class LocalApiService : ILocalApiService, IDisposable
     public const int MaxBodyBytes = 65_536;
     public const int StateRateLimitPerSec = 10;
     private const int IoTimeoutMs = 3_000;
-    private const string ApiVersion = "2.3.0";
+    private static readonly string ApiVersion = AppVersionInfo.CurrentVersion;
 
     private static readonly UTF8Encoding Utf8NoBom = new(false);
     private static readonly JsonSerializerOptions JsonOptions = new()

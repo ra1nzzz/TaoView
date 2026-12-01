@@ -40,6 +40,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     private readonly MagicWidgetService _magicWidgetService;
     private readonly LocalApiService _localApiService;
     private readonly SilentConsoleService _silentConsoleService;
+    private readonly UpdateService _updateService;
     private readonly ShellCoordinator _shellCoordinator;
     private readonly TrayIconService _trayIconService;
 
@@ -61,6 +62,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     public IMagicWidgetService MagicWidgets => _magicWidgetService;
     public ILocalApiService LocalApi => _localApiService;
     public ISilentConsoleService SilentConsoles => _silentConsoleService;
+    public IUpdateService Updates => _updateService;
     public IShellCoordinator Shell => _shellCoordinator;
 
     public TaoViewServices()
@@ -134,6 +136,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _magicWidgetService = new MagicWidgetService(_configService, _shellCoordinator, _desktopItemsService, _agentCliService);
         _localApiService = new LocalApiService(_configService, _magicWidgetService);
         _silentConsoleService = new SilentConsoleService(_configService);
+        _updateService = new UpdateService(_configService);
 
         _winEvents.ForegroundChanged += _ => _windowTrackerService.RefreshNow();
         _winEvents.WindowMinimizeStarting += _ => _windowTrackerService.RefreshNow();
@@ -143,7 +146,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _winEvents.Start();
 
         _shellCoordinator.Initialize(this);
-        _trayIconService = new TrayIconService(_configService, _shellCoordinator);
+        _trayIconService = new TrayIconService(_configService, _shellCoordinator, _updateService);
     }
 
     public void RestoreAllNativeStateSafe()
@@ -157,6 +160,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     {
         _hotkeyService.Dispose();
         _silentConsoleService.Dispose();
+        _updateService.Dispose();
         _localApiService.Dispose();
         _magicWidgetService.Dispose();
         _agentCliService.Dispose();

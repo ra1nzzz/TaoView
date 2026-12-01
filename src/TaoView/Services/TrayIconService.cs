@@ -14,8 +14,10 @@ public sealed class TrayIconService : IDisposable
 {
     private readonly IConfigService _config;
     private readonly IShellCoordinator _shell;
+    private readonly IUpdateService? _updates;
     private readonly NotifyIcon _notifyIcon;
     private readonly Icon _appIcon;
+    private string? _lastBalloonVersion;
 
     private ToolStripMenuItem? _itemTopBar;
     private ToolStripMenuItem? _itemDock;
@@ -26,10 +28,11 @@ public sealed class TrayIconService : IDisposable
     private ToolStripMenuItem? _itemHideTaskbar;
     private ToolStripMenuItem? _itemHideDesktopIcons;
 
-    public TrayIconService(IConfigService config, IShellCoordinator shell)
+    public TrayIconService(IConfigService config, IShellCoordinator shell, IUpdateService? updates = null)
     {
         _config = config;
         _shell = shell;
+        _updates = updates;
         _appIcon = LoadBrandIcon();
 
         var menu = BuildContextMenu();
@@ -42,7 +45,12 @@ public sealed class TrayIconService : IDisposable
         };
 
         _notifyIcon.DoubleClick += (_, _) => DispatchUi(() => _shell.OpenSettings(SettingsTab.General));
+        _notifyIcon.BalloonTipClicked += OnBalloonTipClicked;
         _config.ConfigChanged += SyncChecks;
+        if (_updates is not null)
+        {
+            _updates.StatusChanged += OnUpdateStatusChanged;
+        }
         SyncChecks(_config.Current);
     }
 
@@ -54,6 +62,14 @@ public sealed class TrayIconService : IDisposable
         openSettings.Font = new Font(openSettings.Font, FontStyle.Bold);
         openSettings.Click += (_, _) => DispatchUi(() => _shell.OpenSettings(SettingsTab.General));
         menu.Items.Add(openSettings);
+
+        var checkUpdates = new ToolStripMenuItem("检查更新...");
+        checkUpdates.Click += (_, _) => DispatchUi(() =>
+        {
+            _shell.OpenSettings(SettingsTab.About);
+            _ = _updates?.CheckForUpdatesAsync(manual: true);
+        });
+        menu.Items.Add(checkUpdates);
         menu.Items.Add(new ToolStripSeparator());
 
         _itemTopBar = CreateToggle("顶部状态栏", "topbar");
@@ -174,9 +190,40 @@ public sealed class TrayIconService : IDisposable
     [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(nint hIcon);
 
+    private void OnBalloonTipClicked(object? sender, EventArgs e)
+    {
+        DispatchUi(() => _shell.OpenSettings(SettingsTab.About));
+    }
+
+    private void OnUpdateStatusChanged(UpdateStatusSnapshot snap)
+    {
+        if (snap.State != UpdateCheckState.UpdateAvailable || snap.LatestRelease is null) return;
+        string ver = snap.LatestRelease.LatestVersion;
+        if (string.Equals(_lastBalloonVersion, ver, StringComparison.OrdinalIgnoreCase)) return;
+        _lastBalloonVersion = ver;
+
+        DispatchUi(() =>
+        {
+            try
+            {
+                _notifyIcon.ShowBalloonTip(
+                    5000,
+                    "TaoView 发现新版本",
+                    $"v{ver} 已发布（当前 v{snap.CurrentVersion}），点击前往更新",
+                    ToolTipIcon.Info);
+            }
+            catch { }
+        });
+    }
+
     public void Dispose()
     {
         _config.ConfigChanged -= SyncChecks;
+        if (_updates is not null)
+        {
+            _updates.StatusChanged -= OnUpdateStatusChanged;
+        }
+        _notifyIcon.BalloonTipClicked -= OnBalloonTipClicked;
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _appIcon.Dispose();

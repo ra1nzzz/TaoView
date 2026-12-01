@@ -356,7 +356,18 @@ public partial class TopBarWindow : Window
 
     private void UpdateStatusHints(AppRuntimeStatus status)
     {
-        PopupStatusSub.Text = $"v{status.Version} · 内存 {status.WorkingSetMb:F0} MB";
+        var upd = _services.Updates.Latest;
+        if (upd.State is UpdateCheckState.UpdateAvailable or UpdateCheckState.ReadyToInstall &&
+            upd.LatestRelease is not null)
+        {
+            PopupStatusSub.Text = $"v{status.Version} · 发现新版本 v{upd.LatestRelease.LatestVersion}";
+            PopupStatusSub.Foreground = AccentFg;
+        }
+        else
+        {
+            PopupStatusSub.Text = $"v{status.Version} · 内存 {status.WorkingSetMb:F0} MB";
+            PopupStatusSub.Foreground = MutedFg;
+        }
         if (_isFullscreenPaused != status.IsFullscreenDetected)
         {
             _isFullscreenPaused = status.IsFullscreenDetected;

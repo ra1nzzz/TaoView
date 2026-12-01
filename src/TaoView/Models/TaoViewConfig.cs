@@ -131,6 +131,9 @@ public sealed class GeneralSettings
     /// Disabled by default so disk cleanup never silently empties the Recycle Bin unless the user opts in.
     /// </summary>
     public bool CleanRecycleBinOnDiskClean { get; set; } = false;
+    public bool AutoCheckUpdates { get; set; } = true;
+    public string? SkippedUpdateVersion { get; set; }
+    public DateTime? LastUpdateCheckUtc { get; set; }
 }
 
 public sealed class TopBarSettings

@@ -247,7 +247,7 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         return new AppRuntimeStatus
         {
             ProductName = "TaoView",
-            Version = "2.3.0",
+            Version = AppVersionInfo.CurrentVersion,
             IsAppBarRegistered = _appBar.IsRegistered,
             IsNativeTaskbarHidden = _taskbar.IsHiddenByTaoView,
             IsNativeDesktopIconsHidden = _desktopIcons.IsHiddenByTaoView,

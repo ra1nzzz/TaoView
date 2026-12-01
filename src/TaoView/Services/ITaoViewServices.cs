@@ -28,7 +28,19 @@ public interface ITaoViewServices
     IMagicWidgetService MagicWidgets { get; }
     ILocalApiService LocalApi { get; }
     ISilentConsoleService SilentConsoles { get; }
+    IUpdateService Updates { get; }
     IShellCoordinator Shell { get; }
+}
+
+public interface IUpdateService
+{
+    UpdateStatusSnapshot Latest { get; }
+    event Action<UpdateStatusSnapshot>? StatusChanged;
+    Task<UpdateStatusSnapshot> CheckForUpdatesAsync(bool manual = false, CancellationToken ct = default);
+    Task<UpdateStatusSnapshot> DownloadLatestInstallerAsync(CancellationToken ct = default);
+    bool LaunchDownloadedInstaller();
+    void OpenReleasesPage();
+    void SkipVersion(string version);
 }
 
 public sealed record SilencedConsoleInfo(

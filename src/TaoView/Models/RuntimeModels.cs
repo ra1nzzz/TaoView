@@ -517,3 +517,39 @@ public sealed class TopBarStatusSnapshot
     public TopBarNotificationSnapshot Notifications { get; init; } = new();
     public DateTime UpdatedAt { get; init; } = DateTime.Now;
 }
+
+public enum UpdateCheckState
+{
+    Idle,
+    Checking,
+    UpToDate,
+    UpdateAvailable,
+    Downloading,
+    ReadyToInstall,
+    Error
+}
+
+public sealed record UpdateInfo(
+    string CurrentVersion,
+    string LatestVersion,
+    string TagName,
+    string ReleaseName,
+    string ReleaseNotes,
+    string HtmlUrl,
+    string? InstallerAssetName,
+    string? InstallerDownloadUrl,
+    long InstallerSizeBytes,
+    string? ChecksumsUrl,
+    DateTimeOffset? PublishedAtUtc)
+{
+    public bool HasInstaller => !string.IsNullOrWhiteSpace(InstallerDownloadUrl);
+}
+
+public sealed record UpdateStatusSnapshot(
+    UpdateCheckState State,
+    string CurrentVersion,
+    UpdateInfo? LatestRelease = null,
+    string StatusMessage = "",
+    double DownloadProgress = 0.0,
+    string? DownloadedInstallerPath = null,
+    DateTimeOffset? CheckedAtUtc = null);

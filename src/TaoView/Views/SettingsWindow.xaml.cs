@@ -75,6 +75,7 @@ public partial class SettingsWindow : Window
         _services.MagicWidgets.InstalledChanged += OnMagicInstalledChanged;
         _services.LocalApi.StatusChanged += OnLocalApiStatusChanged;
         _services.SilentConsoles.SilencedWindowsChanged += OnSilencedConsolesChanged;
+        _services.Updates.StatusChanged += OnUpdateStatusChanged;
 
         PreviewKeyDown += SettingsWindow_PreviewKeyDown;
         Activated += (_, _) => UpdateAboutOrbPlayback();
@@ -92,6 +93,7 @@ public partial class SettingsWindow : Window
         RebuildMagicInstalledList(_services.MagicWidgets.Installed);
         RenderLocalApiStatus(_services.LocalApi.Status);
         RenderSilencedConsoles(_services.SilentConsoles.SilencedWindows);
+        RenderUpdateStatus(_services.Updates.Latest);
         RefreshDiagnostics();
         SelectTab(initialTab);
     }
@@ -140,6 +142,7 @@ public partial class SettingsWindow : Window
         _services.MagicWidgets.InstalledChanged -= OnMagicInstalledChanged;
         _services.LocalApi.StatusChanged -= OnLocalApiStatusChanged;
         _services.SilentConsoles.SilencedWindowsChanged -= OnSilencedConsolesChanged;
+        _services.Updates.StatusChanged -= OnUpdateStatusChanged;
         base.OnClosed(e);
     }
 
@@ -243,6 +246,7 @@ public partial class SettingsWindow : Window
             ChkPauseFullscreen.IsChecked = cfg.General.PauseOnFullscreen;
             ChkHideNativeTaskbar.IsChecked = cfg.General.HideNativeTaskbar;
             ChkCleanRecycleBin.IsChecked = cfg.General.CleanRecycleBinOnDiskClean;
+            ChkAutoCheckUpdates.IsChecked = cfg.General.AutoCheckUpdates;
             ChkSilentConsoles.IsChecked = cfg.SilentConsole?.Enabled ?? true;
             SldGlassOpacity.Value = Math.Clamp(cfg.General.GlassOpacity, 0.45, 0.95);
             LblGlassOpacity.Text = $"{cfg.General.GlassOpacity * 100:0}%";
@@ -1513,6 +1517,145 @@ public partial class SettingsWindow : Window
     {
         RefreshDiagnostics();
         if (sender is Button btn) TaoMotion.FlashButtonFeedback(btn, "已刷新 ✓");
+    }
+
+    private void OnUpdateStatusChanged(UpdateStatusSnapshot snap) => Dispatcher.BeginInvoke(() => RenderUpdateStatus(snap));
+
+    private void RenderUpdateStatus(UpdateStatusSnapshot snap)
+    {
+        LblUpdateStatus.Text = string.IsNullOrWhiteSpace(snap.StatusMessage)
+            ? $"当前版本 v{snap.CurrentVersion}"
+            : snap.StatusMessage;
+
+        switch (snap.State)
+        {
+            case UpdateCheckState.Checking:
+                UpdateStatusBadge.Background = InfoBannerBg;
+                UpdateStatusBadgeText.Foreground = AccentBlueBrush;
+                UpdateStatusBadgeText.Text = "检查中";
+                BtnCheckUpdates.IsEnabled = false;
+                BtnDownloadInstallUpdate.Visibility = Visibility.Collapsed;
+                UpdateProgressBar.Visibility = Visibility.Collapsed;
+                break;
+
+            case UpdateCheckState.UpdateAvailable:
+                UpdateStatusBadge.Background = InfoBannerBg;
+                UpdateStatusBadgeText.Foreground = AccentBlueBrush;
+                UpdateStatusBadgeText.Text = snap.LatestRelease is not null ? $"v{snap.LatestRelease.LatestVersion}" : "有新版本";
+                BtnCheckUpdates.IsEnabled = true;
+                BtnDownloadInstallUpdate.IsEnabled = true;
+                BtnDownloadInstallUpdate.Content = snap.LatestRelease?.HasInstaller == true ? "下载并安装" : "前往下载";
+                BtnDownloadInstallUpdate.Visibility = Visibility.Visible;
+                UpdateProgressBar.Visibility = Visibility.Collapsed;
+                break;
+
+            case UpdateCheckState.Downloading:
+                UpdateStatusBadge.Background = InfoBannerBg;
+                UpdateStatusBadgeText.Foreground = AccentBlueBrush;
+                UpdateStatusBadgeText.Text = $"{snap.DownloadProgress * 100:0}%";
+                BtnCheckUpdates.IsEnabled = false;
+                BtnDownloadInstallUpdate.IsEnabled = false;
+                BtnDownloadInstallUpdate.Content = "正在下载…";
+                BtnDownloadInstallUpdate.Visibility = Visibility.Visible;
+                UpdateProgressBar.Value = Math.Clamp(snap.DownloadProgress * 100.0, 0.0, 100.0);
+                UpdateProgressBar.Visibility = Visibility.Visible;
+                break;
+
+            case UpdateCheckState.ReadyToInstall:
+                UpdateStatusBadge.Background = MintBadgeBg;
+                UpdateStatusBadgeText.Foreground = MintTextBrush;
+                UpdateStatusBadgeText.Text = "已就绪";
+                BtnCheckUpdates.IsEnabled = true;
+                BtnDownloadInstallUpdate.IsEnabled = true;
+                BtnDownloadInstallUpdate.Content = "立即安装";
+                BtnDownloadInstallUpdate.Visibility = Visibility.Visible;
+                UpdateProgressBar.Value = 100;
+                UpdateProgressBar.Visibility = Visibility.Visible;
+                break;
+
+            case UpdateCheckState.UpToDate:
+                UpdateStatusBadge.Background = MintBadgeBg;
+                UpdateStatusBadgeText.Foreground = MintTextBrush;
+                UpdateStatusBadgeText.Text = "已是最新";
+                BtnCheckUpdates.IsEnabled = true;
+                BtnDownloadInstallUpdate.Visibility = Visibility.Collapsed;
+                UpdateProgressBar.Visibility = Visibility.Collapsed;
+                break;
+
+            case UpdateCheckState.Error:
+                UpdateStatusBadge.Background = AmberBadgeBg;
+                UpdateStatusBadgeText.Foreground = AmberTextBrush;
+                UpdateStatusBadgeText.Text = "检查失败";
+                BtnCheckUpdates.IsEnabled = true;
+                BtnDownloadInstallUpdate.Visibility = snap.LatestRelease is not null ? Visibility.Visible : Visibility.Collapsed;
+                BtnDownloadInstallUpdate.IsEnabled = true;
+                BtnDownloadInstallUpdate.Content = "重试下载";
+                UpdateProgressBar.Visibility = Visibility.Collapsed;
+                break;
+
+            default:
+                UpdateStatusBadge.Background = MutedBadgeBg;
+                UpdateStatusBadgeText.Foreground = TextMuted;
+                UpdateStatusBadgeText.Text = $"v{snap.CurrentVersion}";
+                BtnCheckUpdates.IsEnabled = true;
+                BtnDownloadInstallUpdate.Visibility = Visibility.Collapsed;
+                UpdateProgressBar.Visibility = Visibility.Collapsed;
+                break;
+        }
+
+        string notes = snap.LatestRelease?.ReleaseNotes?.Trim() ?? string.Empty;
+        if (snap.State is UpdateCheckState.UpdateAvailable or UpdateCheckState.Downloading or UpdateCheckState.ReadyToInstall
+            && !string.IsNullOrWhiteSpace(notes))
+        {
+            TxtUpdateNotes.Text = notes;
+            UpdateNotesBox.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            UpdateNotesBox.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void ChkAutoCheckUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        bool on = ChkAutoCheckUpdates.IsChecked == true;
+        _services.Config.Update(c => c.General.AutoCheckUpdates = on);
+    }
+
+    private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        await _services.Updates.CheckForUpdatesAsync(manual: true);
+    }
+
+    private async void DownloadInstallUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        var cur = _services.Updates.Latest;
+        if (cur.State == UpdateCheckState.ReadyToInstall)
+        {
+            if (!_services.Updates.LaunchDownloadedInstaller())
+            {
+                _services.Updates.OpenReleasesPage();
+            }
+            return;
+        }
+
+        if (cur.LatestRelease is not null && !cur.LatestRelease.HasInstaller)
+        {
+            _services.Updates.OpenReleasesPage();
+            return;
+        }
+
+        var res = await _services.Updates.DownloadLatestInstallerAsync();
+        if (res.State == UpdateCheckState.ReadyToInstall)
+        {
+            _services.Updates.LaunchDownloadedInstaller();
+        }
+    }
+
+    private void OpenReleasePage_Click(object sender, RoutedEventArgs e)
+    {
+        _services.Updates.OpenReleasesPage();
     }
 
     // ==================== HOTKEYS MANAGEMENT ====================

@@ -2743,6 +2743,71 @@ finally
         bestMatch is not null && bestMatch.DisplayName == "Demo Studio Suite");
 }
 
+// 16. Release Tagging & UpdateService: SemVer comparison, GitHub Release parsing, SHA-256 verification & URL allowlist
+{
+    Check("UpdateService.CompareSemVer handles multi-digit versions, v-prefix, prerelease & build metadata",
+        UpdateService.CompareSemVer("v2.10.0", "2.3.0") > 0 &&
+        UpdateService.CompareSemVer("2.3.1", "v2.3.0+abc123") > 0 &&
+        UpdateService.CompareSemVer("2.3.0", "2.3.0-rc.1") > 0 &&
+        UpdateService.CompareSemVer("2.3.0-beta.2", "2.3.0-beta.1") > 0 &&
+        UpdateService.CompareSemVer("v2.3.0", "2.3.0") == 0);
+
+    string sampleReleaseJson = """
+    {
+      "tag_name": "v2.4.0",
+      "name": "TaoView v2.4.0",
+      "body": "- Orbit Wave OLED wallpaper\n- Auto update",
+      "html_url": "https://github.com/ra1nzzz/TaoView/releases/tag/v2.4.0",
+      "draft": false,
+      "prerelease": false,
+      "published_at": "2026-12-01T10:00:00Z",
+      "assets": [
+        {
+          "name": "TaoView-2.4.0-win-x64-portable.zip",
+          "size": 12000000,
+          "browser_download_url": "https://github.com/ra1nzzz/TaoView/releases/download/v2.4.0/TaoView-2.4.0-win-x64-portable.zip"
+        },
+        {
+          "name": "TaoView-Setup-2.4.0-win-x64.exe",
+          "size": 54000000,
+          "browser_download_url": "https://github.com/ra1nzzz/TaoView/releases/download/v2.4.0/TaoView-Setup-2.4.0-win-x64.exe"
+        },
+        {
+          "name": "SHA256SUMS.txt",
+          "size": 256,
+          "browser_download_url": "https://github.com/ra1nzzz/TaoView/releases/download/v2.4.0/SHA256SUMS.txt"
+        }
+      ]
+    }
+    """;
+    var parsedRel = UpdateService.ParseLatestReleaseJson(sampleReleaseJson, "2.3.0");
+    string draftJson = """{"tag_name":"v9.9.9","draft":true,"prerelease":false,"assets":[]}""";
+    Check("UpdateService.ParseLatestReleaseJson selects win-x64 Setup exe + SHA256SUMS & skips drafts",
+        parsedRel is not null &&
+        parsedRel.LatestVersion == "2.4.0" &&
+        parsedRel.InstallerAssetName == "TaoView-Setup-2.4.0-win-x64.exe" &&
+        parsedRel.HasInstaller &&
+        !string.IsNullOrEmpty(parsedRel.ChecksumsUrl) &&
+        UpdateService.ParseLatestReleaseJson(draftJson, "2.3.0") is null);
+
+    string checksums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa *TaoView-2.4.0-win-x64-portable.zip\n" +
+                       "23FB6492C40E129072B90CAEA2AF3E9D8B33B2D1D45E037F14F34FD841C9E3FB  ./TaoView-Setup-2.4.0-win-x64.exe\n";
+    Check("UpdateService.ExtractSha256ForAsset matches asset hash case-insensitively & rejects missing",
+        UpdateService.ExtractSha256ForAsset(checksums, "TaoView-Setup-2.4.0-win-x64.exe") == "23fb6492c40e129072b90caea2af3e9d8b33b2d1d45e037f14f34fd841c9e3fb" &&
+        UpdateService.ExtractSha256ForAsset(checksums, "Other.exe") is null);
+
+    Check("UpdateService.IsTrustedDownloadUrl allows GitHub HTTPS and blocks http/evil/localhost",
+        UpdateService.IsTrustedDownloadUrl("https://github.com/ra1nzzz/TaoView/releases/download/v2.4.0/TaoView-Setup-2.4.0-win-x64.exe") &&
+        UpdateService.IsTrustedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/123") &&
+        !UpdateService.IsTrustedDownloadUrl("http://github.com/ra1nzzz/TaoView/releases") &&
+        !UpdateService.IsTrustedDownloadUrl("https://evil.example.com/setup.exe") &&
+        !UpdateService.IsTrustedDownloadUrl("https://127.0.0.1/setup.exe"));
+
+    Check("AppVersionInfo.CurrentVersion resolves clean semantic version without build metadata",
+        !string.IsNullOrWhiteSpace(AppVersionInfo.CurrentVersion) &&
+        !AppVersionInfo.CurrentVersion.Contains('+'));
+}
+
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");
 return failed == 0 ? 0 : 1;
 
