@@ -111,8 +111,8 @@ int main() {
     Check("TaoTokens concentric corner radius & 16px modular grid invariants",
         tao::tokens::VerifyConcentricInvariants() &&
         tao::tokens::kRadiusFloat == 16.0f &&
-        tao::tokens::kDockInnerIconScale == 0.52f &&
-        tao::tokens::kDockInnerIconScale < tao::tokens::kDesktopInnerIconScale * 0.85f);
+        tao::tokens::kDockInnerIconScale == 0.56f &&
+        tao::tokens::kDockInnerIconScale < tao::tokens::kDesktopInnerIconScale);
 
     // 2. Dock +-2 Neighbor Wave & Critically Damped Spring
     float f0 = tao::dock::ComputeDockWaveFactor(0.0f);

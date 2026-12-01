@@ -620,7 +620,7 @@ public partial class DockWindow : Window
             tile.Child = new MorphIcon
             {
                 IconName = "WindowsStart",
-                IconSize = 17,
+                IconSize = 24,
                 StrokeThickness = 1.5,
                 Foreground = WhiteBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,

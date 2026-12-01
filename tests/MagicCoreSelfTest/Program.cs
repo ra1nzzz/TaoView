@@ -2888,9 +2888,9 @@ finally
 
 // 19. v2.4.0 Milestone 2: Dock Liquid Glass -20% inner icon scale, 16px Grid Auto-Backup Migration, Design System 2.0 & De-WinForms/WebView2 Lint
 {
-    Check("IconCompositor shrinks Dock inner icons ~20% vs Desktop to highlight liquid glass",
-        Math.Abs(IconCompositor.ComputeInnerIconScale(true, true) - 0.52f) < 1e-4f &&
-        Math.Abs(IconCompositor.ComputeInnerIconScale(false, true) - 0.54f) < 1e-4f &&
+    Check("IconCompositor harmonizes Dock inner icons with Start outer diameter & liquid glass rim",
+        Math.Abs(IconCompositor.ComputeInnerIconScale(true, true) - 0.56f) < 1e-4f &&
+        Math.Abs(IconCompositor.ComputeInnerIconScale(false, true) - 0.58f) < 1e-4f &&
         Math.Abs(IconCompositor.ComputeInnerIconScale(true, false) - 0.65f) < 1e-4f &&
         Math.Abs(IconCompositor.ComputeInnerIconScale(false, false) - 0.68f) < 1e-4f);
 

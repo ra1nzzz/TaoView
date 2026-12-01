@@ -5,8 +5,8 @@
 
 namespace tao::tokens {
 
-inline constexpr wchar_t kVersionW[] = L"3.0.1";
-inline constexpr char kVersionA[] = "3.0.1";
+inline constexpr wchar_t kVersionW[] = L"3.0.2";
+inline constexpr char kVersionA[] = "3.0.2";
 inline constexpr int kConfigSchemaVersion = 5;
 
 // Modular 16px Micro-Grid Geometry (Design System 2.0)
@@ -27,8 +27,8 @@ inline constexpr float kDockPadding = 8.0f;
 inline constexpr float kCardPadding = 16.0f;
 inline constexpr float kFloatPadding = 8.0f;
 
-// Dock Liquid Glass Icon Framing (~20% smaller inner glyph to accentuate translucent glass rim)
-inline constexpr float kDockInnerIconScale = 0.52f;
+// Dock Liquid Glass Icon Framing: matches Start menu white window outer diameter (~56% of glass tile)
+inline constexpr float kDockInnerIconScale = 0.56f;
 inline constexpr float kDesktopInnerIconScale = 0.65f;
 inline constexpr float kDockMagnificationDefault = 1.25f;
 

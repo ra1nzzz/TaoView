@@ -85,7 +85,10 @@ float DockWindow::ComputePillLeftDip(float pillW) const noexcept {
     return (logW - pillW) * 0.5f;
 }
 
-ComPtr<ID2D1Bitmap> DockWindow::ExtractIconBitmap(HWND hwnd, const wchar_t* exePath, ID2D1DeviceContext* ctx) noexcept {
+ComPtr<ID2D1Bitmap> DockWindow::ExtractIconBitmap(
+    HWND hwnd, const wchar_t* exePath, ID2D1DeviceContext* ctx,
+    D2D1_RECT_F* outSrcRect, bool* outHasSrcRect) noexcept {
+    if (outHasSrcRect) *outHasSrcRect = false;
     if (!m_wic || !ctx) return nullptr;
     HICON hIcon = nullptr;
     if (hwnd && IsWindow(hwnd)) {
@@ -118,6 +121,37 @@ ComPtr<ID2D1Bitmap> DockWindow::ExtractIconBitmap(HWND hwnd, const wchar_t* exeP
                                 WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
         return nullptr;
     }
+
+    // Trim HICON transparent margins so visible glyph outer diameter matches Start menu tile 1:1
+    UINT w = 0, h = 0;
+    if (outSrcRect && outHasSrcRect && SUCCEEDED(conv->GetSize(&w, &h)) && w > 4 && h > 4 && w <= 512 && h <= 512) {
+        size_t stride = static_cast<size_t>(w) * 4;
+        uint8_t* px = static_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, stride * h));
+        if (px) {
+            if (SUCCEEDED(conv->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(stride * h), px))) {
+                int minX = static_cast<int>(w), maxX = -1, minY = static_cast<int>(h), maxY = -1;
+                for (UINT y = 0; y < h; ++y) {
+                    const uint8_t* row = px + y * stride;
+                    for (UINT x = 0; x < w; ++x) {
+                        if (row[x * 4 + 3] >= 16) {
+                            if (static_cast<int>(x) < minX) minX = static_cast<int>(x);
+                            if (static_cast<int>(x) > maxX) maxX = static_cast<int>(x);
+                            if (static_cast<int>(y) < minY) minY = static_cast<int>(y);
+                            if (static_cast<int>(y) > maxY) maxY = static_cast<int>(y);
+                        }
+                    }
+                }
+                if (maxX >= minX && maxY >= minY) {
+                    *outSrcRect = D2D1::RectF(
+                        static_cast<float>(minX), static_cast<float>(minY),
+                        static_cast<float>(maxX + 1), static_cast<float>(maxY + 1));
+                    *outHasSrcRect = true;
+                }
+            }
+            HeapFree(GetProcessHeap(), 0, px);
+        }
+    }
+
     ComPtr<ID2D1Bitmap> d2dBmp;
     ctx->CreateBitmapFromWicBitmap(conv.Get(), nullptr, &d2dBmp);
     return d2dBmp;
@@ -224,6 +258,8 @@ void DockWindow::RefreshItems() noexcept {
             if (same) {
                 next[i].scaleSpring = m_items[j].scaleSpring;
                 next[i].iconBmp = m_items[j].iconBmp;
+                next[i].iconSrcRect = m_items[j].iconSrcRect;
+                next[i].hasSrcRect = m_items[j].hasSrcRect;
                 break;
             }
         }
@@ -364,21 +400,37 @@ void DockWindow::Render() noexcept {
         ctx->DrawRoundedRectangle(tileRect, m_rimBrush.Get(), 0.9f);
 
         if (!m_items[i].iconBmp && !m_items[i].isStartButton) {
-            m_items[i].iconBmp = ExtractIconBitmap(m_items[i].targetHwnd, m_items[i].exePath, ctx);
+            m_items[i].iconBmp = ExtractIconBitmap(
+                m_items[i].targetHwnd, m_items[i].exePath, ctx,
+                &m_items[i].iconSrcRect, &m_items[i].hasSrcRect);
         }
 
         float inner = box * tokens::kDockInnerIconScale;
         float innerHalf = inner * 0.5f;
         D2D1_RECT_F iconDst = D2D1::RectF(cx - innerHalf, cy - innerHalf, cx + innerHalf, cy + innerHalf);
         if (m_items[i].isStartButton) {
-            float g = inner * 0.42f;
-            float gap = 1.5f;
+            // Outer 4-pane square width/height = 2*(g + gap) = inner, matching app icons exactly
+            float gap = 1.5f * s;
+            float g = (inner - 2.0f * gap) * 0.5f;
             ctx->FillRectangle(D2D1::RectF(cx - g - gap, cy - g - gap, cx - gap, cy - gap), m_glyphBrush.Get());
             ctx->FillRectangle(D2D1::RectF(cx + gap, cy - g - gap, cx + g + gap, cy - gap), m_glyphBrush.Get());
             ctx->FillRectangle(D2D1::RectF(cx - g - gap, cy + gap, cx - gap, cy + g + gap), m_glyphBrush.Get());
             ctx->FillRectangle(D2D1::RectF(cx + gap, cy + gap, cx + g + gap, cy + g + gap), m_glyphBrush.Get());
         } else if (m_items[i].iconBmp) {
-            ctx->DrawBitmap(m_items[i].iconBmp.Get(), iconDst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            D2D1_RECT_F fitDst = iconDst;
+            const D2D1_RECT_F* srcPtr = nullptr;
+            if (m_items[i].hasSrcRect) {
+                srcPtr = &m_items[i].iconSrcRect;
+                float sw = m_items[i].iconSrcRect.right - m_items[i].iconSrcRect.left;
+                float sh = m_items[i].iconSrcRect.bottom - m_items[i].iconSrcRect.top;
+                if (sw > 1.0f && sh > 1.0f) {
+                    float fit = (sw >= sh) ? (inner / sw) : (inner / sh);
+                    float dw = sw * fit * 0.5f;
+                    float dh = sh * fit * 0.5f;
+                    fitDst = D2D1::RectF(cx - dw, cy - dh, cx + dw, cy + dh);
+                }
+            }
+            ctx->DrawBitmap(m_items[i].iconBmp.Get(), fitDst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, srcPtr);
         } else {
             ctx->DrawRoundedRectangle(D2D1::RoundedRect(iconDst, 4.0f, 4.0f), m_glyphBrush.Get(), 1.4f);
         }

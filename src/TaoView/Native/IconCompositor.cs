@@ -31,7 +31,7 @@ public static class IconCompositor
     {
         if (isDock)
         {
-            return isHardSquare ? 0.52f : 0.54f; // ~20% smaller inner glyph to accentuate translucent liquid-glass rim
+            return isHardSquare ? 0.56f : 0.58f; // Harmonized with Start tile outer diameter & liquid glass rim
         }
         return isHardSquare ? 0.65f : 0.68f;
     }

@@ -6,8 +6,8 @@ IDI_APP_ICON ICON "../../../src/TaoView/Assets/branding/taoview.ico"
 1 RT_MANIFEST "app.manifest"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 3,0,1,0
- PRODUCTVERSION 3,0,1,0
+ FILEVERSION 3,0,2,0
+ PRODUCTVERSION 3,0,2,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -20,11 +20,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "TaoView"
             VALUE "FileDescription", "TaoView Native Desktop Suite"
-            VALUE "FileVersion", "3.0.1.0"
+            VALUE "FileVersion", "3.0.2.0"
             VALUE "InternalName", "TaoView"
             VALUE "OriginalFilename", "TaoView.exe"
             VALUE "ProductName", "TaoView"
-            VALUE "ProductVersion", "3.0.1.0"
+            VALUE "ProductVersion", "3.0.2.0"
         END
     END
     BLOCK "VarFileInfo"

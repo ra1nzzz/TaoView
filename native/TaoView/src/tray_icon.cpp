@@ -18,7 +18,7 @@ bool TrayIconHost::AddTrayIcon() noexcept {
     nid.uCallbackMessage = kTrayMsg;
     nid.hIcon = LoadIconW(m_hInst, MAKEINTRESOURCEW(101));
     if (!nid.hIcon) nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    wcscpy_s(nid.szTip, L"TaoView 3.0.1 Native");
+    wcscpy_s(nid.szTip, L"TaoView 3.0.2 Native");
     m_added = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
     return m_added;
 }
@@ -85,7 +85,7 @@ LRESULT CALLBACK TrayIconHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         AppendMenuW(menu, MF_STRING, kCmdToggleWidgets, L"显示 / 隐藏 小组件");
         AppendMenuW(menu, MF_STRING, kCmdToggleWallpaper, L"切换动态壁纸");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, kCmdCheckUpdate, L"检查更新 (v3.0.1)");
+        AppendMenuW(menu, MF_STRING, kCmdCheckUpdate, L"检查更新 (v3.0.2)");
         AppendMenuW(menu, MF_STRING, kCmdExit, L"退出 TaoView");
         int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
         DestroyMenu(menu);

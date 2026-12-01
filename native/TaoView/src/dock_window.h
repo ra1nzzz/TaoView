@@ -16,6 +16,8 @@ struct DockItem {
     wchar_t exePath[260] = {};
     SpringState scaleSpring{};
     Microsoft::WRL::ComPtr<ID2D1Bitmap> iconBmp;
+    D2D1_RECT_F iconSrcRect{};
+    bool hasSrcRect = false;
 };
 
 class DockWindow {
@@ -40,7 +42,9 @@ private:
     float ComputeEffectivePitchDip() const noexcept;
     float ComputePillLeftDip(float pillW) const noexcept;
     int HitTestSlot(float dipX, float dipY) const noexcept;
-    Microsoft::WRL::ComPtr<ID2D1Bitmap> ExtractIconBitmap(HWND hwnd, const wchar_t* exePath, ID2D1DeviceContext* ctx) noexcept;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> ExtractIconBitmap(
+        HWND hwnd, const wchar_t* exePath, ID2D1DeviceContext* ctx,
+        D2D1_RECT_F* outSrcRect, bool* outHasSrcRect) noexcept;
 
     static constexpr int kMaxItems = 24;
 
