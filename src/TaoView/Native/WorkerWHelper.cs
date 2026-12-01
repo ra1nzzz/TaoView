@@ -175,11 +175,11 @@ public sealed class WorkerWHelper : IWorkerWHelper
         style |= Win32Constants.WS_CHILD | Win32Constants.WS_VISIBLE | WS_CLIPSIBLINGS;
         SetWindowLongPtrW(wallpaperHwnd, Win32Constants.GWL_STYLE, new nint(style));
 
-        if (raisedDesktop)
+        long ex = GetWindowLongPtrW(wallpaperHwnd, Win32Constants.GWL_EXSTYLE).ToInt64();
+        if (raisedDesktop || (ex & Win32Constants.WS_EX_LAYERED) != 0)
         {
             // On Win11 Build 26200 Progman has WS_EX_NOREDIRECTIONBITMAP; keep WS_EX_LAYERED with full alpha
-            // so WebView2 / DirectComposition surfaces remain visible beneath SHELLDLL_DefView.
-            long ex = GetWindowLongPtrW(wallpaperHwnd, Win32Constants.GWL_EXSTYLE).ToInt64();
+            // so child surfaces remain visible beneath SHELLDLL_DefView, and never leave Classic-WorkerW at alpha=0.
             ex |= Win32Constants.WS_EX_LAYERED;
             SetWindowLongPtrW(wallpaperHwnd, Win32Constants.GWL_EXSTYLE, new nint(ex));
             SetLayeredWindowAttributes(wallpaperHwnd, 0, 255, LWA_ALPHA);
@@ -203,6 +203,7 @@ public sealed class WorkerWHelper : IWorkerWHelper
     private bool AttachFallbackBottom(nint wallpaperHwnd, DisplayInfo display)
     {
         DwmGlassHelper.SetToolWindow(wallpaperHwnd, noActivate: true, clickThrough: true);
+        SetLayeredWindowAttributes(wallpaperHwnd, 0, 255, LWA_ALPHA);
         _wallpaperHwnd = wallpaperHwnd;
         _hostParent = 0;
         _defViewHwnd = 0;

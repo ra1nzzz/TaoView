@@ -55,15 +55,9 @@ public partial class WallpaperWindow : Window
         _services = services;
         InitializeComponent();
 
-        _useCpuPipeline = OrbitWaveCpuRenderer.DetectNoGpuEnvironment();
-        if (!_useCpuPipeline)
-        {
-            _gpuEffect = OrbitWaveShaderCompiler.CreateEffectOrNull();
-            if (_gpuEffect == null)
-            {
-                _useCpuPipeline = true;
-            }
-        }
+        // Always render Orbit Wave via SIMD AVX2/SSE2 WriteableBitmap pipeline on desktop WallpaperWindow:
+        // WPF ps_3_0 ShaderEffect (SW_PS3=False) renders pure black (0,0,0) on Win11 Progman WS_EX_NOREDIRECTIONBITMAP layered children.
+        _useCpuPipeline = true;
 
         RenderOptions.SetBitmapScalingMode(CpuBitmapSurface, BitmapScalingMode.Linear);
         RenderOptions.SetBitmapScalingMode(CustomPhotoSurface, BitmapScalingMode.HighQuality);
@@ -114,24 +108,15 @@ public partial class WallpaperWindow : Window
     private void OnSystemSessionOrDisplayChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(() =>
     {
         if (_isDisposed) return;
-        bool wantCpu = OrbitWaveCpuRenderer.DetectNoGpuEnvironment();
-        if (!wantCpu && _gpuEffect == null)
-        {
-            _gpuEffect = OrbitWaveShaderCompiler.CreateEffectOrNull();
-            if (_gpuEffect == null) wantCpu = true;
-        }
-        if (wantCpu != _useCpuPipeline)
-        {
-            _useCpuPipeline = wantCpu;
-            ApplyWallpaperModeAndRender();
-        }
+        _useCpuPipeline = true;
+        ApplyWallpaperModeAndRender();
     });
 
     protected override void OnSourceInitialized(EventArgs e)
     {
-        base.OnSourceInitialized(e);
         var hwnd = DwmGlassHelper.GetHwnd(this);
         DwmGlassHelper.SetToolWindow(hwnd, noActivate: true, clickThrough: true);
+        base.OnSourceInitialized(e);
     }
 
     protected override void OnClosed(EventArgs e)

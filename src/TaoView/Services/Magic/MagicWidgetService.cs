@@ -1190,8 +1190,8 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         if (surface == MagicSurface.Widget)
         {
             var (spanCols, spanRows) = draftEntry.Plan.Size.ToGridSpan();
-            double widthDip = spanCols <= 8 ? 139 : 295;
-            double heightDip = spanRows <= 8 ? 139 : 295;
+            double widthDip = Math.Round(spanCols * TaoTokens.MicroGridUnitDip);
+            double heightDip = Math.Round(spanRows * TaoTokens.MicroGridUnitDip);
 
             Interlocked.Increment(ref _suppressConfigRebuildDepth);
             try
@@ -1338,11 +1338,15 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                     if (enabledCount >= MaxEnabledWidgets)
                         return new MagicResult<MagicEntry>(MagicOutcome.LimitReached, null, $"桌面最多同时启用 {MaxEnabledWidgets} 张魔法卡片");
 
-                    _config.Update(cfg =>
+                    Interlocked.Increment(ref _suppressConfigRebuildDepth);
+                    try
                     {
-                        var c = FindCard(cfg, change.WidgetId);
-                        if (c is not null) c.Enabled = true;
-                    });
+                        _config.Update(cfg => EnsureDesktopCardInConfig(cfg, rec, enableWidgetsIfDisabled: true));
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref _suppressConfigRebuildDepth);
+                    }
                 }
                 else
                 {
@@ -1726,6 +1730,49 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
                 _store.SaveMetaSafe(enabledTopBars[i].WidgetId, enabledTopBars[i].Meta);
             }
         }
+
+        // Self-heal desktop card entries for previously enabled Magic Widgets whose config.json entry was lost (e.g. v3 downgrade/upgrade)
+        List<InstalledRecord>? missingDesktopCards = null;
+        var curCfg = _config.Current;
+        int curEnabledMagic = curCfg.Widgets.Cards.Count(c => c.Type == WidgetCardType.MagicWidget && c.Enabled);
+        lock (_lock)
+        {
+            foreach (var rec in _records.Values.OrderBy(r => r.Meta.Order).ThenByDescending(r => r.Meta.UpdatedUtc))
+            {
+                if (rec.Meta.Surface != MagicSurface.Widget || !rec.Meta.Enabled) continue;
+                if (FindCard(curCfg, rec.WidgetId) is not null) continue;
+                if (curEnabledMagic >= MaxEnabledWidgets) break;
+                missingDesktopCards ??= new List<InstalledRecord>();
+                missingDesktopCards.Add(rec);
+                curEnabledMagic++;
+            }
+        }
+        if (missingDesktopCards is { Count: > 0 })
+        {
+            Interlocked.Increment(ref _suppressConfigRebuildDepth);
+            try
+            {
+                _config.Update(cfg =>
+                {
+                    int enabledMagic = cfg.Widgets.Cards.Count(c => c.Type == WidgetCardType.MagicWidget && c.Enabled);
+                    foreach (var rec in missingDesktopCards)
+                    {
+                        if (FindCard(cfg, rec.WidgetId) is null && enabledMagic >= MaxEnabledWidgets) break;
+                        EnsureDesktopCardInConfig(cfg, rec, enableWidgetsIfDisabled: false);
+                        enabledMagic = cfg.Widgets.Cards.Count(c => c.Type == WidgetCardType.MagicWidget && c.Enabled);
+                    }
+                });
+            }
+            catch
+            {
+                // Best-effort startup heal; user can still toggle cleanly in Settings later
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _suppressConfigRebuildDepth);
+            }
+        }
+
         RebuildInstalledListAndNotify();
     }
 
@@ -1821,6 +1868,50 @@ public sealed class MagicWidgetService : IMagicWidgetService, IDisposable
         cfg.Widgets.Cards.FirstOrDefault(c =>
             c.Type == WidgetCardType.MagicWidget &&
             string.Equals(c.MagicWidgetId, widgetId.ToString("N"), StringComparison.OrdinalIgnoreCase));
+
+    private void EnsureDesktopCardInConfig(TaoViewConfig cfg, InstalledRecord rec, bool enableWidgetsIfDisabled)
+    {
+        if (enableWidgetsIfDisabled && !cfg.Widgets.Enabled)
+            cfg.Widgets.Enabled = true;
+
+        var existing = FindCard(cfg, rec.WidgetId);
+        var (defSpanCols, defSpanRows) = rec.Plan.Size.ToGridSpan();
+        if (existing is not null)
+        {
+            if (existing.SpanCols <= 0 || existing.SpanRows <= 0)
+            {
+                existing.SpanCols = defSpanCols;
+                existing.SpanRows = defSpanRows;
+            }
+            if (existing.Width <= 0 || existing.Height <= 0)
+            {
+                existing.Width = Math.Round(existing.SpanCols * TaoTokens.MicroGridUnitDip);
+                existing.Height = Math.Round(existing.SpanRows * TaoTokens.MicroGridUnitDip);
+            }
+            existing.Enabled = true;
+            return;
+        }
+
+        var (page, col, row, sc, sr) = MagicPlacement.FindBestSlot(cfg, _shell.PrimaryDisplay, rec.Plan.Size);
+        string cardId = string.IsNullOrWhiteSpace(rec.Meta.CardId)
+            ? $"card-magic-{rec.WidgetId:N}"
+            : rec.Meta.CardId;
+        cfg.Widgets.Cards.Add(new DesktopCardConfig
+        {
+            Id = cardId,
+            Type = WidgetCardType.MagicWidget,
+            MagicWidgetId = rec.WidgetId.ToString("N"),
+            Enabled = true,
+            PageId = page,
+            Col = col,
+            Row = row,
+            SpanCols = sc,
+            SpanRows = sr,
+            Width = Math.Round(sc * TaoTokens.MicroGridUnitDip),
+            Height = Math.Round(sr * TaoTokens.MicroGridUnitDip),
+            Opacity = 0.80
+        });
+    }
 
     private static void InitializeDefaultSources(InstalledRecord rec)
     {

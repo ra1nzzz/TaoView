@@ -2334,7 +2334,14 @@ public partial class SettingsWindow : Window
             toggle.Click += async (_, _) =>
             {
                 var edit = toggle.IsChecked == true ? MagicEdit.Show : MagicEdit.Hide;
-                await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(entry.WidgetId, edit));
+                var res = await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(entry.WidgetId, edit));
+                if (res.Outcome != MagicOutcome.Ok)
+                {
+                    toggle.IsChecked = entry.Enabled;
+                    TaoMotion.ShakeHorizontal(toggle);
+                    if (!string.IsNullOrWhiteSpace(res.ErrorMessage))
+                        MessageBox.Show(res.ErrorMessage, "魔法面板", MessageBoxButton.OK, MessageBoxImage.Information);
+                }
             };
 
             right.Children.Add(editBtn);

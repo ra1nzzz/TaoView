@@ -1071,7 +1071,7 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
             RenderScale = w.RenderScale,
             FpsLimit = w.FpsLimit,
             InteractiveMouse = w.InteractiveMouse,
-            Visibility = paused ? 0.0 : 1.0,
+            Visibility = _isWallpaperExiting ? 0.0 : 1.0,
             LifecycleCommand = paused ? "exit" : "intro",
             LifecycleEpoch = Volatile.Read(ref _wallpaperLifecycleEpoch),
             Palette = TaoThemeTokens.NormalizePaletteKey(cfg.General.FluidOrbPalette),

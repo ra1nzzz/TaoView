@@ -2980,6 +2980,97 @@ finally
     }
 }
 
+// 20. v2.4.2 Regressions: MagicWidget orphan card recreation/auto-heal & OrbitWave visible frame
+{
+    string tmpMagicDir = Path.Combine(Path.GetTempPath(), "TaoView_MagicHeal_" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(tmpMagicDir);
+    try
+    {
+        var cfgSvc = new TestConfigService(tmpMagicDir);
+        cfgSvc.Current.Widgets.Enabled = false;
+        var shellSvc = new TestShellCoordinator();
+        var fakeRunner = new AlwaysMissingRunner();
+        using var agentSvc = new AgentCliService(cfgSvc, fakeRunner);
+        var store = new MagicStore(tmpMagicDir);
+
+        Guid widShow = Guid.NewGuid();
+        string manifestShow = """{"schemaVersion":"magic-widget-v1","title":"孤立卡片显示","icon":"sparkles","sizePreset":"8x8","root":{"type":"text","text":"OK"}}""";
+        var planShow = MagicValidator.ValidateAndCompile(manifestShow, widShow).Value!;
+        var metaShow = new MagicWidgetMeta
+        {
+            WidgetId = widShow.ToString("N"),
+            CardId = "card-magic-" + widShow.ToString("N")[..8],
+            Digest = planShow.Digest,
+            Title = planShow.Title,
+            Size = planShow.Size,
+            Surface = MagicSurface.Widget,
+            Enabled = false
+        };
+        store.TrySaveWidgetBundle(widShow, planShow.FormattedManifestJson, metaShow, planShow, MagicReducer.CreateDefaultState(planShow, DateTimeOffset.UtcNow), out _);
+
+        using var svc = new MagicWidgetService(cfgSvc, shellSvc, new TestDesktopItemsService(), agentSvc, fakeRunner);
+        var showRes = await svc.ChangeAsync(new MagicChangeRequest(widShow, MagicEdit.Show));
+        var recreatedCard = cfgSvc.Current.Widgets.Cards.FirstOrDefault(c =>
+            c.Type == WidgetCardType.MagicWidget &&
+            string.Equals(c.MagicWidgetId, widShow.ToString("N"), StringComparison.OrdinalIgnoreCase));
+        var showEntry = svc.Installed.FirstOrDefault(x => x.WidgetId == widShow);
+
+        Guid widHeal = Guid.NewGuid();
+        string manifestHeal = """{"schemaVersion":"magic-widget-v1","title":"启动自愈卡片","icon":"cpu","sizePreset":"17x8","root":{"type":"text","text":"HEAL"}}""";
+        var planHeal = MagicValidator.ValidateAndCompile(manifestHeal, widHeal).Value!;
+        var metaHeal = new MagicWidgetMeta
+        {
+            WidgetId = widHeal.ToString("N"),
+            CardId = "card-magic-" + widHeal.ToString("N")[..8],
+            Digest = planHeal.Digest,
+            Title = planHeal.Title,
+            Size = planHeal.Size,
+            Surface = MagicSurface.Widget,
+            Enabled = true
+        };
+        store.TrySaveWidgetBundle(widHeal, planHeal.FormattedManifestJson, metaHeal, planHeal, MagicReducer.CreateDefaultState(planHeal, DateTimeOffset.UtcNow), out _);
+
+        using var svcHeal = new MagicWidgetService(cfgSvc, shellSvc, new TestDesktopItemsService(), agentSvc, fakeRunner);
+        var healedCard = cfgSvc.Current.Widgets.Cards.FirstOrDefault(c =>
+            c.Type == WidgetCardType.MagicWidget &&
+            string.Equals(c.MagicWidgetId, widHeal.ToString("N"), StringComparison.OrdinalIgnoreCase));
+        var healedEntry = svcHeal.Installed.FirstOrDefault(x => x.WidgetId == widHeal);
+
+        Check("MagicWidgetService.ChangeAsync(Show) & LoadInstalledFromDisk self-heal missing DesktopCardConfig entries",
+            showRes.Outcome == MagicOutcome.Ok &&
+            cfgSvc.Current.Widgets.Enabled &&
+            recreatedCard is not null && recreatedCard.Enabled && (showEntry?.Enabled ?? false) &&
+            healedCard is not null && healedCard.Enabled && (healedEntry?.Enabled ?? false));
+    }
+    finally
+    {
+        try { Directory.Delete(tmpMagicDir, recursive: true); } catch { }
+    }
+
+    var wpCpu = new TaoView.Controls.OrbitWaveCpuRenderer();
+    uint[] wpBuf = new uint[320 * 180];
+    wpCpu.RenderFrame(wpBuf, 320, 180, new TaoView.Controls.OrbitWaveParams(
+        TimeSec: 1.5,
+        Brightness: 1.0f,
+        Visibility: 1.0f,
+        InteractiveMouse: false,
+        PointerX: 0.5f,
+        PointerY: 0.5f,
+        PrimaryRgb: new System.Numerics.Vector3(0.24f, 0.50f, 1.0f),
+        SecondaryRgb: new System.Numerics.Vector3(0.22f, 0.85f, 0.75f),
+        SurfaceRgb: new System.Numerics.Vector3(0.05f, 0.06f, 0.10f),
+        ErrorRgb: new System.Numerics.Vector3(0.9f, 0.3f, 0.35f),
+        EnableUiProtection: true));
+    uint wpMaxB = 0;
+    for (int i = 0; i < wpBuf.Length; i++)
+    {
+        uint b = wpBuf[i] & 0xFF;
+        if (b > wpMaxB) wpMaxB = b;
+    }
+    Check("OrbitWaveCpuRenderer renders visible non-black frame when active/paused with Visibility=1.0",
+        wpMaxB > 180);
+}
+
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");
 return failed == 0 ? 0 : 1;
 

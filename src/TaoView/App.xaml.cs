@@ -1,3 +1,4 @@
+using System.IO;
 using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
@@ -57,11 +58,13 @@ public partial class App : System.Windows.Application
 
     private void OnUnhandledException(object sender, UnhandledExceptionEventArgs e)
     {
+        LogExceptionSafe("UnhandledException", e.ExceptionObject as Exception);
         SafeRestoreAndDispose();
     }
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
+        LogExceptionSafe("DispatcherUnhandledException", e.Exception);
         // Keep app alive on minor UI exceptions; restore native OS state if fatal
         if (e.Exception is OutOfMemoryException or AccessViolationException)
         {
@@ -69,6 +72,26 @@ public partial class App : System.Windows.Application
             return;
         }
         e.Handled = true;
+    }
+
+    private static void LogExceptionSafe(string tag, Exception? ex)
+    {
+        if (ex is null) return;
+        try
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "TaoView");
+            Directory.CreateDirectory(dir);
+            string logPath = Path.Combine(dir, "last-error.log");
+            if (File.Exists(logPath) && new FileInfo(logPath).Length > 262_144)
+            {
+                File.WriteAllText(logPath, string.Empty);
+            }
+            string entry = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}] [{tag}] {ex}\n\n";
+            File.AppendAllText(logPath, entry);
+        }
+        catch { }
     }
 
     private void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
