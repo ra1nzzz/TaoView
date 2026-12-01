@@ -15,11 +15,12 @@ namespace tao::wallpaper {
 
 namespace {
 
-bool g_ignInit = false;
+INIT_ONCE g_lutOnce = INIT_ONCE_STATIC_INIT;
+INIT_ONCE g_csOnce = INIT_ONCE_STATIC_INIT;
+CRITICAL_SECTION g_renderCs{};
 float g_ignLut[64 * 64];
 
-void EnsureIgnLut() noexcept {
-    if (g_ignInit) return;
+BOOL CALLBACK InitIgnOnceCb(PINIT_ONCE, PVOID, PVOID*) {
     for (int y = 0; y < 64; ++y) {
         for (int x = 0; x < 64; ++x) {
             float dotv = 0.06711056f * x + 0.00583715f * y;
@@ -29,7 +30,16 @@ void EnsureIgnLut() noexcept {
             g_ignLut[(y << 6) | x] = (ign - 0.5f) / 255.0f;
         }
     }
-    g_ignInit = true;
+    return TRUE;
+}
+
+BOOL CALLBACK InitCsOnceCb(PINIT_ONCE, PVOID, PVOID*) {
+    InitializeCriticalSection(&g_renderCs);
+    return TRUE;
+}
+
+void EnsureIgnLut() noexcept {
+    InitOnceExecuteOnce(&g_lutOnce, InitIgnOnceCb, nullptr, nullptr);
 }
 
 struct ScratchBuffers {
@@ -56,7 +66,7 @@ struct ScratchBuffers {
     int* qY1 = nullptr;
     float* qWy = nullptr;
 
-    void Ensure(int w, int h, int qw, int qh) noexcept {
+    bool Ensure(int w, int h, int qw, int qh) noexcept {
         if (w > capW) {
             capW = w;
             _aligned_free(colPx); _aligned_free(colPx2);
@@ -98,6 +108,9 @@ struct ScratchBuffers {
             qG = static_cast<float*>(_aligned_malloc(sizeof(float) * qn, 32));
             qB = static_cast<float*>(_aligned_malloc(sizeof(float) * qn, 32));
         }
+        return colPx && colPx2 && colW1 && colW2 &&
+               rowPy && rowPy2 && qY0 && qY1 && qWy &&
+               qPx && qPx2 && qW1 && qW2 && qPy && qPy2 && qR && qG && qB;
     }
 };
 
@@ -298,13 +311,18 @@ void RenderOrbitWaveCpuFrame(
     bool forceSse2) noexcept {
     if (!bgraOut || width <= 0 || height <= 0) return;
     EnsureIgnLut();
+    InitOnceExecuteOnce(&g_csOnce, InitCsOnceCb, nullptr, nullptr);
+    EnterCriticalSection(&g_renderCs);
 
     if (brightness < 0.35f) brightness = 0.35f;
     if (brightness > 1.45f) brightness = 1.45f;
 
     const int qW = (width + 3) / 4;
     const int qH = (height + 3) / 4;
-    g_scratch.Ensure(width, height, qW, qH);
+    if (!g_scratch.Ensure(width, height, qW, qH)) {
+        LeaveCriticalSection(&g_renderCs);
+        return;
+    }
 
     const float aspect = static_cast<float>(width) / static_cast<float>(height);
     const float t = timeSec * speed;
@@ -367,33 +385,37 @@ void RenderOrbitWaveCpuFrame(
             g_scratch.qPy, g_scratch.qPy2, brightness);
     }
 
-    CompositeRowCtx ctx{};
-    ctx.bgraOut = bgraOut;
-    ctx.width = width;
-    ctx.height = height;
-    ctx.qW = qW;
-    ctx.qH = qH;
-    ctx.sb = &g_scratch;
-    ctx.brightness = brightness;
-    ctx.interactive = cursorInteractive;
-    ctx.mx = mouseX;
-    ctx.my = mouseY;
-    ctx.nextY = 0;
+    static CompositeRowCtx s_ctx{};
+    static PTP_WORK s_work = nullptr;
+    s_ctx.bgraOut = bgraOut;
+    s_ctx.width = width;
+    s_ctx.height = height;
+    s_ctx.qW = qW;
+    s_ctx.qH = qH;
+    s_ctx.sb = &g_scratch;
+    s_ctx.brightness = brightness;
+    s_ctx.interactive = cursorInteractive;
+    s_ctx.mx = mouseX;
+    s_ctx.my = mouseY;
+    s_ctx.nextY = 0;
 
     SYSTEM_INFO si{};
     GetSystemInfo(&si);
     int threads = static_cast<int>(si.dwNumberOfProcessors);
     if (threads > 8) threads = 8;
     if (height >= 256 && threads > 1) {
-        PTP_WORK work = CreateThreadpoolWork(CompositeWorker, &ctx, nullptr);
-        if (work) {
-            for (int i = 0; i < threads; ++i) SubmitThreadpoolWork(work);
-            WaitForThreadpoolWorkCallbacks(work, FALSE);
-            CloseThreadpoolWork(work);
+        if (!s_work) {
+            s_work = CreateThreadpoolWork(CompositeWorker, &s_ctx, nullptr);
+        }
+        if (s_work) {
+            for (int i = 0; i < threads; ++i) SubmitThreadpoolWork(s_work);
+            WaitForThreadpoolWorkCallbacks(s_work, FALSE);
+            LeaveCriticalSection(&g_renderCs);
             return;
         }
     }
-    CompositeWorker(nullptr, &ctx, nullptr);
+    CompositeWorker(nullptr, &s_ctx, nullptr);
+    LeaveCriticalSection(&g_renderCs);
 }
 
 } // namespace tao::wallpaper

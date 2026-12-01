@@ -10,14 +10,16 @@ PUBLISH_DIR="$REPO_DIR/publish/TaoView"
 SKIP_BUILD=0
 START_APP=1
 ENABLE_AUTOSTART=0
+NATIVE_BUILD=0
 
 for arg in "$@"; do
   case "$arg" in
+    --native) NATIVE_BUILD=1 ;;
     --skip-build) SKIP_BUILD=1 ;;
     --no-start) START_APP=0 ;;
     --autostart) ENABLE_AUTOSTART=1 ;;
     -h|--help)
-      echo "Usage: $0 [--skip-build] [--no-start] [--autostart]"
+      echo "Usage: $0 [--native] [--skip-build] [--no-start] [--autostart]"
       echo "Configure target via .deploy.env (see scripts/.deploy.env.example) or TAOVIEW_* env vars."
       exit 0
       ;;
@@ -31,7 +33,17 @@ TMP_ZIP="$TMP_DIR/taoview_release.zip"
 TMP_PS1="$TMP_DIR/taoview_deploy.ps1"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-if [[ "$SKIP_BUILD" -eq 0 ]]; then
+if [[ "$NATIVE_BUILD" -eq 1 ]]; then
+  PUBLISH_DIR="$REPO_DIR/publish/TaoView-Native-Stage"
+  if [[ "$SKIP_BUILD" -eq 0 ]]; then
+    echo "[1/4] Building Native C++20 TaoView via MSVC 2022..."
+    WIN_SCRIPT="$(wslpath -w "$REPO_DIR/scripts/build-native.ps1")"
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_SCRIPT"
+  fi
+  rm -rf "$PUBLISH_DIR"
+  mkdir -p "$PUBLISH_DIR"
+  cp "$REPO_DIR/publish/TaoView-Native/TaoView.exe" "$PUBLISH_DIR/TaoView.exe"
+elif [[ "$SKIP_BUILD" -eq 0 ]]; then
   echo "[1/4] Publishing TaoView (Release, win-x64, framework-dependent) via Windows .NET 8 SDK..."
   WIN_REPO="$(wslpath -w "$REPO_DIR")"
   WIN_PUB="$(wslpath -w "$PUBLISH_DIR")"
@@ -100,35 +112,38 @@ if (\$procs) {
   Start-Sleep -Milliseconds 800
 }
 
-Write-Output "Extracting package to \$installDir (preserving portable.flag and data/ if present)..."
+Write-Output "Validating & staging package before updating \$installDir (preserving portable.flag and data/)..."
 New-Item -ItemType Directory -Path \$installDir -Force | Out-Null
-Get-ChildItem -Path \$installDir -Force -ErrorAction SilentlyContinue |
-  Where-Object { \$_.Name -notin @('portable.flag', 'data') } |
-  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+\$stageDir = "\$installDir.__stage"
+if (Test-Path \$stageDir) { Remove-Item -Recurse -Force \$stageDir -ErrorAction SilentlyContinue }
+New-Item -ItemType Directory -Path \$stageDir -Force | Out-Null
+
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 \$zip = [System.IO.Compression.ZipFile]::OpenRead(\$zipPath)
 try {
+  if (\$zip.Entries.Count -eq 0) { throw "Uploaded zip is empty: \$zipPath" }
   foreach (\$entry in \$zip.Entries) {
-    \$dest = Join-Path \$installDir \$entry.FullName
+    \$dest = Join-Path \$stageDir \$entry.FullName
     if ([string]::IsNullOrEmpty(\$entry.Name)) {
       New-Item -ItemType Directory -Path \$dest -Force | Out-Null
       continue
     }
     \$parent = Split-Path -Parent \$dest
     if (\$parent) { New-Item -ItemType Directory -Path \$parent -Force | Out-Null }
-    try {
-      [System.IO.Compression.ZipFileExtensions]::ExtractToFile(\$entry, \$dest, \$true)
-    } catch [System.IO.IOException] {
-      if ((Test-Path \$dest) -and ((Get-Item \$dest).Length -eq \$entry.Length)) {
-        Write-Output "Skipped locked identical file: \$(\$entry.FullName)"
-      } else {
-        throw
-      }
-    }
+    [System.IO.Compression.ZipFileExtensions]::ExtractToFile(\$entry, \$dest, \$true)
   }
+} catch {
+  Remove-Item -Recurse -Force \$stageDir -ErrorAction SilentlyContinue
+  throw
 } finally {
   \$zip.Dispose()
 }
+
+Get-ChildItem -Path \$installDir -Force -ErrorAction SilentlyContinue |
+  Where-Object { \$_.Name -notin @('portable.flag', 'data', '__stage') -and \$_.FullName -ne \$stageDir } |
+  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+Copy-Item -Path "\$stageDir\*" -Destination \$installDir -Recurse -Force
+Remove-Item -Recurse -Force \$stageDir -ErrorAction SilentlyContinue
 Remove-Item \$zipPath -Force -ErrorAction SilentlyContinue
 
 if (\$enableAutostart -eq 1) {

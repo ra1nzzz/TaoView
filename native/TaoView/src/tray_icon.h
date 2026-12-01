@@ -17,12 +17,17 @@ class TrayIconHost {
 public:
     bool Create(HINSTANCE hInst, TrayCommandCallback onCmd, void* ctx) noexcept;
     void Destroy() noexcept;
+    HWND Hwnd() const noexcept { return m_hwnd; }
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    bool AddTrayIcon() noexcept;
+
+    HINSTANCE m_hInst = nullptr;
     HWND m_hwnd = nullptr;
     TrayCommandCallback m_onCmd = nullptr;
     void* m_ctx = nullptr;
+    UINT m_msgTaskbarCreated = 0;
     bool m_added = false;
 };
 

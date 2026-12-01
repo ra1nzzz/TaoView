@@ -837,21 +837,24 @@ public sealed class TrayBridge : ITrayBridge
 
     private void ReleaseInvisibleTaskbarHold()
     {
-        if (!_trayHeldInvisibleForOverflow)
+        lock (_opLock)
         {
-            _taskbar.EnsureHiddenIfEnabled();
-            return;
-        }
+            if (!_trayHeldInvisibleForOverflow)
+            {
+                _taskbar.EnsureHiddenIfEnabled();
+                return;
+            }
 
-        _trayHeldInvisibleForOverflow = false;
-        nint tray = FindWindowW("Shell_TrayWnd", null);
-        if (tray != 0)
-        {
-            ShowWindow(tray, Win32Constants.SW_HIDE);
-            SetLayeredWindowAttributes(tray, 0, 255, LWA_ALPHA);
-            SetWindowLongPtrW(tray, Win32Constants.GWL_EXSTYLE, new nint(_savedTrayExStyle));
+            _trayHeldInvisibleForOverflow = false;
+            nint tray = FindWindowW("Shell_TrayWnd", null);
+            if (tray != 0)
+            {
+                ShowWindow(tray, Win32Constants.SW_HIDE);
+                SetLayeredWindowAttributes(tray, 0, 255, LWA_ALPHA);
+                SetWindowLongPtrW(tray, Win32Constants.GWL_EXSTYLE, new nint(_savedTrayExStyle));
+            }
+            _taskbar.SetSilentSamplingGuard(false);
         }
-        _taskbar.SetSilentSamplingGuard(false);
     }
 
     /// <summary>

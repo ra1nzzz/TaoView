@@ -124,8 +124,8 @@ internal static class MagicPlacement
             if (card.Type == WidgetCardType.MagicWidget && card.PageId != pageId) continue;
 
             int resolvedCol = card.Col < 0 ? Math.Max(0, totalCols + card.Col) : card.Col;
-            int sc = Math.Clamp(card.SpanCols > 0 ? card.SpanCols : 17, 4, 40);
-            int sr = Math.Clamp(card.SpanRows > 0 ? card.SpanRows : 8, 4, 30);
+            int sc = Math.Clamp(card.SpanCols > 0 ? card.SpanCols : 19, 4, 40);
+            int sr = Math.Clamp(card.SpanRows > 0 ? card.SpanRows : 9, 4, 30);
             list.Add(new GridRect(resolvedCol, Math.Max(0, card.Row), sc, sr));
         }
 
@@ -133,11 +133,11 @@ internal static class MagicPlacement
         foreach (var fc in cfg.DesktopZones.FileCards)
         {
             int resolvedCol = fc.Col < 0 ? Math.Max(0, totalCols + fc.Col) : fc.Col;
-            list.Add(new GridRect(resolvedCol, Math.Max(0, fc.Row), Math.Max(8, fc.SpanCols), Math.Max(8, fc.SpanRows)));
+            list.Add(new GridRect(resolvedCol, Math.Max(0, fc.Row), Math.Max(9, fc.SpanCols), Math.Max(9, fc.SpanRows)));
         }
         if (cfg.DesktopZones.OverflowCardCol >= 0 && cfg.DesktopZones.OverflowCardRow >= 0)
         {
-            list.Add(new GridRect(cfg.DesktopZones.OverflowCardCol, cfg.DesktopZones.OverflowCardRow, 8, 8));
+            list.Add(new GridRect(cfg.DesktopZones.OverflowCardCol, cfg.DesktopZones.OverflowCardRow, 9, 9));
         }
 
         return list;

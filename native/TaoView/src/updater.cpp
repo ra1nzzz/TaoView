@@ -44,28 +44,125 @@ ParsedSemVer ParseSemVerStr(const char* s) noexcept {
     return v;
 }
 
+int ComparePrerelease(const char* a, const char* b) noexcept {
+    const char* pa = a;
+    const char* pb = b;
+    while (*pa || *pb) {
+        const char* da = std::strchr(pa, '.');
+        const char* db = std::strchr(pb, '.');
+        size_t la = da ? static_cast<size_t>(da - pa) : std::strlen(pa);
+        size_t lb = db ? static_cast<size_t>(db - pb) : std::strlen(pb);
+        if (la == 0 && lb == 0) break;
+        if (la == 0) return -1;
+        if (lb == 0) return 1;
+
+        auto isNumeric = [](const char* s, size_t n) noexcept {
+            for (size_t i = 0; i < n; ++i) {
+                if (!std::isdigit(static_cast<unsigned char>(s[i]))) return false;
+            }
+            return n > 0;
+        };
+        bool na = isNumeric(pa, la);
+        bool nb = isNumeric(pb, lb);
+        if (na && nb) {
+            unsigned long long va = std::strtoull(pa, nullptr, 10);
+            unsigned long long vb = std::strtoull(pb, nullptr, 10);
+            if (va != vb) return va < vb ? -1 : 1;
+        } else if (na != nb) {
+            return na ? -1 : 1; // SemVer: numeric identifiers always have lower precedence than non-numeric
+        } else {
+            size_t m = la < lb ? la : lb;
+            int cmp = std::strncmp(pa, pb, m);
+            if (cmp != 0) return cmp < 0 ? -1 : 1;
+            if (la != lb) return la < lb ? -1 : 1;
+        }
+        pa = da ? (da + 1) : (pa + la);
+        pb = db ? (db + 1) : (pb + lb);
+    }
+    return 0;
+}
+
+const char* SkipWs(const char* p) noexcept {
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    return p;
+}
+
+// Skips strings safely when locating a top-level boolean field before "assets"
+bool FindBoolFieldTop(const char* json, const char* key, bool* outVal) noexcept {
+    const char* assetsPos = std::strstr(json, "\"assets\"");
+    size_t limitLen = assetsPos ? static_cast<size_t>(assetsPos - json) : std::strlen(json);
+    char pat[64];
+    std::snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char* hit = std::strstr(json, pat);
+    if (!hit || static_cast<size_t>(hit - json) >= limitLen) return false;
+    const char* p = SkipWs(hit + std::strlen(pat));
+    if (*p != ':') return false;
+    p = SkipWs(p + 1);
+    if (std::strncmp(p, "true", 4) == 0) { *outVal = true; return true; }
+    if (std::strncmp(p, "false", 5) == 0) { *outVal = false; return true; }
+    return false;
+}
+
 bool TryExtractJsonStringAfter(const char* haystack, const char* key, char* outBuf, size_t maxOut, const char** outEnd = nullptr) noexcept {
     char pat[64];
     std::snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char* p = std::strstr(haystack, pat);
-    if (!p) return false;
-    p += std::strlen(pat);
-    while (*p == ' ' || *p == '\t' || *p == ':') ++p;
-    if (*p != '"') return false;
-    ++p;
-    size_t n = 0;
-    while (*p && *p != '"' && n + 1 < maxOut) {
-        if (*p == '\\' && p[1]) ++p;
-        outBuf[n++] = *p++;
+    const char* cursor = haystack;
+    while (const char* p = std::strstr(cursor, pat)) {
+        const char* afterKey = SkipWs(p + std::strlen(pat));
+        if (*afterKey != ':') {
+            cursor = p + std::strlen(pat);
+            continue;
+        }
+        const char* v = SkipWs(afterKey + 1);
+        if (*v != '"') {
+            cursor = afterKey + 1;
+            continue;
+        }
+        ++v;
+        size_t n = 0;
+        while (*v && *v != '"' && n + 1 < maxOut) {
+            if (*v == '\\' && v[1]) {
+                ++v;
+                switch (*v) {
+                case 'n': outBuf[n++] = '\n'; break;
+                case 'r': outBuf[n++] = '\r'; break;
+                case 't': outBuf[n++] = '\t'; break;
+                default: outBuf[n++] = *v; break;
+                }
+                ++v;
+            } else {
+                outBuf[n++] = *v++;
+            }
+        }
+        outBuf[n] = '\0';
+        if (outEnd) *outEnd = (*v == '"') ? (v + 1) : v;
+        return true;
     }
-    outBuf[n] = '\0';
-    if (outEnd) *outEnd = p;
-    return true;
+    return false;
 }
 
 bool StartsWithNoCaseW(const wchar_t* s, const wchar_t* prefix) noexcept {
     size_t n = std::wcslen(prefix);
     return _wcsnicmp(s, prefix, n) == 0;
+}
+
+bool EndsWithNoCaseA(const char* s, const char* suffix) noexcept {
+    size_t ls = std::strlen(s);
+    size_t lsf = std::strlen(suffix);
+    if (ls < lsf) return false;
+    return _stricmp(s + (ls - lsf), suffix) == 0;
+}
+
+bool IsSafeOwnerSlashRepo(const wchar_t* s) noexcept {
+    if (!s || !*s) return false;
+    int slashes = 0;
+    for (const wchar_t* p = s; *p; ++p) {
+        if (*p == L'/') { ++slashes; continue; }
+        bool ok = (*p >= L'a' && *p <= L'z') || (*p >= L'A' && *p <= L'Z') ||
+                  (*p >= L'0' && *p <= L'9') || *p == L'-' || *p == L'_' || *p == L'.';
+        if (!ok) return false;
+    }
+    return slashes == 1;
 }
 
 } // namespace
@@ -78,8 +175,7 @@ int CompareSemVer(const char* a, const char* b) noexcept {
     if (va.patch != vb.patch) return va.patch < vb.patch ? -1 : 1;
     if (va.hasPre != vb.hasPre) return va.hasPre ? -1 : 1;
     if (!va.hasPre) return 0;
-    int cmp = std::strcmp(va.pre, vb.pre);
-    return cmp < 0 ? -1 : (cmp > 0 ? 1 : 0);
+    return ComparePrerelease(va.pre, vb.pre);
 }
 
 bool IsTrustedDownloadUrl(const wchar_t* url) noexcept {
@@ -165,7 +261,10 @@ bool ComputeFileSha256Hex(const wchar_t* filePath, char* outHex65) noexcept {
 bool ParseLatestReleaseJson(const char* json, ReleaseInfo* outInfo) noexcept {
     if (!json || !outInfo) return false;
     *outInfo = ReleaseInfo{};
-    if (std::strstr(json, "\"draft\":true") || std::strstr(json, "\"draft\": true")) return false;
+    bool isDraft = false;
+    bool isPre = false;
+    if (FindBoolFieldTop(json, "draft", &isDraft) && isDraft) return false;
+    if (FindBoolFieldTop(json, "prerelease", &isPre) && isPre) return false;
     if (!TryExtractJsonStringAfter(json, "tag_name", outInfo->tagVersion, sizeof(outInfo->tagVersion))) {
         return false;
     }
@@ -177,11 +276,13 @@ bool ParseLatestReleaseJson(const char* json, ReleaseInfo* outInfo) noexcept {
         wchar_t wurl[512];
         MultiByteToWideChar(CP_UTF8, 0, urlUtf8, -1, wurl, _countof(wurl));
         if (IsTrustedDownloadUrl(wurl)) {
-            if (std::strstr(urlUtf8, "Setup") && std::strstr(urlUtf8, ".exe")) {
+            if (std::strstr(urlUtf8, "Setup") && EndsWithNoCaseA(urlUtf8, ".exe")) {
                 std::wcsncpy(outInfo->setupUrl, wurl, _countof(outInfo->setupUrl) - 1);
+                outInfo->setupUrl[_countof(outInfo->setupUrl) - 1] = L'\0';
                 outInfo->found = true;
-            } else if (std::strstr(urlUtf8, "SHA256SUMS")) {
+            } else if (EndsWithNoCaseA(urlUtf8, "SHA256SUMS") || EndsWithNoCaseA(urlUtf8, "SHA256SUMS.txt")) {
                 std::wcsncpy(outInfo->shaSumsUrl, wurl, _countof(outInfo->shaSumsUrl) - 1);
+                outInfo->shaSumsUrl[_countof(outInfo->shaSumsUrl) - 1] = L'\0';
             }
         }
         p = endPtr;
@@ -190,11 +291,13 @@ bool ParseLatestReleaseJson(const char* json, ReleaseInfo* outInfo) noexcept {
 }
 
 bool CheckLatestUpdateWinHttp(const wchar_t* repoOwnerSlashName, ReleaseInfo* outInfo) noexcept {
-    if (!repoOwnerSlashName || !outInfo) return false;
+    if (!IsSafeOwnerSlashRepo(repoOwnerSlashName) || !outInfo) return false;
     *outInfo = ReleaseInfo{};
     HINTERNET hSession = WinHttpOpen(L"TaoView/3.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return false;
+    WinHttpSetTimeouts(hSession, 3000, 5000, 5000, 10000);
+
     HINTERNET hConn = WinHttpConnect(hSession, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
     if (!hConn) { WinHttpCloseHandle(hSession); return false; }
 
@@ -204,20 +307,45 @@ bool CheckLatestUpdateWinHttp(const wchar_t* repoOwnerSlashName, ReleaseInfo* ou
                                         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
     bool ok = false;
     if (hReq) {
+        DWORD redirPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &redirPolicy, sizeof(redirPolicy));
         WinHttpAddRequestHeaders(hReq, L"Accept: application/vnd.github+json\r\n", static_cast<DWORD>(-1L), WINHTTP_ADDREQ_FLAG_ADD);
         if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
             WinHttpReceiveResponse(hReq, nullptr)) {
-            static char body[65536];
-            size_t total = 0;
-            DWORD avail = 0;
-            while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0 && total + 1 < sizeof(body)) {
-                DWORD chunk = (avail < sizeof(body) - 1 - total) ? avail : static_cast<DWORD>(sizeof(body) - 1 - total);
-                DWORD got = 0;
-                if (!WinHttpReadData(hReq, body + total, chunk, &got) || got == 0) break;
-                total += got;
+            DWORD statusCode = 0;
+            DWORD statusSize = sizeof(statusCode);
+            if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX) &&
+                statusCode == 200) {
+                constexpr size_t kMaxResp = 2ULL * 1024ULL * 1024ULL;
+                size_t cap = 65536;
+                size_t total = 0;
+                char* body = static_cast<char*>(HeapAlloc(GetProcessHeap(), 0, cap));
+                DWORD avail = 0;
+                while (body && WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
+                    if (total + avail + 1 > cap) {
+                        size_t nextCap = cap * 2;
+                        while (nextCap < total + avail + 1) nextCap *= 2;
+                        if (nextCap > kMaxResp) nextCap = kMaxResp;
+                        if (nextCap <= total + 1) break;
+                        char* grown = static_cast<char*>(HeapReAlloc(GetProcessHeap(), 0, body, nextCap));
+                        if (!grown) break;
+                        body = grown;
+                        cap = nextCap;
+                    }
+                    DWORD room = static_cast<DWORD>(cap - 1 - total);
+                    DWORD chunk = (avail < room) ? avail : room;
+                    if (chunk == 0) break;
+                    DWORD got = 0;
+                    if (!WinHttpReadData(hReq, body + total, chunk, &got) || got == 0) break;
+                    total += got;
+                }
+                if (body && total > 0) {
+                    body[total] = '\0';
+                    ok = ParseLatestReleaseJson(body, outInfo);
+                }
+                if (body) HeapFree(GetProcessHeap(), 0, body);
             }
-            body[total] = '\0';
-            ok = ParseLatestReleaseJson(body, outInfo);
         }
         WinHttpCloseHandle(hReq);
     }

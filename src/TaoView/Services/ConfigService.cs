@@ -199,7 +199,6 @@ public sealed class ConfigService : IConfigService
         }
 
         var defaults = DefaultConfigFactory.CreateDefault();
-        defaults.SchemaVersion = 4;
         SaveInternal(defaults);
         return defaults;
     }

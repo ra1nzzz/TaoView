@@ -81,6 +81,7 @@ public partial class DockWindow : Window
         public required TranslateTransform Translate { get; init; }
         public string Label { get; set; } = string.Empty;
         public PinnedAppItem? PinnedItem { get; init; }
+        public Border? IndicatorDot { get; set; }
         public WindowItem? PrimaryWindow { get; set; }
         public List<nint> MatchedHwnds { get; set; } = new();
         public double BaseSlotWidth { get; init; }
@@ -317,9 +318,9 @@ public partial class DockWindow : Window
         foreach (var p in dock.PinnedApps)
             sb.Append(p.Id).Append(':').Append((int)p.Kind).Append(':').Append(p.Name).Append(':').Append(p.AppUserModelId).Append(':').Append(p.IconPath).Append(',');
         sb.Append(';');
-        // Exclude volatile w.Title from Dock structural signature so tab/window title updates never clear & rebuild Dock visuals
+        // Exclude volatile w.Title / w.IsActive / w.IsMinimized from Dock structural signature; UpdateRunningSlotMetadata updates active pills in-place.
         foreach (var w in running)
-            sb.Append(w.Hwnd).Append(':').Append(w.IsActive ? 1 : 0).Append(w.IsMinimized ? 1 : 0).Append(w.IsStandaloneApp ? 1 : 0).Append(w.Icon != null ? 1 : 0).Append(':').Append(w.AppGroupKey).Append(':').Append(w.AppDisplayName).Append(',');
+            sb.Append(w.Hwnd).Append(':').Append(w.IsStandaloneApp ? 1 : 0).Append(w.Icon != null ? 1 : 0).Append(':').Append(w.AppGroupKey).Append(':').Append(w.AppDisplayName).Append(',');
         sb.Append(';');
         foreach (var m in magicDockItems)
             sb.Append(m.WidgetId).Append(':').Append(m.Revision).Append(':').Append(m.Order).Append(':').Append(m.Title).Append(':').Append(m.Icon).Append(':').Append((int)(m.DockSpec?.FrameStyle ?? MagicDockFrameStyle.Squircle)).Append(':').Append(m.DockSpec?.AssetFullPath).Append(':').Append(m.DockSpec?.BadgeText).Append(',');
@@ -338,6 +339,11 @@ public partial class DockWindow : Window
                 slot.Label = !string.IsNullOrWhiteSpace(primary.AppDisplayName)
                     ? (!string.IsNullOrWhiteSpace(primary.Title) ? $"{primary.AppDisplayName} · {primary.Title}" : primary.AppDisplayName)
                     : (string.IsNullOrWhiteSpace(primary.Title) ? primary.ProcessName : primary.Title);
+                if (slot.IndicatorDot != null)
+                {
+                    slot.IndicatorDot.Width = primary.IsActive ? 12 : 4;
+                    slot.IndicatorDot.Background = primary.IsActive ? ActivePillBrush : RunningDotBrush;
+                }
             }
         }
         if (_hoveredSlot != null && _previewWindow?.IsVisible == true && _hoveredSlot.MatchedHwnds.Count > 0)
@@ -518,6 +524,18 @@ public partial class DockWindow : Window
         if (_isPointerOverDock && prevHoveredKey != null)
         {
             _hoveredSlot = _slots.FirstOrDefault(s => s.SlotKey == prevHoveredKey);
+        }
+        if (_previewWindow?.IsVisible == true)
+        {
+            var previewSlot = prevHoveredKey != null ? _slots.FirstOrDefault(s => s.SlotKey == prevHoveredKey) : null;
+            if (previewSlot != null && previewSlot.MatchedHwnds.Count > 0)
+            {
+                ShowWindowPreviewForSlot(previewSlot);
+            }
+            else
+            {
+                HidePreviewImmediate();
+            }
         }
         Dispatcher.BeginInvoke(RefreshSlotRestCenters, DispatcherPriority.Loaded);
     }
@@ -793,10 +811,11 @@ public partial class DockWindow : Window
         container.Children.Add(tile);
 
         // Restrained pure-white 2-state running indicator (4x4 dot / 12x4 active white pill)
+        Border? indicatorDot = null;
         if (showIndicator && runningWin != null)
         {
             bool isActive = runningWin.IsActive;
-            var dot = new Border
+            indicatorDot = new Border
             {
                 Width = isActive ? 12 : 4,
                 Height = 4,
@@ -806,7 +825,7 @@ public partial class DockWindow : Window
                 Margin = new Thickness(0, 0, 0, 2),
                 Background = isActive ? ActivePillBrush : RunningDotBrush
             };
-            container.Children.Add(dot);
+            container.Children.Add(indicatorDot);
         }
 
         var slot = new DockSlot
@@ -819,6 +838,7 @@ public partial class DockWindow : Window
             Translate = translate,
             Label = label,
             PinnedItem = pinned,
+            IndicatorDot = indicatorDot,
             PrimaryWindow = runningWin,
             MatchedHwnds = matchedHwnds,
             BaseSlotWidth = slotBaseWidth,
@@ -828,6 +848,7 @@ public partial class DockWindow : Window
         container.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
+            HidePreviewImmediate();
             TriggerBounce(slot);
             ExecuteSlotClick(slot);
         };

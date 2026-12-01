@@ -21,13 +21,18 @@ private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     void RenderTick() noexcept;
     bool InitGpuPipeline() noexcept;
+    void ReleaseGpuPipeline() noexcept;
+    void UpdatePrimaryMonitorBounds() noexcept;
     void AttachBehindDesktopIcons() noexcept;
+    void HandleDeviceLostOrFallback() noexcept;
     void LoadStaticImage(const wchar_t* path) noexcept;
 
     HINSTANCE m_hInst = nullptr;
     HWND m_hwnd = nullptr;
     HWND m_workerW = nullptr;
+    HWND m_defView = nullptr;
     bool m_attachedToWorkerW = false;
+    UINT m_msgTaskbarCreated = 0;
     AppConfig m_cfg{};
 
     bool m_useCpu = false;
@@ -41,7 +46,7 @@ private:
     int m_cpuH = 0;
     uint32_t* m_cpuPixels = nullptr;
 
-    // Static WIC decoded image (BGRA bottom-up/top-down DIB)
+    // Static WIC decoded image
     uint32_t* m_imgPixels = nullptr;
     int m_imgW = 0;
     int m_imgH = 0;

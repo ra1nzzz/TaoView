@@ -10,15 +10,35 @@ $OutDir = Join-Path $RepoRoot "publish\TaoView-Native"
 
 New-Item -ItemType Directory -Force -Path $ObjDir, $OutDir | Out-Null
 
-$VcVars = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-$Fxc = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe"
-$Rc  = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\rc.exe"
+# Locate VS C++ vcvars64.bat dynamically via vswhere.exe (supporting Enterprise/Pro/Community/BuildTools), then fallback
+$VcVars = $null
+$VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path $VsWhere) {
+    $vsInst = & $VsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null | Select-Object -First 1
+    if ($vsInst) {
+        $cand = Join-Path $vsInst "VC\Auxiliary\Build\vcvars64.bat"
+        if (Test-Path $cand) { $VcVars = $cand }
+    }
+}
+if (-not $VcVars) {
+    $fallbackVs = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+    if (Test-Path $fallbackVs) { $VcVars = $fallbackVs }
+}
+if (-not $VcVars) { throw "Missing VS 2022 vcvars64.bat (vswhere & BuildTools fallback both failed)" }
 
-if (-not (Test-Path $VcVars)) { throw "Missing vcvars64.bat: $VcVars" }
-if (-not (Test-Path $Fxc)) { throw "Missing fxc.exe: $Fxc" }
-if (-not (Test-Path $Rc)) { throw "Missing rc.exe: $Rc" }
+# Locate newest installed Windows 10/11 SDK x64 bin folder for fxc.exe / rc.exe
+$SdkBinRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+$SdkX64Dir = Get-ChildItem -Path $SdkBinRoot -Directory -ErrorAction SilentlyContinue |
+    Sort-Object Name -Descending |
+    ForEach-Object { Join-Path $_.FullName "x64" } |
+    Where-Object { (Test-Path (Join-Path $_ "fxc.exe")) -and (Test-Path (Join-Path $_ "rc.exe")) } |
+    Select-Object -First 1
 
-Write-Host "[1/4] Compiling HLSL shaders offline with fxc.exe (zero runtime d3dcompiler)..."
+if (-not $SdkX64Dir) { throw "Missing Windows SDK x64 bin containing fxc.exe and rc.exe under $SdkBinRoot" }
+$Fxc = Join-Path $SdkX64Dir "fxc.exe"
+$Rc  = Join-Path $SdkX64Dir "rc.exe"
+
+Write-Host "[1/4] Compiling HLSL shaders offline with fxc.exe ($Fxc)..."
 & $Fxc /nologo /T vs_4_0 /E main /Vn g_orbitWaveVS /Fh (Join-Path $SrcDir "orbit_wave_vs_bc.h") (Join-Path $SrcDir "orbit_wave_vs.hlsl")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $Fxc /nologo /T ps_4_0 /E main /Vn g_orbitWavePS /Fh (Join-Path $SrcDir "orbit_wave_ps_bc.h") (Join-Path $SrcDir "orbit_wave_ps.hlsl")

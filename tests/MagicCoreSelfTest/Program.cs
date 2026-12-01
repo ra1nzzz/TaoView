@@ -2877,8 +2877,13 @@ finally
         if (b > 40) hasBrightRibbon = true;
     }
     Console.WriteLine($"  [Info] 1080p pure-CPU OrbitWave single frame: {sw.Elapsed.TotalMilliseconds:F2} ms (AVX2={System.Runtime.Intrinsics.X86.Avx2.IsSupported}, maxBlue={maxB})");
-    Check("OrbitWaveCpuRenderer renders 1080p frame cleanly under 16.6ms with OLED contrast",
-        hasBrightRibbon && sw.Elapsed.TotalMilliseconds < 16.6);
+    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+    cpuRenderer.RenderFrame(buf, 1920, 1080, wpParams);
+    long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+    long allocBytes = allocAfter - allocBefore;
+    Console.WriteLine($"  [Info] 1080p OrbitWaveCpuRenderer current-thread alloc after warmup: {allocBytes} bytes");
+    Check("OrbitWaveCpuRenderer renders 1080p frame cleanly under 16.6ms with OLED contrast & <16KB per-frame GC",
+        hasBrightRibbon && sw.Elapsed.TotalMilliseconds < 16.6 && allocBytes < 16384);
 }
 
 // 19. v2.4.0 Milestone 2: Dock Liquid Glass -20% inner icon scale, 16px Grid Auto-Backup Migration, Design System 2.0 & De-WinForms/WebView2 Lint
@@ -2957,6 +2962,22 @@ finally
     Check("Design Lint: TaoView.csproj has zero WebView2 & zero UseWindowsForms dependencies",
         !csprojText.Contains("Microsoft.Web.WebView2", StringComparison.OrdinalIgnoreCase) &&
         !csprojText.Contains("UseWindowsForms", StringComparison.OrdinalIgnoreCase));
+
+    // YT-P0-01 verification: fresh ConfigService writes SchemaVersion=5 cleanly and never emits bogus config.v2.bak.json
+    string tmpFreshDir = Path.Combine(Path.GetTempPath(), "TaoView_FreshCfg_" + Guid.NewGuid().ToString("N")[..8]);
+    try
+    {
+        var cs1 = new ConfigService(tmpFreshDir);
+        bool firstIsV5 = cs1.Current.SchemaVersion == 5 && Math.Abs(cs1.Current.DesktopZones.MicroGridUnitDip - 16.0) < 1e-6;
+        var cs2 = new ConfigService(tmpFreshDir);
+        string spuriousBak = Path.Combine(tmpFreshDir, "config.v2.bak.json");
+        Check("YT-P0-01: Fresh ConfigService persists SchemaVersion=5 without spurious v2 backup on reload",
+            firstIsV5 && cs2.Current.SchemaVersion == 5 && !File.Exists(spuriousBak));
+    }
+    finally
+    {
+        try { Directory.Delete(tmpFreshDir, recursive: true); } catch { }
+    }
 }
 
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");

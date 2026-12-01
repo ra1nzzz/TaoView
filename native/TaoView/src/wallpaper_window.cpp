@@ -1,4 +1,5 @@
 #include "wallpaper_window.h"
+#include "tokens.h"
 #include "orbit_wave_vs_bc.h"
 #include "orbit_wave_ps_bc.h"
 #include <wincodec.h>
@@ -28,29 +29,102 @@ BOOL CALLBACK FindWorkerWEnum(HWND topHwnd, LPARAM lparam) {
 
 } // namespace
 
-void WallpaperWindow::AttachBehindDesktopIcons() noexcept {
-    HWND progman = FindWindowW(L"Progman", nullptr);
-    if (progman) {
-        DWORD_PTR res = 0;
-        SendMessageTimeoutW(progman, 0x052C, 0xD, 0x1, SMTO_NORMAL, 250, &res);
-    }
-    HWND worker = nullptr;
-    EnumWindows(FindWorkerWEnum, reinterpret_cast<LPARAM>(&worker));
-    if (!worker && progman) {
-        worker = FindWindowExW(progman, nullptr, L"WorkerW", nullptr);
-    }
-    if (worker && IsWindow(worker)) {
-        m_workerW = worker;
-        SetParent(m_hwnd, worker);
-        m_attachedToWorkerW = true;
-        SetWindowPos(m_hwnd, HWND_TOP, 0, 0, m_monW, m_monH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    } else {
-        m_attachedToWorkerW = false;
-        SetWindowPos(m_hwnd, HWND_BOTTOM, m_monX, m_monY, m_monW, m_monH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+void WallpaperWindow::UpdatePrimaryMonitorBounds() noexcept {
+    HMONITOR mon = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(mon, &mi)) {
+        m_monX = mi.rcMonitor.left;
+        m_monY = mi.rcMonitor.top;
+        m_monW = mi.rcMonitor.right - mi.rcMonitor.left;
+        m_monH = mi.rcMonitor.bottom - mi.rcMonitor.top;
     }
 }
 
+void WallpaperWindow::AttachBehindDesktopIcons() noexcept {
+    if (!m_hwnd) return;
+    HWND progman = FindWindowW(L"Progman", L"Program Manager");
+    if (!progman) progman = FindWindowW(L"Progman", nullptr);
+
+    HWND targetParent = nullptr;
+    HWND defViewForZ = nullptr;
+    bool raisedDesktop = false;
+
+    if (progman) {
+        DWORD_PTR res = 0;
+        // Win11 24H2/25H2 Build 26100/26200+ Raised Desktop signature
+        SendMessageTimeoutW(progman, 0x052C, 0xD, 0x1, SMTO_NORMAL, 500, &res);
+        HWND progmanDefView = FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr);
+        HWND progmanWorker = FindWindowExW(progman, nullptr, L"WorkerW", nullptr);
+        if (progmanDefView && progmanWorker) {
+            targetParent = progman;
+            defViewForZ = progmanDefView;
+            raisedDesktop = true;
+        } else {
+            SendMessageTimeoutW(progman, 0x052C, 0, 0, SMTO_NORMAL, 500, &res);
+            HWND classicWorker = nullptr;
+            EnumWindows(FindWorkerWEnum, reinterpret_cast<LPARAM>(&classicWorker));
+            if (classicWorker) {
+                targetParent = classicWorker;
+            } else if (progmanDefView) {
+                targetParent = progman;
+                defViewForZ = progmanDefView;
+                raisedDesktop = true;
+            }
+        }
+    }
+
+    if (targetParent && IsWindow(targetParent)) {
+        m_workerW = targetParent;
+        m_defView = defViewForZ;
+        m_attachedToWorkerW = true;
+
+        LONG_PTR style = GetWindowLongPtrW(m_hwnd, GWL_STYLE);
+        style &= ~static_cast<LONG_PTR>(WS_POPUP);
+        style |= static_cast<LONG_PTR>(WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS);
+        SetWindowLongPtrW(m_hwnd, GWL_STYLE, style);
+
+        if (raisedDesktop) {
+            LONG_PTR ex = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
+            ex |= static_cast<LONG_PTR>(WS_EX_LAYERED | WS_EX_TRANSPARENT);
+            SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, ex);
+            SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
+        }
+
+        SetParent(m_hwnd, targetParent);
+
+        // Translate primary monitor screen coordinates to parent client space (fixes negative secondary monitor coords)
+        POINT topLeft{ m_monX, m_monY };
+        ScreenToClient(targetParent, &topLeft);
+        HWND insertAfter = (defViewForZ && IsWindow(defViewForZ)) ? defViewForZ : HWND_TOP;
+        SetWindowPos(m_hwnd, insertAfter, topLeft.x, topLeft.y, m_monW, m_monH,
+                     SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    } else {
+        m_workerW = nullptr;
+        m_defView = nullptr;
+        m_attachedToWorkerW = false;
+        SetParent(m_hwnd, nullptr);
+        LONG_PTR style = GetWindowLongPtrW(m_hwnd, GWL_STYLE);
+        style &= ~static_cast<LONG_PTR>(WS_CHILD);
+        style |= static_cast<LONG_PTR>(WS_POPUP | WS_VISIBLE);
+        SetWindowLongPtrW(m_hwnd, GWL_STYLE, style);
+        SetWindowPos(m_hwnd, HWND_BOTTOM, m_monX, m_monY, m_monW, m_monH,
+                     SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    }
+}
+
+void WallpaperWindow::ReleaseGpuPipeline() noexcept {
+    m_cb.Reset();
+    m_ps.Reset();
+    m_vs.Reset();
+    m_rtv.Reset();
+    m_swap.Reset();
+    m_ctx.Reset();
+    m_dev.Reset();
+}
+
 bool WallpaperWindow::InitGpuPipeline() noexcept {
+    ReleaseGpuPipeline();
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
@@ -62,6 +136,7 @@ bool WallpaperWindow::InitGpuPipeline() noexcept {
     ComPtr<IDXGIFactory2> factory;
     if (FAILED(m_dev.As(&dxgiDev)) || FAILED(dxgiDev->GetAdapter(&adapter)) ||
         FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) {
+        ReleaseGpuPipeline();
         return false;
     }
     DXGI_SWAP_CHAIN_DESC1 sc{};
@@ -73,15 +148,15 @@ bool WallpaperWindow::InitGpuPipeline() noexcept {
     sc.BufferCount = 2;
     sc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     if (FAILED(factory->CreateSwapChainForHwnd(m_dev.Get(), m_hwnd, &sc, nullptr, nullptr, &m_swap))) {
+        ReleaseGpuPipeline();
         return false;
     }
     ComPtr<ID3D11Texture2D> back;
     if (FAILED(m_swap->GetBuffer(0, IID_PPV_ARGS(&back))) ||
-        FAILED(m_dev->CreateRenderTargetView(back.Get(), nullptr, &m_rtv))) {
-        return false;
-    }
-    if (FAILED(m_dev->CreateVertexShader(g_orbitWaveVS, sizeof(g_orbitWaveVS), nullptr, &m_vs)) ||
+        FAILED(m_dev->CreateRenderTargetView(back.Get(), nullptr, &m_rtv)) ||
+        FAILED(m_dev->CreateVertexShader(g_orbitWaveVS, sizeof(g_orbitWaveVS), nullptr, &m_vs)) ||
         FAILED(m_dev->CreatePixelShader(g_orbitWavePS, sizeof(g_orbitWavePS), nullptr, &m_ps))) {
+        ReleaseGpuPipeline();
         return false;
     }
     D3D11_BUFFER_DESC bd{};
@@ -89,9 +164,23 @@ bool WallpaperWindow::InitGpuPipeline() noexcept {
     bd.Usage = D3D11_USAGE_DEFAULT;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (FAILED(m_dev->CreateBuffer(&bd, nullptr, &m_cb))) {
+        ReleaseGpuPipeline();
         return false;
     }
     return true;
+}
+
+void WallpaperWindow::HandleDeviceLostOrFallback() noexcept {
+    ReleaseGpuPipeline();
+    NoGpuReport rep{};
+    m_useCpu = DetectNoGpuEnvironment(&rep);
+    if (!m_useCpu && !InitGpuPipeline()) {
+        m_useCpu = true;
+    }
+    if (m_useCpu && !m_cpuPixels) {
+        ComputeCpuSurfaceSize(m_monW, m_monH, &m_cpuW, &m_cpuH);
+        m_cpuPixels = static_cast<uint32_t*>(_aligned_malloc(static_cast<size_t>(m_cpuW) * m_cpuH * 4, 32));
+    }
 }
 
 void WallpaperWindow::LoadStaticImage(const wchar_t* path) noexcept {
@@ -129,16 +218,9 @@ bool WallpaperWindow::Create(HINSTANCE hInst, const AppConfig& cfg) noexcept {
     m_cfg = cfg;
     QueryPerformanceFrequency(&m_qpcFreq);
     QueryPerformanceCounter(&m_qpcStart);
+    m_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
-    HMONITOR mon = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFO mi{};
-    mi.cbSize = sizeof(mi);
-    if (GetMonitorInfoW(mon, &mi)) {
-        m_monX = mi.rcMonitor.left;
-        m_monY = mi.rcMonitor.top;
-        m_monW = mi.rcMonitor.right - mi.rcMonitor.left;
-        m_monH = mi.rcMonitor.bottom - mi.rcMonitor.top;
-    }
+    UpdatePrimaryMonitorBounds();
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -149,7 +231,7 @@ bool WallpaperWindow::Create(HINSTANCE hInst, const AppConfig& cfg) noexcept {
     RegisterClassExW(&wc);
 
     m_hwnd = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
         wc.lpszClassName, L"TaoView Wallpaper",
         WS_POPUP,
         m_monX, m_monY, m_monW, m_monH,
@@ -192,7 +274,7 @@ void WallpaperWindow::ApplyConfig(const AppConfig& cfg) noexcept {
     if (fps > 120) fps = 120;
     UINT intervalMs = static_cast<UINT>(1000 / fps);
     if (_wcsicmp(cfg.wallpaperPreset, L"custom") == 0 || _wcsicmp(cfg.wallpaperPreset, L"solid") == 0) {
-        KillTimer(m_hwnd, m_timerId); // 0% idle CPU on static wallpapers
+        KillTimer(m_hwnd, m_timerId); // 0% idle CPU on static/solid wallpapers
     } else {
         SetTimer(m_hwnd, m_timerId, intervalMs, nullptr);
     }
@@ -200,6 +282,18 @@ void WallpaperWindow::ApplyConfig(const AppConfig& cfg) noexcept {
 
 void WallpaperWindow::RenderTick() noexcept {
     if (!m_hwnd || !m_cfg.wallpaperEnabled) return;
+
+    if (_wcsicmp(m_cfg.wallpaperPreset, L"solid") == 0) {
+        HDC hdc = GetDC(m_hwnd);
+        if (hdc) {
+            RECT rc{ 0, 0, m_monW, m_monH };
+            HBRUSH br = CreateSolidBrush(RGB(5, 7, 18)); // tokens::kVoidArgb
+            FillRect(hdc, &rc, br);
+            DeleteObject(br);
+            ReleaseDC(m_hwnd, hdc);
+        }
+        return;
+    }
 
     if (_wcsicmp(m_cfg.wallpaperPreset, L"custom") == 0 && m_imgPixels && m_imgW > 0 && m_imgH > 0) {
         HDC hdc = GetDC(m_hwnd);
@@ -255,7 +349,10 @@ void WallpaperWindow::RenderTick() noexcept {
         ID3D11Buffer* cbs[] = { m_cb.Get() };
         m_ctx->PSSetConstantBuffers(0, 1, cbs);
         m_ctx->Draw(3, 0);
-        m_swap->Present(1, 0);
+        HRESULT hr = m_swap->Present(1, 0);
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+            HandleDeviceLostOrFallback();
+        }
         return;
     }
 
@@ -297,13 +394,7 @@ void WallpaperWindow::Destroy() noexcept {
     m_cpuPixels = nullptr;
     std::free(m_imgPixels);
     m_imgPixels = nullptr;
-    m_cb.Reset();
-    m_ps.Reset();
-    m_vs.Reset();
-    m_rtv.Reset();
-    m_swap.Reset();
-    m_ctx.Reset();
-    m_dev.Reset();
+    ReleaseGpuPipeline();
 }
 
 LRESULT CALLBACK WallpaperWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -315,6 +406,26 @@ LRESULT CALLBACK WallpaperWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     auto* self = reinterpret_cast<WallpaperWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
 
+    if (self->m_msgTaskbarCreated != 0 && msg == self->m_msgTaskbarCreated) {
+        self->UpdatePrimaryMonitorBounds();
+        self->AttachBehindDesktopIcons();
+        self->RenderTick();
+        return 0;
+    }
+    if (msg == WM_DISPLAYCHANGE) {
+        self->UpdatePrimaryMonitorBounds();
+        self->AttachBehindDesktopIcons();
+        if (self->m_useCpu) {
+            ComputeCpuSurfaceSize(self->m_monW, self->m_monH, &self->m_cpuW, &self->m_cpuH);
+            _aligned_free(self->m_cpuPixels);
+            self->m_cpuPixels = static_cast<uint32_t*>(
+                _aligned_malloc(static_cast<size_t>(self->m_cpuW) * self->m_cpuH * 4, 32));
+        } else if (self->m_swap) {
+            self->HandleDeviceLostOrFallback();
+        }
+        self->RenderTick();
+        return 0;
+    }
     if (msg == WM_TIMER && wp == self->m_timerId) {
         self->RenderTick();
         return 0;
@@ -324,6 +435,10 @@ LRESULT CALLBACK WallpaperWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         PAINTSTRUCT ps{};
         BeginPaint(hwnd, &ps);
         EndPaint(hwnd, &ps);
+        if (_wcsicmp(self->m_cfg.wallpaperPreset, L"custom") == 0 ||
+            _wcsicmp(self->m_cfg.wallpaperPreset, L"solid") == 0) {
+            self->RenderTick();
+        }
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);

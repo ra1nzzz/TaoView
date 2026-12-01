@@ -36,18 +36,19 @@ bool SharedGfxDevice::Initialize() noexcept {
         if (FAILED(hr)) return false;
     }
 
-    if (FAILED(d3dDevice.As(&dxgiDevice))) return false;
+    if (FAILED(d3dDevice.As(&dxgiDevice))) { Shutdown(); return false; }
     ComPtr<IDXGIAdapter> adapter;
-    if (FAILED(dxgiDevice->GetAdapter(&adapter))) return false;
-    if (FAILED(adapter->GetParent(IID_PPV_ARGS(&dxgiFactory)))) return false;
+    if (FAILED(dxgiDevice->GetAdapter(&adapter))) { Shutdown(); return false; }
+    if (FAILED(adapter->GetParent(IID_PPV_ARGS(&dxgiFactory)))) { Shutdown(); return false; }
 
     D2D1_FACTORY_OPTIONS opts{};
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1),
                                  &opts, reinterpret_cast<void**>(d2dFactory.GetAddressOf())))) {
+        Shutdown();
         return false;
     }
-    if (FAILED(d2dFactory->CreateDevice(dxgiDevice.Get(), &d2dDevice))) return false;
-    if (FAILED(DCompositionCreateDevice(dxgiDevice.Get(), IID_PPV_ARGS(&dcompDevice)))) return false;
+    if (FAILED(d2dFactory->CreateDevice(dxgiDevice.Get(), &d2dDevice))) { Shutdown(); return false; }
+    if (FAILED(DCompositionCreateDevice(dxgiDevice.Get(), IID_PPV_ARGS(&dcompDevice)))) { Shutdown(); return false; }
 
     DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                         reinterpret_cast<IUnknown**>(dwriteFactory.GetAddressOf()));
@@ -72,20 +73,15 @@ bool DCompSurfaceHost::Create(SharedGfxDevice* shared, HWND hwnd, int pixelW, in
     m_shared = shared;
     m_hwnd = hwnd;
 
-    if (FAILED(shared->d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &m_d2dCtx))) {
+    if (FAILED(shared->d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &m_d2dCtx)) ||
+        FAILED(shared->dcompDevice->CreateTargetForHwnd(hwnd, TRUE, &m_dcompTarget)) ||
+        FAILED(shared->dcompDevice->CreateVisual(&m_dcompVisual)) ||
+        !CreateSwapChainBuffers(pixelW, pixelH, dpiScale) ||
+        FAILED(m_dcompVisual->SetContent(m_swapChain.Get())) ||
+        FAILED(m_dcompTarget->SetRoot(m_dcompVisual.Get()))) {
+        Destroy();
         return false;
     }
-    if (FAILED(shared->dcompDevice->CreateTargetForHwnd(hwnd, TRUE, &m_dcompTarget))) {
-        return false;
-    }
-    if (FAILED(shared->dcompDevice->CreateVisual(&m_dcompVisual))) {
-        return false;
-    }
-
-    if (!CreateSwapChainBuffers(pixelW, pixelH, dpiScale)) return false;
-
-    if (FAILED(m_dcompVisual->SetContent(m_swapChain.Get()))) return false;
-    if (FAILED(m_dcompTarget->SetRoot(m_dcompVisual.Get()))) return false;
     m_shared->dcompDevice->Commit();
     return true;
 }
@@ -118,10 +114,9 @@ bool DCompSurfaceHost::CreateSwapChainBuffers(int pixelW, int pixelH, float dpiS
             return false;
         }
     } else {
-        if (FAILED(m_swapChain->ResizeBuffers(0, static_cast<UINT>(pixelW), static_cast<UINT>(pixelH),
-                                              DXGI_FORMAT_UNKNOWN, 0))) {
-            return false;
-        }
+        HRESULT rhr = m_swapChain->ResizeBuffers(0, static_cast<UINT>(pixelW), static_cast<UINT>(pixelH),
+                                                 DXGI_FORMAT_UNKNOWN, 0);
+        if (FAILED(rhr)) return false;
     }
 
     ComPtr<IDXGISurface> backSurface;
@@ -152,15 +147,23 @@ ID2D1DeviceContext* DCompSurfaceHost::BeginDraw() noexcept {
     return m_d2dCtx.Get();
 }
 
-bool DCompSurfaceHost::EndDraw() noexcept {
-    if (!m_d2dCtx || !m_swapChain || !m_shared) return false;
+EndDrawStatus DCompSurfaceHost::EndDraw() noexcept {
+    if (!m_d2dCtx || !m_swapChain || !m_shared) return EndDrawStatus::Error;
     HRESULT hr = m_d2dCtx->EndDraw();
     m_d2dCtx->SetTarget(nullptr);
-    if (FAILED(hr)) return false;
+    if (hr == D2DERR_RECREATE_TARGET) return EndDrawStatus::DeviceLost;
+    if (FAILED(hr)) return EndDrawStatus::Error;
+
     hr = m_swapChain->Present(1, 0);
-    if (FAILED(hr)) return false;
-    m_shared->dcompDevice->Commit();
-    return true;
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == D2DERR_RECREATE_TARGET) {
+        return EndDrawStatus::DeviceLost;
+    }
+    if (FAILED(hr)) return EndDrawStatus::Error;
+
+    if (FAILED(m_shared->dcompDevice->Commit())) {
+        return EndDrawStatus::DeviceLost;
+    }
+    return EndDrawStatus::Ok;
 }
 
 void DCompSurfaceHost::Destroy() noexcept {

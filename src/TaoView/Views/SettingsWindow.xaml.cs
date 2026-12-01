@@ -712,6 +712,17 @@ public partial class SettingsWindow : Window
 
     private void AboutFluidOrb_Click(object sender, MouseButtonEventArgs e)
     {
+        var cur = _services.Config.Current.Wallpaper;
+        var action = WidgetsWindow.ResolveFluidOrbWallpaperAction(cur.Enabled, cur.CustomMediaPath);
+        if (action != WidgetsWindow.FluidOrbClickAction.ApplyDirectly)
+        {
+            string msg = action == WidgetsWindow.FluidOrbClickAction.PromptEnableWallpaper
+                ? "当前动态壁纸尚未启用，是否启用 Orbit Wave 动态壁纸？"
+                : "当前正在使用自定义静态/视频壁纸，是否切换回 Orbit Wave 动态壁纸？";
+            if (MessageBox.Show(msg, "启用动态壁纸", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
+        }
+
         var (palKey, spec, _) = AboutFluidOrb.RandomizePalette();
         _services.Config.Update(c =>
         {

@@ -12,6 +12,8 @@ namespace {
 constexpr UINT_PTR kClockTimerId = 30;
 constexpr UINT_PTR kTeleTimerId = 31;
 constexpr UINT_PTR kOrbTimerId = 32;
+constexpr float kWidgetsLogW = 336.0f;
+constexpr float kWidgetsLogH = 336.0f;
 } // namespace
 
 FluidOrbClickOutcome ResolveFluidOrbClick(bool wallpaperEnabled, const wchar_t* preset, bool promptConfirmed) noexcept {
@@ -23,12 +25,63 @@ FluidOrbClickOutcome ResolveFluidOrbClick(bool wallpaperEnabled, const wchar_t* 
                            : FluidOrbClickOutcome::UserDeclinedPrompt;
 }
 
+void WidgetsWindow::EnsureBrushes(ID2D1DeviceContext* ctx) noexcept {
+    if (m_cardBg) return;
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kSurfaceGlassDark), &m_cardBg);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kBorderHairline), &m_cardRim);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(0x22FFFFFFu), &m_innerBg);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kTextPrimary), &m_textPrim);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kTextSecondary), &m_textSec);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kElectricBlue), &m_accentBlue);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kVioletAccent), &m_accentViolet);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kBorderHighlight), &m_orbHoverRim);
+}
+
+void WidgetsWindow::ReleaseBrushes() noexcept {
+    m_cardBg.Reset();
+    m_cardRim.Reset();
+    m_innerBg.Reset();
+    m_textPrim.Reset();
+    m_textSec.Reset();
+    m_accentBlue.Reset();
+    m_accentViolet.Reset();
+    m_orbHoverRim.Reset();
+}
+
 void WidgetsWindow::ScheduleNextMinuteTick() noexcept {
+    if (!m_hwnd) return;
     SYSTEMTIME st{};
     GetLocalTime(&st);
     UINT ms = static_cast<UINT>((60 - st.wSecond) * 1000 + 50);
     if (ms < 250) ms = 250;
     SetTimer(m_hwnd, kClockTimerId, ms, nullptr);
+}
+
+void WidgetsWindow::StartTimers() noexcept {
+    if (!m_hwnd || m_timersActive) return;
+    m_timersActive = true;
+    ScheduleNextMinuteTick();
+    SetTimer(m_hwnd, kTeleTimerId, 3000, nullptr);
+    SampleTelemetry();
+}
+
+void WidgetsWindow::StopTimers() noexcept {
+    if (!m_hwnd) return;
+    KillTimer(m_hwnd, kClockTimerId);
+    KillTimer(m_hwnd, kTeleTimerId);
+    KillTimer(m_hwnd, kOrbTimerId);
+    m_orbAnimating = false;
+    m_timersActive = false;
+}
+
+void WidgetsWindow::TriggerOrbPulse(DWORD durationMs) noexcept {
+    if (!m_hwnd || !m_cfgPtr || !m_cfgPtr->widgetsEnabled) return;
+    ULONGLONG until = GetTickCount64() + durationMs;
+    if (until > m_orbAnimDeadlineTick) m_orbAnimDeadlineTick = until;
+    if (!m_orbAnimating) {
+        m_orbAnimating = true;
+        SetTimer(m_hwnd, kOrbTimerId, 16, nullptr);
+    }
 }
 
 void WidgetsWindow::SampleTelemetry() noexcept {
@@ -45,32 +98,37 @@ void WidgetsWindow::SampleTelemetry() noexcept {
 }
 
 int WidgetsWindow::HitTestCard(float dipX, float dipY) const noexcept {
-    // 16px Modular Grid inside Widgets panel (16px gutter, 304px = 19u width):
-    // Clock:   (16, 16) -> 19u x 9u  (304 x 144)
-    // RamSsd:  (16, 176) -> 9u x 9u  (144 x 144)
-    // FluidOrb:(176, 176) -> 9u x 9u (144 x 144)
     if (dipX >= 16 && dipX <= 320 && dipY >= 16 && dipY <= 160) return 0;
     if (dipX >= 16 && dipX <= 160 && dipY >= 176 && dipY <= 320) return 1;
     if (dipX >= 176 && dipX <= 320 && dipY >= 176 && dipY <= 320) return 2;
     return -1;
 }
 
+void WidgetsWindow::UpdatePlacementAndSurface(float dpiScale) noexcept {
+    if (!m_hwnd) return;
+    if (dpiScale < 0.75f) dpiScale = 1.0f;
+    m_dpiScale = dpiScale;
+    HMONITOR mon = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoW(mon, &mi);
+    m_winW = static_cast<int>(kWidgetsLogW * m_dpiScale);
+    m_winH = static_cast<int>(kWidgetsLogH * m_dpiScale);
+    int left = mi.rcMonitor.right - m_winW - static_cast<int>(16.0f * m_dpiScale);
+    int top = mi.rcMonitor.top + static_cast<int>((tokens::kTopBarHeightDip + 16.0f) * m_dpiScale);
+    SetWindowPos(m_hwnd, nullptr, left, top, m_winW, m_winH, SWP_NOZORDER | SWP_NOACTIVATE);
+    ReleaseBrushes();
+    m_surface.Resize(m_winW, m_winH, m_dpiScale);
+    Render();
+}
+
 void WidgetsWindow::Render() noexcept {
-    if (!m_cfgPtr || !m_cfgPtr->widgetsEnabled) return;
+    if (!m_cfgPtr || !m_cfgPtr->widgetsEnabled || !m_surface.IsValid()) return;
     ID2D1DeviceContext* ctx = m_surface.BeginDraw();
     if (!ctx) return;
 
+    EnsureBrushes(ctx);
     ctx->Clear(D2D1::ColorF(0, 0, 0, 0));
-
-    ComPtr<ID2D1SolidColorBrush> cardBg, cardRim, innerBg, textPrim, textSec, accentBlue, accentViolet, orbHoverRim;
-    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kSurfaceGlassDark), &cardBg);
-    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kBorderHairline), &cardRim);
-    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(0x22FFFFFFu), &innerBg);
-    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kTextPrimary), &textPrim);
-    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kTextSecondary), &textSec);
-    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kElectricBlue), &accentBlue);
-    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kVioletAccent), &accentViolet);
-    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kBorderHighlight), &orbHoverRim);
 
     const float pad = tokens::kCardPadding; // 16.0
     const float rCard = tokens::kRadiusCard; // 24.0
@@ -78,8 +136,8 @@ void WidgetsWindow::Render() noexcept {
 
     // 1. Clock Card (19u x 9u = 304 x 144 DIP)
     D2D1_ROUNDED_RECT rClock{ D2D1::RectF(16, 16, 320, 160), rCard, rCard };
-    ctx->FillRoundedRectangle(rClock, cardBg.Get());
-    ctx->DrawRoundedRectangle(rClock, cardRim.Get(), 1.0f);
+    ctx->FillRoundedRectangle(rClock, m_cardBg.Get());
+    ctx->DrawRoundedRectangle(rClock, m_cardRim.Get(), 1.0f);
 
     SYSTEMTIME st{};
     GetLocalTime(&st);
@@ -89,55 +147,80 @@ void WidgetsWindow::Render() noexcept {
     std::swprintf(dateBuf, _countof(dateBuf), L"%d月%d日 · %s", st.wMonth, st.wDay, kDays[st.wDayOfWeek % 7]);
     if (m_fontLarge && m_fontBody) {
         ctx->DrawTextW(timeBuf, static_cast<UINT32>(std::wcslen(timeBuf)), m_fontLarge.Get(),
-                       D2D1::RectF(16 + pad, 28, 320 - pad, 108), textPrim.Get());
+                       D2D1::RectF(16 + pad, 28, 320 - pad, 108), m_textPrim.Get());
         ctx->DrawTextW(dateBuf, static_cast<UINT32>(std::wcslen(dateBuf)), m_fontBody.Get(),
-                       D2D1::RectF(16 + pad, 108, 320 - pad, 144), textSec.Get());
+                       D2D1::RectF(16 + pad, 108, 320 - pad, 144), m_textSec.Get());
     }
 
-    // 2. RAM / SSD Telemetry Card (9u x 9u = 144 x 144 DIP) — clean visual only, actions via context menu
+    // 2. RAM / SSD Telemetry Card (9u x 9u = 144 x 144 DIP)
     D2D1_ROUNDED_RECT rRam{ D2D1::RectF(16, 176, 160, 320), rCard, rCard };
-    ctx->FillRoundedRectangle(rRam, cardBg.Get());
-    ctx->DrawRoundedRectangle(rRam, cardRim.Get(), 1.0f);
-    ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(32, 232, 144, 240), rInner, rInner), innerBg.Get());
+    ctx->FillRoundedRectangle(rRam, m_cardBg.Get());
+    ctx->DrawRoundedRectangle(rRam, m_cardRim.Get(), 1.0f);
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(32, 232, 144, 240), rInner, rInner), m_innerBg.Get());
     float barW = 112.0f * (static_cast<float>(m_ramPct) / 100.0f);
     if (barW > 4.0f) {
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(32, 232, 32 + barW, 240), rInner, rInner), accentBlue.Get());
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(32, 232, 32 + barW, 240), rInner, rInner), m_accentBlue.Get());
     }
     if (m_fontTitle && m_fontBody) {
         wchar_t ramText[32], ssdText[32];
         std::swprintf(ramText, _countof(ramText), L"内存 %d%%", m_ramPct);
         std::swprintf(ssdText, _countof(ssdText), L"SSD 余 %dG", m_ssdFreeGb);
         ctx->DrawTextW(ramText, static_cast<UINT32>(std::wcslen(ramText)), m_fontTitle.Get(),
-                       D2D1::RectF(32, 196, 144, 224), textPrim.Get());
+                       D2D1::RectF(32, 196, 144, 224), m_textPrim.Get());
         ctx->DrawTextW(ssdText, static_cast<UINT32>(std::wcslen(ssdText)), m_fontBody.Get(),
-                       D2D1::RectF(32, 260, 144, 296), textSec.Get());
+                       D2D1::RectF(32, 260, 144, 296), m_textSec.Get());
     }
 
-    // 3. Fluid Orb Card (9u x 9u = 144 x 144 DIP)
+    // 3. Fluid Orb Card (9u x 9u = 144 x 144 DIP) — 0 FPS at desktop idle!
     D2D1_ROUNDED_RECT rOrb{ D2D1::RectF(176, 176, 320, 320), rCard, rCard };
-    ctx->FillRoundedRectangle(rOrb, cardBg.Get());
-    ctx->DrawRoundedRectangle(rOrb, m_orbHovered ? orbHoverRim.Get() : cardRim.Get(), m_orbHovered ? 1.5f : 1.0f);
+    ctx->FillRoundedRectangle(rOrb, m_cardBg.Get());
+    ctx->DrawRoundedRectangle(rOrb, m_orbHovered ? m_orbHoverRim.Get() : m_cardRim.Get(), m_orbHovered ? 1.5f : 1.0f);
 
     float cx = 248.0f + std::sin(m_orbPhase) * 3.0f;
     float cy = 236.0f + std::cos(m_orbPhase * 0.8f) * 3.0f;
     float orbR = m_orbHovered ? 31.0f : 28.0f;
-    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), orbR, orbR), accentViolet.Get());
-    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 5.0f, cy - 5.0f), orbR * 0.65f, orbR * 0.65f), accentBlue.Get());
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), orbR, orbR), m_accentViolet.Get());
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 5.0f, cy - 5.0f), orbR * 0.65f, orbR * 0.65f), m_accentBlue.Get());
     if (m_fontBody) {
         const wchar_t* label = (m_cfgPtr->wallpaperEnabled && _wcsicmp(m_cfgPtr->wallpaperPreset, L"orbit-wave") == 0)
             ? L"流体桌面 · 开" : L"流体桌面 · 关";
         m_fontBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         ctx->DrawTextW(label, static_cast<UINT32>(std::wcslen(label)), m_fontBody.Get(),
-                       D2D1::RectF(186, 282, 310, 308), textSec.Get());
+                       D2D1::RectF(186, 282, 310, 308), m_textSec.Get());
         m_fontBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     }
 
-    m_surface.EndDraw();
+    gfx::EndDrawStatus stDraw = m_surface.EndDraw();
+    if (stDraw == gfx::EndDrawStatus::DeviceLost && !m_deviceLostPosted && m_notifyHwnd) {
+        m_deviceLostPosted = true;
+        PostMessageW(m_notifyHwnd, gfx::kMsgGraphicsDeviceLost, 0, 0);
+    }
 }
 
-bool WidgetsWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, AppConfig* cfg,
+bool WidgetsWindow::RecreateSurface(gfx::SharedGfxDevice* shared) noexcept {
+    m_shared = shared;
+    m_deviceLostPosted = false;
+    ReleaseBrushes();
+    m_fontLarge.Reset();
+    m_fontTitle.Reset();
+    m_fontBody.Reset();
+    if (shared && shared->dwriteFactory) {
+        shared->dwriteFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 42.0f, L"zh-CN", &m_fontLarge);
+        shared->dwriteFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14.0f, L"zh-CN", &m_fontTitle);
+        shared->dwriteFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.5f, L"zh-CN", &m_fontBody);
+    }
+    if (!m_surface.Create(shared, m_hwnd, m_winW, m_winH, m_dpiScale)) return false;
+    Render();
+    return true;
+}
+
+bool WidgetsWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, HWND notifyHwnd, AppConfig* cfg,
                            WallpaperChangedCallback onWallpaperChanged, void* userCtx) noexcept {
     m_shared = shared;
+    m_notifyHwnd = notifyHwnd;
     m_cfgPtr = cfg;
     m_onWallpaperChanged = onWallpaperChanged;
     m_userCtx = userCtx;
@@ -156,10 +239,8 @@ bool WidgetsWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, AppCon
     GetMonitorInfoW(mon, &mi);
     m_dpiScale = static_cast<float>(GetDpiForSystem()) / 96.0f;
 
-    float logW = 336.0f;
-    float logH = 336.0f;
-    m_winW = static_cast<int>(logW * m_dpiScale);
-    m_winH = static_cast<int>(logH * m_dpiScale);
+    m_winW = static_cast<int>(kWidgetsLogW * m_dpiScale);
+    m_winH = static_cast<int>(kWidgetsLogH * m_dpiScale);
     int left = mi.rcMonitor.right - m_winW - static_cast<int>(16.0f * m_dpiScale);
     int top = mi.rcMonitor.top + static_cast<int>((tokens::kTopBarHeightDip + 16.0f) * m_dpiScale);
 
@@ -170,41 +251,45 @@ bool WidgetsWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, AppCon
         left, top, m_winW, m_winH,
         nullptr, nullptr, hInst, this);
     if (!m_hwnd) return false;
-    if (!m_surface.Create(shared, m_hwnd, m_winW, m_winH, m_dpiScale)) return false;
 
-    if (shared && shared->dwriteFactory) {
-        shared->dwriteFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 42.0f, L"zh-CN", &m_fontLarge);
-        shared->dwriteFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14.0f, L"zh-CN", &m_fontTitle);
-        shared->dwriteFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.5f, L"zh-CN", &m_fontBody);
+    UINT monDpi = GetDpiForWindow(m_hwnd);
+    if (monDpi >= 96) {
+        float perMonScale = static_cast<float>(monDpi) / 96.0f;
+        if (std::fabs(perMonScale - m_dpiScale) > 0.01f) {
+            m_dpiScale = perMonScale;
+            m_winW = static_cast<int>(kWidgetsLogW * m_dpiScale);
+            m_winH = static_cast<int>(kWidgetsLogH * m_dpiScale);
+            left = mi.rcMonitor.right - m_winW - static_cast<int>(16.0f * m_dpiScale);
+            top = mi.rcMonitor.top + static_cast<int>((tokens::kTopBarHeightDip + 16.0f) * m_dpiScale);
+            SetWindowPos(m_hwnd, nullptr, left, top, m_winW, m_winH, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
     }
 
-    ScheduleNextMinuteTick();
-    SetTimer(m_hwnd, kTeleTimerId, 3000, nullptr);
-    SetTimer(m_hwnd, kOrbTimerId, 50, nullptr);
-    SampleTelemetry();
+    if (!RecreateSurface(shared)) return false;
     ApplyConfig(*cfg);
     return true;
 }
 
 void WidgetsWindow::ApplyConfig(const AppConfig& cfg) noexcept {
-    (void)cfg;
     if (!m_hwnd || !m_cfgPtr) return;
-    ShowWindow(m_hwnd, m_cfgPtr->widgetsEnabled ? SW_SHOWNOACTIVATE : SW_HIDE);
-    if (m_cfgPtr->widgetsEnabled) Render();
+    *m_cfgPtr = cfg;
+    ShowWindow(m_hwnd, cfg.widgetsEnabled ? SW_SHOWNOACTIVATE : SW_HIDE);
+    if (cfg.widgetsEnabled) {
+        StartTimers();
+        Render();
+    } else {
+        StopTimers();
+    }
 }
 
 void WidgetsWindow::Destroy() noexcept {
+    StopTimers();
+    ReleaseBrushes();
     m_fontLarge.Reset();
     m_fontTitle.Reset();
     m_fontBody.Reset();
     m_surface.Destroy();
     if (m_hwnd) {
-        KillTimer(m_hwnd, kClockTimerId);
-        KillTimer(m_hwnd, kTeleTimerId);
-        KillTimer(m_hwnd, kOrbTimerId);
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
@@ -220,6 +305,12 @@ LRESULT CALLBACK WidgetsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
 
     switch (msg) {
+    case WM_DISPLAYCHANGE:
+        self->UpdatePlacementAndSurface(self->m_dpiScale);
+        return 0;
+    case WM_DPICHANGED:
+        self->UpdatePlacementAndSurface(static_cast<float>(HIWORD(wp)) / 96.0f);
+        return 0;
     case WM_TIMER:
         if (wp == kClockTimerId) {
             self->ScheduleNextMinuteTick();
@@ -227,6 +318,11 @@ LRESULT CALLBACK WidgetsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         } else if (wp == kTeleTimerId) {
             self->SampleTelemetry();
         } else if (wp == kOrbTimerId) {
+            if (!self->m_orbHovered && GetTickCount64() >= self->m_orbAnimDeadlineTick) {
+                KillTimer(hwnd, kOrbTimerId);
+                self->m_orbAnimating = false;
+                return 0;
+            }
             self->m_orbPhase += 0.08f;
             self->Render();
         }
@@ -237,14 +333,29 @@ LRESULT CALLBACK WidgetsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         bool orb = (self->HitTestCard(dipX, dipY) == 2);
         if (orb != self->m_orbHovered) {
             self->m_orbHovered = orb;
+            if (orb) {
+                TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+                TrackMouseEvent(&tme);
+                self->TriggerOrbPulse(1500);
+            } else {
+                self->TriggerOrbPulse(600);
+            }
             self->Render();
         }
         return 0;
     }
+    case WM_MOUSELEAVE:
+        if (self->m_orbHovered) {
+            self->m_orbHovered = false;
+            self->TriggerOrbPulse(600);
+            self->Render();
+        }
+        return 0;
     case WM_LBUTTONUP: {
         float dipX = static_cast<float>(static_cast<short>(LOWORD(lp))) / self->m_dpiScale;
         float dipY = static_cast<float>(static_cast<short>(HIWORD(lp))) / self->m_dpiScale;
         if (self->HitTestCard(dipX, dipY) == 2 && self->m_cfgPtr) {
+            self->TriggerOrbPulse(1200);
             bool isOrbit = self->m_cfgPtr->wallpaperEnabled &&
                            _wcsicmp(self->m_cfgPtr->wallpaperPreset, L"orbit-wave") == 0;
             if (isOrbit) {

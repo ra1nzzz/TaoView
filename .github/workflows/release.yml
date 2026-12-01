@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 2.3.1 or v2.3.1). Leave empty to use tag.'
+        description: 'Release version (e.g. 3.0.1 or v3.0.1). Leave empty to use tag.'
         required: false
         type: string
 
@@ -26,7 +26,7 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Resolve semantic version
+      - name: Resolve semantic version & build track
         shell: pwsh
         run: |
           $raw = if ('${{ github.event_name }}' -eq 'workflow_dispatch' -and -not [string]::IsNullOrWhiteSpace('${{ inputs.version }}')) {
@@ -38,49 +38,52 @@ jobs:
           if ($ver -notmatch '^(\d+)\.(\d+)\.(\d+)([-.][0-9A-Za-z.]+)?$') {
             throw "Invalid release version '$raw'. Expected vX.Y.Z"
           }
+          $major = [int]$Matches[1]
           $asmVer = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
           $tagName = "v$ver"
+          $isNative = ($major -ge 3) ? 'true' : 'false'
           "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "ASM_VER=$asmVer" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "TAG_NAME=$tagName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Output "Resolved VERSION=$ver ASM_VER=$asmVer TAG_NAME=$tagName"
+          "USE_NATIVE=$isNative" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Output "Resolved VERSION=$ver TAG_NAME=$tagName USE_NATIVE=$isNative"
 
-      - name: Build solution (Release)
+      - name: Build solution & run C# MagicCoreSelfTest gate
         shell: pwsh
         run: |
           dotnet build TaoView.sln -c Release `
             -p:Version=$env:VERSION `
             -p:AssemblyVersion=$env:ASM_VER `
             -p:FileVersion=$env:ASM_VER
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests\MagicCoreSelfTest\MagicCoreSelfTest.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run MagicCoreSelfTest gate
+      - name: Build & test Native C++20 binary (v3+)
+        if: env.USE_NATIVE == 'true'
         shell: pwsh
         run: |
-          dotnet run --project tests\MagicCoreSelfTest\MagicCoreSelfTest.csproj -c Release --no-build
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-native.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path release, publish\TaoView-Native-Package -Force | Out-Null
+          Copy-Item publish\TaoView-Native\TaoView.exe publish\TaoView-Native-Package\TaoView.exe -Force
+          $portableZip = Join-Path (Get-Location) "release\TaoView-$($env:VERSION)-win-x64-portable.zip"
+          Compress-Archive -Path publish\TaoView-Native-Package\TaoView.exe -DestinationPath $portableZip -Force
 
-      - name: Publish Self-Contained & Portable builds
+      - name: Publish Legacy .NET 8 Self-Contained & Portable builds (v2.x)
+        if: env.USE_NATIVE != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path release -Force | Out-Null
-
           dotnet publish src\TaoView\TaoView.csproj -c Release -r win-x64 --self-contained true `
-            -p:SelfContained=true `
-            -p:Version=$env:VERSION `
-            -p:AssemblyVersion=$env:ASM_VER `
-            -p:FileVersion=$env:ASM_VER `
+            -p:SelfContained=true -p:Version=$env:VERSION -p:AssemblyVersion=$env:ASM_VER -p:FileVersion=$env:ASM_VER `
             -o publish\TaoView-SelfContained
-
           dotnet publish src\TaoView\TaoView.csproj -c Release -r win-x64 --no-self-contained `
-            -p:SelfContained=false `
-            -p:Version=$env:VERSION `
-            -p:AssemblyVersion=$env:ASM_VER `
-            -p:FileVersion=$env:ASM_VER `
+            -p:SelfContained=false -p:Version=$env:VERSION -p:AssemblyVersion=$env:ASM_VER -p:FileVersion=$env:ASM_VER `
             -o publish\TaoView-Portable
-
           @('publish\TaoView-SelfContained', 'publish\TaoView-Portable') | ForEach-Object {
-            Get-ChildItem -Path $_ -Recurse -File -Include '*.pdb', '*.xml', 'Microsoft.Web.WebView2.WinForms.dll' | Remove-Item -Force
+            Get-ChildItem -Path $_ -Recurse -File -Include '*.pdb', '*.xml' | Remove-Item -Force
           }
-
           $portableZip = Join-Path (Get-Location) "release\TaoView-$($env:VERSION)-win-x64-portable.zip"
           Compress-Archive -Path publish\TaoView-Portable\* -DestinationPath $portableZip -Force
 
@@ -101,7 +104,8 @@ jobs:
           }
 
           $root = (Get-Location).Path
-          $pubSc = (Join-Path $root 'publish\TaoView-SelfContained') -replace '\\', '/'
+          $pkgRel = ($env:USE_NATIVE -eq 'true') ? 'publish\TaoView-Native-Package' : 'publish\TaoView-SelfContained'
+          $pubSc = (Join-Path $root $pkgRel) -replace '\\', '/'
           $icon = (Join-Path $root 'src\TaoView\Assets\branding\taoview.ico') -replace '\\', '/'
           $setupOut = (Join-Path $root "release\TaoView-Setup-$($env:VERSION)-win-x64.exe") -replace '\\', '/'
 

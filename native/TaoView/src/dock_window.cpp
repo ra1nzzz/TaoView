@@ -16,7 +16,9 @@ namespace {
 
 constexpr UINT_PTR kAnimTimerId = 10;
 constexpr UINT_PTR kReconcileTimerId = 11;
+constexpr UINT_PTR kPreviewHideTimerId = 12;
 constexpr float kBaseSlotPitchDip = 58.0f;
+constexpr float kMinSlotPitchDip = 34.0f;
 constexpr float kIconBoxDip = 48.0f;
 constexpr float kCapsPadX = 16.0f;
 constexpr float kPillBottomMarginDip = 10.0f;
@@ -50,6 +52,38 @@ bool IsTaskbarCandidate(HWND hwnd) noexcept {
 }
 
 } // namespace
+
+void DockWindow::EnsureBrushes(ID2D1DeviceContext* ctx) noexcept {
+    if (m_fillBrush) return;
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kSurfaceGlassDark), &m_fillBrush);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kBorderHairline), &m_rimBrush);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(0x28FFFFFFu), &m_tileBrush);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kTextPrimary), &m_glyphBrush);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kCyanAccent), &m_activeDotBrush);
+}
+
+void DockWindow::ReleaseBrushes() noexcept {
+    m_fillBrush.Reset();
+    m_rimBrush.Reset();
+    m_tileBrush.Reset();
+    m_glyphBrush.Reset();
+    m_activeDotBrush.Reset();
+}
+
+float DockWindow::ComputeEffectivePitchDip() const noexcept {
+    if (m_itemCount <= 0) return kBaseSlotPitchDip;
+    float maxArea = m_monLogW - 24.0f - kCapsPadX * 2.0f - 84.0f;
+    if (maxArea < kMinSlotPitchDip) maxArea = kMinSlotPitchDip;
+    float pitch = maxArea / static_cast<float>(m_itemCount);
+    if (pitch > kBaseSlotPitchDip) pitch = kBaseSlotPitchDip;
+    if (pitch < kMinSlotPitchDip) pitch = kMinSlotPitchDip;
+    return pitch;
+}
+
+float DockWindow::ComputePillLeftDip(float pillW) const noexcept {
+    float logW = static_cast<float>(m_winW) / m_dpiScale;
+    return (logW - pillW) * 0.5f;
+}
 
 ComPtr<ID2D1Bitmap> DockWindow::ExtractIconBitmap(HWND hwnd, const wchar_t* exePath, ID2D1DeviceContext* ctx) noexcept {
     if (!m_wic || !ctx) return nullptr;
@@ -89,6 +123,37 @@ ComPtr<ID2D1Bitmap> DockWindow::ExtractIconBitmap(HWND hwnd, const wchar_t* exeP
     return d2dBmp;
 }
 
+void DockWindow::UpdatePlacementAndSurface(float dpiScale) noexcept {
+    if (!m_hwnd) return;
+    if (dpiScale < 0.75f) dpiScale = 1.0f;
+    m_dpiScale = dpiScale;
+
+    HMONITOR mon = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoW(mon, &mi);
+    float monPxW = static_cast<float>(mi.rcMonitor.right - mi.rcMonitor.left);
+    m_monLogW = monPxW / m_dpiScale;
+
+    float pitch = ComputeEffectivePitchDip();
+    float pillW = kCapsPadX * 2.0f + m_itemCount * pitch + 84.0f;
+    if (pillW > m_monLogW - 12.0f) pillW = m_monLogW - 12.0f;
+    if (pillW < 220.0f) pillW = 220.0f;
+    float pillH = 128.0f;
+    m_winW = static_cast<int>(pillW * m_dpiScale);
+    m_winH = static_cast<int>(pillH * m_dpiScale);
+    if (m_winW > (mi.rcMonitor.right - mi.rcMonitor.left)) {
+        m_winW = mi.rcMonitor.right - mi.rcMonitor.left;
+    }
+
+    int left = mi.rcMonitor.left + ((mi.rcMonitor.right - mi.rcMonitor.left) - m_winW) / 2;
+    int top = mi.rcMonitor.bottom - m_winH;
+    SetWindowPos(m_hwnd, HWND_TOPMOST, left, top, m_winW, m_winH, SWP_NOACTIVATE);
+    ReleaseBrushes();
+    m_surface.Resize(m_winW, m_winH, m_dpiScale);
+    Render();
+}
+
 void DockWindow::RefreshItems() noexcept {
     DockItem next[kMaxItems]{};
     int count = 0;
@@ -99,7 +164,6 @@ void DockWindow::RefreshItems() noexcept {
     std::wcscpy(next[count].title, L"开始");
     ++count;
 
-    // Pinned built-in anchors (Explorer, Edge) + Live running windows (deduped by exePath)
     struct PinDef { const wchar_t* title; const wchar_t* exe; };
     static constexpr PinDef kPins[] = {
         { L"文件资源管理器", L"C:\\Windows\\explorer.exe" },
@@ -130,16 +194,17 @@ void DockWindow::RefreshItems() noexcept {
                 CloseHandle(hProc);
             }
 
-            // Match pinned slot first
+            // Match existing pinned or running slot for the same exePath to avoid duplicate slots
             for (int i = 1; i < *c->count; ++i) {
-                if (!c->items[i].isRunning && exe[0] && _wcsicmp(c->items[i].exePath, exe) == 0) {
-                    c->items[i].isRunning = true;
-                    c->items[i].targetHwnd = hwnd;
-                    GetWindowTextW(hwnd, c->items[i].title, _countof(c->items[i].title));
+                if (exe[0] && _wcsicmp(c->items[i].exePath, exe) == 0) {
+                    if (!c->items[i].isRunning) {
+                        c->items[i].isRunning = true;
+                        c->items[i].targetHwnd = hwnd;
+                        GetWindowTextW(hwnd, c->items[i].title, _countof(c->items[i].title));
+                    }
                     return TRUE;
                 }
             }
-            // Avoid duplicates for same hwnd
             int idx = (*c->count)++;
             c->items[idx].isRunning = true;
             c->items[idx].targetHwnd = hwnd;
@@ -151,7 +216,6 @@ void DockWindow::RefreshItems() noexcept {
     EnumCtx ectx{ this, next, &count, kMaxItems };
     EnumWindows(LocalEnum::Cb, reinterpret_cast<LPARAM>(&ectx));
 
-    // Preserve previous springs & icon bitmaps where identity matches
     for (int i = 0; i < count; ++i) {
         for (int j = 0; j < m_itemCount; ++j) {
             bool same = (next[i].isStartButton && m_items[j].isStartButton) ||
@@ -165,40 +229,50 @@ void DockWindow::RefreshItems() noexcept {
         }
         m_items[i] = next[i];
     }
+    // Release stale ID2D1Bitmap ComPtrs on trailing slots when item count shrinks
+    for (int i = count; i < kMaxItems; ++i) {
+        m_items[i] = DockItem{};
+    }
     m_itemCount = count;
 
-    // Resize host window cleanly based on slot count + magnification headroom
-    float pillW = kCapsPadX * 2.0f + m_itemCount * kBaseSlotPitchDip + 84.0f;
-    float pillH = 128.0f;
-    int pxW = static_cast<int>(pillW * m_dpiScale);
-    int pxH = static_cast<int>(pillH * m_dpiScale);
-    if (pxW != m_winW || pxH != m_winH) {
-        m_winW = pxW;
-        m_winH = pxH;
-        HMONITOR mon = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
-        MONITORINFO mi{};
-        mi.cbSize = sizeof(mi);
-        GetMonitorInfoW(mon, &mi);
-        int left = mi.rcMonitor.left + ((mi.rcMonitor.right - mi.rcMonitor.left) - m_winW) / 2;
-        int top = mi.rcMonitor.bottom - m_winH;
-        SetWindowPos(m_hwnd, HWND_TOPMOST, left, top, m_winW, m_winH, SWP_NOACTIVATE);
-        m_surface.Resize(m_winW, m_winH, m_dpiScale);
+    // Hide stale live preview if its target window closed
+    if (m_preview.IsVisible()) {
+        HWND tgt = m_preview.TargetWindow();
+        bool stillPresent = false;
+        for (int i = 0; i < m_itemCount; ++i) {
+            if (m_items[i].isRunning && m_items[i].targetHwnd == tgt) {
+                stillPresent = IsWindow(tgt) != FALSE;
+                break;
+            }
+        }
+        if (!stillPresent) {
+            m_preview.Hide();
+        }
     }
-    Render();
+
+    UpdatePlacementAndSurface(m_dpiScale);
 }
 
 int DockWindow::HitTestSlot(float dipX, float dipY) const noexcept {
-    float logW = static_cast<float>(m_winW) / m_dpiScale;
     float logH = static_cast<float>(m_winH) / m_dpiScale;
     float pillY = logH - kPillBottomMarginDip - kPillHeightDip;
     if (dipY < pillY - 14.0f || dipY > logH) return -1;
 
-    float totalSlotsW = m_itemCount * kBaseSlotPitchDip;
-    float startX = (logW - totalSlotsW) * 0.5f;
-    float relX = dipX - startX;
-    if (relX < 0.0f || relX >= totalSlotsW) return -1;
-    int slot = static_cast<int>(relX / kBaseSlotPitchDip);
-    return (slot >= 0 && slot < m_itemCount) ? slot : -1;
+    float pitch = ComputeEffectivePitchDip();
+    float totalExtra = 0.0f;
+    for (int i = 0; i < m_itemCount; ++i) {
+        totalExtra += (m_items[i].scaleSpring.value - 1.0f) * pitch * 0.55f;
+    }
+    float pillW = kCapsPadX * 2.0f + m_itemCount * pitch + totalExtra;
+    float curX = ComputePillLeftDip(pillW) + kCapsPadX;
+
+    for (int i = 0; i < m_itemCount; ++i) {
+        float s = m_items[i].scaleSpring.value;
+        float slotW = pitch + (s - 1.0f) * pitch * 0.55f;
+        if (dipX >= curX && dipX < curX + slotW) return i;
+        curX += slotW;
+    }
+    return -1;
 }
 
 void DockWindow::UpdateAnimationTick() noexcept {
@@ -208,10 +282,11 @@ void DockWindow::UpdateAnimationTick() noexcept {
                                   static_cast<double>(m_qpcFreq.QuadPart));
     m_lastTick = now;
 
+    float pitch = ComputeEffectivePitchDip();
+    float totalSlotsW = m_itemCount * pitch;
     float logW = static_cast<float>(m_winW) / m_dpiScale;
-    float totalSlotsW = m_itemCount * kBaseSlotPitchDip;
     float startX = (logW - totalSlotsW) * 0.5f;
-    float hoverSlotFloat = (m_hoverDipX - startX) / kBaseSlotPitchDip - 0.5f;
+    float hoverSlotFloat = (m_hoverDipX - startX) / pitch - 0.5f;
 
     bool magEnabled = m_cfg.dockEnableMagnification;
     float maxScale = m_cfg.dockMagnificationScale;
@@ -240,23 +315,24 @@ void DockWindow::UpdateAnimationTick() noexcept {
 }
 
 void DockWindow::Render() noexcept {
-    if (!m_cfg.dockEnabled) return;
+    if (!m_cfg.dockEnabled || !m_surface.IsValid()) return;
     ID2D1DeviceContext* ctx = m_surface.BeginDraw();
     if (!ctx) return;
 
+    EnsureBrushes(ctx);
     ctx->Clear(D2D1::ColorF(0, 0, 0, 0));
 
-    float logW = static_cast<float>(m_winW) / m_dpiScale;
     float logH = static_cast<float>(m_winH) / m_dpiScale;
+    float pitch = ComputeEffectivePitchDip();
+    float baseIconBox = pitch < kIconBoxDip ? (pitch - 6.0f) : kIconBoxDip;
 
-    // Symmetric push-apart displacement without resizing layout container
     float totalExtra = 0.0f;
     for (int i = 0; i < m_itemCount; ++i) {
-        totalExtra += (m_items[i].scaleSpring.value - 1.0f) * kBaseSlotPitchDip * 0.55f;
+        totalExtra += (m_items[i].scaleSpring.value - 1.0f) * pitch * 0.55f;
     }
 
-    float pillW = kCapsPadX * 2.0f + m_itemCount * kBaseSlotPitchDip + totalExtra;
-    float pillX = (logW - pillW) * 0.5f;
+    float pillW = kCapsPadX * 2.0f + m_itemCount * pitch + totalExtra;
+    float pillX = ComputePillLeftDip(pillW);
     float pillY = logH - kPillBottomMarginDip - kPillHeightDip;
 
     D2D1_ROUNDED_RECT pillRect{
@@ -264,26 +340,19 @@ void DockWindow::Render() noexcept {
         tokens::kRadiusCapsule, tokens::kRadiusCapsule
     };
 
-    ComPtr<ID2D1SolidColorBrush> fillBrush, rimBrush, tileBrush, glyphBrush, activeDotBrush;
-    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kSurfaceGlassDark), &fillBrush);
-    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kBorderHairline), &rimBrush);
-    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(0x28FFFFFFu), &tileBrush);
-    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kTextPrimary), &glyphBrush);
-    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kCyanAccent), &activeDotBrush);
-
-    ctx->FillRoundedRectangle(pillRect, fillBrush.Get());
-    ctx->DrawRoundedRectangle(pillRect, rimBrush.Get(), 1.0f);
+    ctx->FillRoundedRectangle(pillRect, m_fillBrush.Get());
+    ctx->DrawRoundedRectangle(pillRect, m_rimBrush.Get(), 1.0f);
 
     float curX = pillX + kCapsPadX;
     for (int i = 0; i < m_itemCount; ++i) {
         float s = m_items[i].scaleSpring.value;
-        float slotW = kBaseSlotPitchDip + (s - 1.0f) * kBaseSlotPitchDip * 0.55f;
+        float slotW = pitch + (s - 1.0f) * pitch * 0.55f;
         float cx = curX + slotW * 0.5f;
         float lift = (s - 1.0f) * 28.0f;
         float cy = pillY + kPillHeightDip * 0.5f - 2.0f - lift;
         curX += slotW;
 
-        float box = kIconBoxDip * s;
+        float box = baseIconBox * s;
         float half = box * 0.5f;
         float corner = 12.0f * s;
         D2D1_ROUNDED_RECT tileRect{
@@ -291,9 +360,8 @@ void DockWindow::Render() noexcept {
             corner, corner
         };
 
-        // Liquid glass squircle container (-20% smaller inner glyph via kDockInnerIconScale)
-        ctx->FillRoundedRectangle(tileRect, tileBrush.Get());
-        ctx->DrawRoundedRectangle(tileRect, rimBrush.Get(), 0.9f);
+        ctx->FillRoundedRectangle(tileRect, m_tileBrush.Get());
+        ctx->DrawRoundedRectangle(tileRect, m_rimBrush.Get(), 0.9f);
 
         if (!m_items[i].iconBmp && !m_items[i].isStartButton) {
             m_items[i].iconBmp = ExtractIconBitmap(m_items[i].targetHwnd, m_items[i].exePath, ctx);
@@ -305,23 +373,27 @@ void DockWindow::Render() noexcept {
         if (m_items[i].isStartButton) {
             float g = inner * 0.42f;
             float gap = 1.5f;
-            ctx->FillRectangle(D2D1::RectF(cx - g - gap, cy - g - gap, cx - gap, cy - gap), glyphBrush.Get());
-            ctx->FillRectangle(D2D1::RectF(cx + gap, cy - g - gap, cx + g + gap, cy - gap), glyphBrush.Get());
-            ctx->FillRectangle(D2D1::RectF(cx - g - gap, cy + gap, cx - gap, cy + g + gap), glyphBrush.Get());
-            ctx->FillRectangle(D2D1::RectF(cx + gap, cy + gap, cx + g + gap, cy + g + gap), glyphBrush.Get());
+            ctx->FillRectangle(D2D1::RectF(cx - g - gap, cy - g - gap, cx - gap, cy - gap), m_glyphBrush.Get());
+            ctx->FillRectangle(D2D1::RectF(cx + gap, cy - g - gap, cx + g + gap, cy - gap), m_glyphBrush.Get());
+            ctx->FillRectangle(D2D1::RectF(cx - g - gap, cy + gap, cx - gap, cy + g + gap), m_glyphBrush.Get());
+            ctx->FillRectangle(D2D1::RectF(cx + gap, cy + gap, cx + g + gap, cy + g + gap), m_glyphBrush.Get());
         } else if (m_items[i].iconBmp) {
             ctx->DrawBitmap(m_items[i].iconBmp.Get(), iconDst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         } else {
-            ctx->DrawRoundedRectangle(D2D1::RoundedRect(iconDst, 4.0f, 4.0f), glyphBrush.Get(), 1.4f);
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(iconDst, 4.0f, 4.0f), m_glyphBrush.Get(), 1.4f);
         }
 
         if (m_items[i].isRunning) {
             ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, pillY + kPillHeightDip - 5.5f), 2.5f, 2.5f),
-                             activeDotBrush.Get());
+                             m_activeDotBrush.Get());
         }
     }
 
-    m_surface.EndDraw();
+    gfx::EndDrawStatus stDraw = m_surface.EndDraw();
+    if (stDraw == gfx::EndDrawStatus::DeviceLost && !m_deviceLostPosted && m_notifyHwnd) {
+        m_deviceLostPosted = true;
+        PostMessageW(m_notifyHwnd, gfx::kMsgGraphicsDeviceLost, 0, 0);
+    }
 }
 
 void CALLBACK DockWindow::WinEventProc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
@@ -330,10 +402,28 @@ void CALLBACK DockWindow::WinEventProc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, D
     }
 }
 
-bool DockWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, const AppConfig& cfg) noexcept {
+void DockWindow::OnPreviewPointerLeft(void* ctx) noexcept {
+    auto* self = static_cast<DockWindow*>(ctx);
+    if (self && self->m_hwnd && !self->m_hovering) {
+        SetTimer(self->m_hwnd, kPreviewHideTimerId, 180, nullptr);
+    }
+}
+
+bool DockWindow::RecreateSurface(gfx::SharedGfxDevice* shared) noexcept {
+    m_shared = shared;
+    m_deviceLostPosted = false;
+    ReleaseBrushes();
+    for (int i = 0; i < kMaxItems; ++i) m_items[i].iconBmp.Reset();
+    if (!m_surface.Create(shared, m_hwnd, m_winW, m_winH, m_dpiScale)) return false;
+    Render();
+    return true;
+}
+
+bool DockWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, HWND notifyHwnd, const AppConfig& cfg) noexcept {
     s_instance = this;
     m_hInst = hInst;
     m_shared = shared;
+    m_notifyHwnd = notifyHwnd;
     m_cfg = cfg;
     QueryPerformanceFrequency(&m_qpcFreq);
     QueryPerformanceCounter(&m_lastTick);
@@ -352,8 +442,8 @@ bool DockWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, const App
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(mon, &mi);
-    UINT dpi = GetDpiForSystem();
-    m_dpiScale = static_cast<float>(dpi) / 96.0f;
+    m_dpiScale = static_cast<float>(GetDpiForSystem()) / 96.0f;
+    m_monLogW = static_cast<float>(mi.rcMonitor.right - mi.rcMonitor.left) / m_dpiScale;
 
     m_winW = static_cast<int>(680.0f * m_dpiScale);
     m_winH = static_cast<int>(128.0f * m_dpiScale);
@@ -368,12 +458,18 @@ bool DockWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, const App
         nullptr, nullptr, hInst, this);
     if (!m_hwnd) return false;
 
+    UINT monDpi = GetDpiForWindow(m_hwnd);
+    if (monDpi >= 96) {
+        m_dpiScale = static_cast<float>(monDpi) / 96.0f;
+        m_monLogW = static_cast<float>(mi.rcMonitor.right - mi.rcMonitor.left) / m_dpiScale;
+    }
+
     if (!m_surface.Create(shared, m_hwnd, m_winW, m_winH, m_dpiScale)) return false;
-    m_preview.Create(hInst);
+    m_preview.Create(hInst, OnPreviewPointerLeft, this);
 
     m_hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_SYSTEM_FOREGROUND, nullptr,
                              WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    SetTimer(m_hwnd, kReconcileTimerId, 4000, nullptr); // 4s event-backed fallback reconcile
+    SetTimer(m_hwnd, kReconcileTimerId, 4000, nullptr);
 
     RefreshItems();
     ApplyConfig(cfg);
@@ -391,12 +487,14 @@ void DockWindow::ApplyConfig(const AppConfig& cfg) noexcept {
 void DockWindow::Destroy() noexcept {
     if (m_hook) { UnhookWinEvent(m_hook); m_hook = nullptr; }
     m_preview.Destroy();
+    ReleaseBrushes();
     m_surface.Destroy();
-    for (int i = 0; i < m_itemCount; ++i) m_items[i].iconBmp.Reset();
+    for (int i = 0; i < kMaxItems; ++i) m_items[i].iconBmp.Reset();
     m_wic.Reset();
     if (m_hwnd) {
         KillTimer(m_hwnd, kAnimTimerId);
         KillTimer(m_hwnd, kReconcileTimerId);
+        KillTimer(m_hwnd, kPreviewHideTimerId);
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
@@ -413,16 +511,29 @@ LRESULT CALLBACK DockWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
 
     switch (msg) {
+    case WM_DISPLAYCHANGE:
+        self->UpdatePlacementAndSurface(self->m_dpiScale);
+        return 0;
+    case WM_DPICHANGED:
+        self->UpdatePlacementAndSurface(static_cast<float>(HIWORD(wp)) / 96.0f);
+        return 0;
     case WM_APP + 1:
         self->RefreshItems();
         return 0;
     case WM_TIMER:
         if (wp == kAnimTimerId) self->UpdateAnimationTick();
         else if (wp == kReconcileTimerId) self->RefreshItems();
+        else if (wp == kPreviewHideTimerId) {
+            KillTimer(hwnd, kPreviewHideTimerId);
+            if (!self->m_hovering && !self->m_preview.IsPointerInside()) {
+                self->m_preview.Hide();
+            }
+        }
         return 0;
     case WM_MOUSEMOVE: {
         float dipX = static_cast<float>(static_cast<short>(LOWORD(lp))) / self->m_dpiScale;
         float dipY = static_cast<float>(static_cast<short>(HIWORD(lp))) / self->m_dpiScale;
+        KillTimer(hwnd, kPreviewHideTimerId);
         if (!self->m_hovering) {
             TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
             TrackMouseEvent(&tme);
@@ -458,7 +569,10 @@ LRESULT CALLBACK DockWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     case WM_MOUSELEAVE:
         self->m_hovering = false;
         self->m_hoveredSlot = -1;
-        self->m_preview.Hide();
+        // Delay preview hide briefly so user can move pointer up into preview card cleanly
+        if (self->m_preview.IsVisible()) {
+            SetTimer(hwnd, kPreviewHideTimerId, 220, nullptr);
+        }
         if (!self->m_animating) {
             self->m_animating = true;
             QueryPerformanceCounter(&self->m_lastTick);

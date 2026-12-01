@@ -81,6 +81,19 @@ public sealed class OrbitWaveCpuRenderer
     private float[] _lowG = Array.Empty<float>();
     private float[] _lowB = Array.Empty<float>();
 
+    // Reusable low-res & full-res LUTs (0 per-frame GC allocations)
+    private int[] _colIdx = Array.Empty<int>();
+    private float[] _crLow = Array.Empty<float>();
+    private float[] _caLow = Array.Empty<float>();
+    private float[] _cbLow = Array.Empty<float>();
+    private float[] _utLow = Array.Empty<float>();
+    private float[] _dpLow = Array.Empty<float>();
+    private float[] _sxLow = Array.Empty<float>();
+    private float[] _cxLow = Array.Empty<float>();
+    private int[] _x0Arr = Array.Empty<int>();
+    private int[] _x1Arr = Array.Empty<int>();
+    private float[] _fxArr = Array.Empty<float>();
+
     public static bool ShouldUseCpuWallpaperRenderer(int renderTier, bool isRemoteSession, bool hasHardwareAdapter)
     {
         return renderTier <= 0 || isRemoteSession || !hasHardwareAdapter;
@@ -277,19 +290,19 @@ public sealed class OrbitWaveCpuRenderer
         float invLH = 1.0f / lh;
 
         // Precompute integer full-res column lookup for each low-res x sample
-        int[] colIdx = new int[lw];
+        var colIdx = _colIdx;
         for (int lx = 0; lx < lw; lx++)
         {
             colIdx[lx] = Math.Clamp((int)(((lx + 0.5f) * invLW) * w), 0, w - 1);
         }
 
-        float[] crLow = new float[lw];
-        float[] caLow = new float[lw];
-        float[] cbLow = new float[lw];
-        float[] utLow = new float[lw];
-        float[] dpLow = new float[lw];
-        float[] sxLow = new float[lw];
-        float[] cxLow = new float[lw];
+        var crLow = _crLow;
+        var caLow = _caLow;
+        var cbLow = _cbLow;
+        var utLow = _utLow;
+        var dpLow = _dpLow;
+        var sxLow = _sxLow;
+        var cxLow = _cxLow;
         for (int lx = 0; lx < lw; lx++)
         {
             int sx = colIdx[lx];
@@ -424,9 +437,9 @@ public sealed class OrbitWaveCpuRenderer
         float invRazorW = 1.0f / razorHalfW;
 
         // Precompute horizontal bilinear sample indices & weights (O(W))
-        int[] x0Arr = new int[w];
-        int[] x1Arr = new int[w];
-        float[] fxArr = new float[w];
+        var x0Arr = _x0Arr;
+        var x1Arr = _x1Arr;
+        var fxArr = _fxArr;
         for (int x = 0; x < w; x++)
         {
             float gx = ((x + 0.5f) * invW) * lw - 0.5f;
@@ -562,6 +575,21 @@ public sealed class OrbitWaveCpuRenderer
             int blocks = (w + 7) >> 3;
             _razorMinPy = new ushort[blocks];
             _razorMaxPy = new ushort[blocks];
+            _x0Arr = new int[w];
+            _x1Arr = new int[w];
+            _fxArr = new float[w];
+        }
+
+        if (_colIdx.Length < lw)
+        {
+            _colIdx = new int[lw];
+            _crLow = new float[lw];
+            _caLow = new float[lw];
+            _cbLow = new float[lw];
+            _utLow = new float[lw];
+            _dpLow = new float[lw];
+            _sxLow = new float[lw];
+            _cxLow = new float[lw];
         }
 
         if (h > _capH)

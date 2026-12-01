@@ -934,7 +934,7 @@ public partial class WidgetsWindow : Window
             // Page 1+: clean left-aligned bare-icon browsing of overflow files, automatically avoiding persistent FileCards
             if (hasOverflow)
             {
-                persistentCardRects.Add((resolvedOverflowCol, resolvedOverflowRow, 8, 8));
+                persistentCardRects.Add((resolvedOverflowCol, resolvedOverflowRow, 9, 9));
             }
 
             int skip = (_currentPage - 1) * overflowPerPage;
@@ -2798,14 +2798,14 @@ public partial class WidgetsWindow : Window
         return grid;
     }
 
-    // ---------- Card 6: Optional 17x8 (295x139 DIP) Full-Bleed Photo Album Wide Card ----------
+    // ---------- Card 6: Optional 19x9 (304x144 DIP) Full-Bleed Photo Album Wide Card ----------
     private UIElement BuildPhotoAlbumWideCard(DesktopCardConfig card)
     {
         var clipGrid = new Grid
         {
             Background = Brushes.Transparent,
             Cursor = Cursors.Hand,
-            Clip = new RectangleGeometry(new Rect(0, 0, 293, 137), 19, 19)
+            Clip = new RectangleGeometry(new Rect(0, 0, 304, 144), 24, 24)
         };
 
         _albumFiles = ResolveAlbumFiles(card);

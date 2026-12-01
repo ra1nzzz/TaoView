@@ -33,7 +33,7 @@ public partial class WallpaperWindow : Window
     private readonly ITaoViewServices _services;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly OrbitWaveCpuRenderer _cpuRenderer = new();
-    private readonly bool _useCpuPipeline;
+    private bool _useCpuPipeline;
     private OrbitWaveGpuEffect? _gpuEffect;
     private WriteableBitmap? _cpuBitmap;
     private int _cpuSurfaceW;
@@ -107,7 +107,25 @@ public partial class WallpaperWindow : Window
 
         Loaded += (_, _) => ApplyWallpaperModeAndRender();
         IsVisibleChanged += (_, _) => SyncRenderLoop();
+        Microsoft.Win32.SystemEvents.SessionSwitch += OnSystemSessionOrDisplayChanged;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnSystemSessionOrDisplayChanged;
     }
+
+    private void OnSystemSessionOrDisplayChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(() =>
+    {
+        if (_isDisposed) return;
+        bool wantCpu = OrbitWaveCpuRenderer.DetectNoGpuEnvironment();
+        if (!wantCpu && _gpuEffect == null)
+        {
+            _gpuEffect = OrbitWaveShaderCompiler.CreateEffectOrNull();
+            if (_gpuEffect == null) wantCpu = true;
+        }
+        if (wantCpu != _useCpuPipeline)
+        {
+            _useCpuPipeline = wantCpu;
+            ApplyWallpaperModeAndRender();
+        }
+    });
 
     protected override void OnSourceInitialized(EventArgs e)
     {
@@ -120,6 +138,8 @@ public partial class WallpaperWindow : Window
     {
         _isDisposed = true;
         DetachRenderLoop();
+        Microsoft.Win32.SystemEvents.SessionSwitch -= OnSystemSessionOrDisplayChanged;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnSystemSessionOrDisplayChanged;
         _services.Shell.WallpaperStateChanged -= OnWallpaperStateChanged;
         _services.Shell.WallpaperCursorMoved -= OnWallpaperCursorMoved;
         _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
@@ -346,7 +366,7 @@ public partial class WallpaperWindow : Window
             return;
         }
 
-        double dt = Math.Clamp(now - _lastTickSec, 0.001, 0.05);
+        double dt = Math.Clamp(now - _lastTickSec, 0.001, 0.15);
         _lastTickSec = now;
         _lastPresentSec = now;
 
@@ -367,12 +387,13 @@ public partial class WallpaperWindow : Window
     {
         if (_gpuEffect == null) return;
         var tokens = _lastState.ThemeTokens;
-        byte bNorm = (byte)Math.Clamp((int)Math.Round(_lastState.Brightness / 1.5 * 255.0), 0, 255);
-        byte vNorm = (byte)Math.Clamp((int)Math.Round(_lastState.Visibility * 255.0), 0, 255);
-        byte pFlag = _lastState.InteractiveMouse ? (byte)255 : (byte)0;
+        float bLin = (float)Math.Clamp(_lastState.Brightness / 1.5, 0.0, 1.0);
+        float vLin = (float)Math.Clamp(_lastState.Visibility, 0.0, 1.0);
+        float pFlag = _lastState.InteractiveMouse ? 1.0f : 0.0f;
 
         _gpuEffect.Time = _simTime;
-        _gpuEffect.ParamsA = Color.FromArgb(255, bNorm, vNorm, pFlag);
+        // Color.FromScRgb avoids WPF sRGB->scRGB (~2.2 gamma) darkening of linear brightness/visibility scalars
+        _gpuEffect.ParamsA = Color.FromScRgb(1.0f, bLin, vLin, pFlag);
         _gpuEffect.PrimaryColor = tokens.Primary;
         _gpuEffect.SecondaryColor = tokens.Secondary;
         _gpuEffect.SurfaceColor = tokens.Surface;

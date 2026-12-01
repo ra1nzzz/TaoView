@@ -11,6 +11,14 @@
 
 namespace tao::gfx {
 
+inline constexpr UINT kMsgGraphicsDeviceLost = WM_APP + 99;
+
+enum class EndDrawStatus {
+    Ok,
+    DeviceLost,
+    Error
+};
+
 struct SharedGfxDevice {
     Microsoft::WRL::ComPtr<ID3D11Device> d3dDevice;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dContext;
@@ -31,12 +39,13 @@ public:
     bool Create(SharedGfxDevice* shared, HWND hwnd, int pixelW, int pixelH, float dpiScale) noexcept;
     bool Resize(int pixelW, int pixelH, float dpiScale) noexcept;
     ID2D1DeviceContext* BeginDraw() noexcept;
-    bool EndDraw() noexcept;
+    EndDrawStatus EndDraw() noexcept;
     void Destroy() noexcept;
 
     int PixelWidth() const noexcept { return m_pixelW; }
     int PixelHeight() const noexcept { return m_pixelH; }
     float DpiScale() const noexcept { return m_dpiScale; }
+    bool IsValid() const noexcept { return m_swapChain != nullptr && m_d2dCtx != nullptr; }
 
 private:
     bool CreateSwapChainBuffers(int pixelW, int pixelH, float dpiScale) noexcept;

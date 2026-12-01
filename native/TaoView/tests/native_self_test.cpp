@@ -34,7 +34,7 @@ bool RunChildAndCapture(const wchar_t* exePath, const wchar_t* args,
     if (!CreatePipe(&hRead, &hWrite, &sa, 0)) return false;
     SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
 
-    wchar_t cmd[1024];
+    wchar_t cmd[2048];
     std::swprintf(cmd, _countof(cmd), L"\"%s\" %s", exePath, args);
 
     STARTUPINFOW si{};
@@ -83,10 +83,29 @@ bool RunChildAndCapture(const wchar_t* exePath, const wchar_t* args,
     return true;
 }
 
+struct StressWorkerArg {
+    int id;
+    bool ok;
+};
+
+DWORD WINAPI CpuStressThread(LPVOID param) {
+    auto* a = static_cast<StressWorkerArg*>(param);
+    int w = (a->id % 2 == 0) ? 1280 : 1920;
+    int h = (a->id % 2 == 0) ? 720 : 1080;
+    uint32_t* buf = static_cast<uint32_t*>(_aligned_malloc(static_cast<size_t>(w) * h * 4, 32));
+    if (!buf) { a->ok = false; return 1; }
+    for (int f = 0; f < 3; ++f) {
+        tao::wallpaper::RenderOrbitWaveCpuFrame(buf, w, h, 1.0f + f * 0.1f, 1.0f, 1.0f, 0.5f, 0.5f, false, false);
+    }
+    a->ok = (buf[0] & 0xFF000000u) == 0xFF000000u;
+    _aligned_free(buf);
+    return 0;
+}
+
 } // namespace
 
 int main() {
-    std::printf("=== TaoView v3.0.0 Native C++20 Automated Self-Tests ===\n");
+    std::printf("=== TaoView v%s Native C++20 Automated Self-Tests ===\n", tao::tokens::kVersionA);
 
     // 1. Design System 2.0 Tokens
     Check("TaoTokens concentric corner radius & 16px modular grid invariants",
@@ -118,7 +137,6 @@ int main() {
     uint32_t* bufAvx = static_cast<uint32_t*>(_aligned_malloc(static_cast<size_t>(W) * H * 4, 32));
     uint32_t* bufSse = static_cast<uint32_t*>(_aligned_malloc(static_cast<size_t>(W) * H * 4, 32));
 
-    // Warm-up scratch buffers then measure 1080p frame time
     tao::wallpaper::RenderOrbitWaveCpuFrame(bufAvx, W, H, 2.5f, 1.0f, 1.0f, 0.5f, 0.5f, false, false);
     LARGE_INTEGER freq{}, t0{}, t1{};
     QueryPerformanceFrequency(&freq);
@@ -154,7 +172,16 @@ int main() {
     Check("OrbitWaveCpuRenderer renders 1080p <16.6ms with AVX2/SSE2 parity & OLED contrast",
         frameMs < 16.6 && maxDiff <= 3 && minLum <= 24 && maxBlue >= 170);
 
-    // 4. Config 17.35 -> 16.0 Migration + Backup
+    // 3b. Multi-threaded CPU OrbitWave concurrency stress test (YT-P1-09)
+    StressWorkerArg args[4]{ {0, false}, {1, false}, {2, false}, {3, false} };
+    HANDLE threads[4]{};
+    for (int i = 0; i < 4; ++i) threads[i] = CreateThread(nullptr, 0, CpuStressThread, &args[i], 0, nullptr);
+    WaitForMultipleObjects(4, threads, TRUE, 15000);
+    for (int i = 0; i < 4; ++i) CloseHandle(threads[i]);
+    Check("OrbitWaveCpuRenderer 4-thread concurrent stress passes safely without race/UAF",
+        args[0].ok && args[1].ok && args[2].ok && args[3].ok);
+
+    // 4. Config 17.35 -> 16.0 Migration, >65KB preservation & section brace isolation (YT-P0-07, YT-P1-08)
     wchar_t tmpDir[MAX_PATH];
     GetTempPathW(_countof(tmpDir), tmpDir);
     std::wcscat(tmpDir, L"TaoViewNativeMigTest");
@@ -164,24 +191,35 @@ int main() {
     std::swprintf(bakPath, _countof(bakPath), L"%s\\config.v2.bak.json", tmpDir);
     DeleteFileW(bakPath);
     {
-        const char* legacyJson =
+        // Widgets omits Enabled; Wallpaper sets Enabled=false -> section scope must keep widgetsEnabled=true!
+        // Also pad >70KB inside PinnedApps to verify dynamic >64KB read preserves user data!
+        size_t bigCap = 80000;
+        char* bigJson = static_cast<char*>(std::malloc(bigCap));
+        int off = std::snprintf(bigJson, bigCap,
             "{\n"
             "  \"SchemaVersion\": 4,\n"
             "  \"Dock\": { \"Enabled\": true, \"MagnificationScale\": 1.25 },\n"
-            "  \"DesktopZones\": { \"MicroGridUnitDip\": 17.35, \"FluidOrbCol\": 10, \"FluidOrbRow\": 0, \"FluidOrbSpanCols\": 8, \"FluidOrbSpanRows\": 8 }\n"
-            "}\n";
+            "  \"Widgets\": { \"Cards\": [{\"Enabled\": false}] },\n"
+            "  \"Wallpaper\": { \"Enabled\": false, \"Preset\": \"orbit-wave\" },\n"
+            "  \"DesktopZones\": { \"MicroGridUnitDip\": 17.35, \"FluidOrbCol\": 10, \"FluidOrbRow\": 0, \"FluidOrbSpanCols\": 8, \"FluidOrbSpanRows\": 8 },\n"
+            "  \"PinnedApps\": \"");
+        while (off < 72000) bigJson[off++] = 'A';
+        off += std::snprintf(bigJson + off, bigCap - off, "\"\n}\n");
+
         HANDLE h = CreateFileW(cfgPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         DWORD wr = 0;
-        WriteFile(h, legacyJson, static_cast<DWORD>(std::strlen(legacyJson)), &wr, nullptr);
+        WriteFile(h, bigJson, static_cast<DWORD>(off), &wr, nullptr);
         CloseHandle(h);
+        std::free(bigJson);
     }
     tao::AppConfig migCfg{};
     bool bakCreated = false;
     bool migOk = tao::MigrateLegacyJsonInDir(tmpDir, &migCfg, &bakCreated);
-    Check("Config migration creates config.v2.bak.json, converts 17.35->16.0 & maps 8->9",
+    Check("Config migration preserves >65KB JSON, isolates sections, creates v2 backup & converts 17.35->16.0",
         migOk && bakCreated &&
         GetFileAttributesW(bakPath) != INVALID_FILE_ATTRIBUTES &&
         migCfg.schemaVersion == 5 &&
+        migCfg.widgetsEnabled && !migCfg.wallpaperEnabled &&
         std::fabs(migCfg.microGridUnitDip - 16.0) < 1e-6 &&
         migCfg.fluidOrbCol == 11 &&
         migCfg.fluidOrbSpanCols == 9 &&
@@ -190,24 +228,33 @@ int main() {
     DeleteFileW(bakPath);
     RemoveDirectoryW(tmpDir);
 
-    // 5. Updater SemVer, URL Allowlist & BCrypt SHA-256
+    // 5. Updater SemVer (including numeric prerelease beta.10 > beta.2), URL Allowlist, Prerelease & BCrypt SHA-256
     char hex65[65]{};
     const uint8_t abc[] = { 'a', 'b', 'c' };
     bool shaOk = tao::updater::ComputeBufferSha256Hex(abc, 3, hex65);
     tao::updater::ReleaseInfo rel{};
     bool relOk = tao::updater::ParseLatestReleaseJson(
-        "{\"tag_name\":\"v3.1.0\",\"draft\":false,\"assets\":[{\"browser_download_url\":\"https://github.com/HX-YT/MagicView/releases/download/v3.1.0/TaoView-Setup-3.1.0-win-x64.exe\"}]}",
+        "{\"tag_name\":\"v3.1.0\",\"draft\":false,\"prerelease\":false,\"assets\":["
+        "{\"browser_download_url\":\"https://github.com/HX-YT/MagicView/releases/download/v3.1.0/TaoView-Setup-3.1.0-win-x64.exe.sig\"},"
+        "{\"browser_download_url\":\"https://github.com/HX-YT/MagicView/releases/download/v3.1.0/TaoView-Setup-3.1.0-win-x64.exe\"}]}",
         &rel);
-    Check("Updater SemVer, HTTPS allowlist, Release JSON parser & BCrypt SHA-256 pass",
-        tao::updater::CompareSemVer("v3.1.0", "3.0.0") > 0 &&
-        tao::updater::CompareSemVer("3.0.0-beta.1", "3.0.0") < 0 &&
+    tao::updater::ReleaseInfo relPre{};
+    bool preSkipped = !tao::updater::ParseLatestReleaseJson(
+        "{\"tag_name\":\"v3.2.0-rc.1\",\"draft\":false,\"prerelease\":true,\"assets\":[{\"browser_download_url\":\"https://github.com/HX-YT/MagicView/releases/download/v3.2.0-rc.1/TaoView-Setup-3.2.0-win-x64.exe\"}]}",
+        &relPre);
+    Check("Updater SemVer (numeric beta.10 > beta.2), prerelease skip, strict .exe match & BCrypt SHA-256 pass",
+        tao::updater::CompareSemVer("v3.1.0", "3.0.1") > 0 &&
+        tao::updater::CompareSemVer("3.0.1-beta.10", "3.0.1-beta.2") > 0 &&
+        tao::updater::CompareSemVer("3.0.1-beta.1", "3.0.1") < 0 &&
         tao::updater::IsTrustedDownloadUrl(L"https://github.com/HX-YT/MagicView/a.exe") &&
         !tao::updater::IsTrustedDownloadUrl(L"http://github.com/a.exe") &&
         !tao::updater::IsTrustedDownloadUrl(L"https://evil.example.com/a.exe") &&
         shaOk && std::strcmp(hex65, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0 &&
-        relOk && std::strcmp(rel.tagVersion, "v3.1.0") == 0);
+        relOk && std::strcmp(rel.tagVersion, "v3.1.0") == 0 &&
+        std::wcsstr(rel.setupUrl, L".exe.sig") == nullptr &&
+        preSkipped);
 
-    // 6. End-to-End TaoView.exe --silent-run & --smoke-test Benchmarks
+    // 6. End-to-End TaoView.exe --silent-run (quotes/backslash/empty arg) & --smoke-test Benchmarks
     wchar_t exeDir[MAX_PATH];
     GetModuleFileNameW(nullptr, exeDir, _countof(exeDir));
     wchar_t* slash = std::wcsrchr(exeDir, L'\\');
@@ -215,11 +262,12 @@ int main() {
     wchar_t taoExe[MAX_PATH];
     std::swprintf(taoExe, _countof(taoExe), L"%sTaoView.exe", exeDir);
 
-    double silentMs = 0.0, smokeRunMs = 0.0;
-    DWORD silentEc = 999, smokeEc = 999;
+    double silentMs = 0.0, silentEscMs = 0.0, smokeRunMs = 0.0;
+    DWORD silentEc = 999, silentEscEc = 999, smokeEc = 999;
     char smokeOut[512]{};
 
     bool silentOk = RunChildAndCapture(taoExe, L"--silent-run cmd.exe /c exit 0", &silentMs, &silentEc, nullptr, 0);
+    bool silentEscOk = RunChildAndCapture(taoExe, L"--silent-run cmd.exe /c \"\" \"a\\\"b\\\\\"", &silentEscMs, &silentEscEc, nullptr, 0);
     bool smokeOk = RunChildAndCapture(taoExe, L"--smoke-test", &smokeRunMs, &smokeEc, smokeOut, sizeof(smokeOut));
 
     WIN32_FILE_ATTRIBUTE_DATA fad{};
@@ -230,10 +278,13 @@ int main() {
                 exeKb, silentMs, silentEc);
     std::printf("  [Info] --smoke-test output: %s", smokeOut[0] ? smokeOut : "(empty)\n");
 
-    Check("TaoView.exe --silent-run cold path exits 0 cleanly", silentOk && silentEc == 0);
+    char verNeedle[64];
+    std::snprintf(verNeedle, sizeof(verNeedle), "Version=%s", tao::tokens::kVersionA);
+    Check("TaoView.exe --silent-run (basic & escaped quote/empty args) exits 0 cleanly",
+        silentOk && silentEc == 0 && silentEscOk && silentEscEc == 0);
     Check("TaoView.exe --smoke-test initializes native DComp/D3D11 stack & exits 0",
         smokeOk && smokeEc == 0 && std::strstr(smokeOut, "SMOKE_OK") != nullptr &&
-        std::strstr(smokeOut, "Version=3.0.0") != nullptr);
+        std::strstr(smokeOut, verNeedle) != nullptr);
 
     std::printf("=== Native Summary: %d passed, %d failed ===\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

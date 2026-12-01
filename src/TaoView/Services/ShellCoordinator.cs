@@ -341,8 +341,10 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
 
     public void ReattachDesktopLayers()
     {
+        if (Volatile.Read(ref _exitOnce) != 0) return;
         DispatchUi(() =>
         {
+            if (Volatile.Read(ref _exitOnce) != 0) return;
             _primaryDisplay = DisplayHelper.GetPrimaryDisplay();
             PrimaryDisplayChanged?.Invoke(_primaryDisplay);
 
@@ -498,9 +500,9 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
             {
                 var size = (mc.SpanCols, mc.SpanRows) switch
                 {
-                    ( <= 8, <= 8) => MagicSize.Square8,
-                    ( <= 8, > 8) => MagicSize.Tall8x17,
-                    ( > 8, > 8) => MagicSize.Square17,
+                    ( <= 9, <= 9) => MagicSize.Square8,
+                    ( <= 9, > 9) => MagicSize.Tall8x17,
+                    ( > 9, > 9) => MagicSize.Square17,
                     _ => MagicSize.Wide17x8
                 };
                 var (pageId, col, row, sc, sr) = TaoView.Services.Magic.MagicPlacement.FindBestSlot(cfg, _primaryDisplay, size, mc.Id);
