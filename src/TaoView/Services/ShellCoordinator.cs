@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Forms;
 using Microsoft.Win32;
 using TaoView.Models;
 using TaoView.Native;
@@ -380,13 +379,13 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
 
     public string? PickWallpaperMediaFile()
     {
-        using var dlg = new System.Windows.Forms.OpenFileDialog
+        var dlg = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "选择动态壁纸文件（视频/图片/HTML）",
-            Filter = "壁纸媒体 (*.mp4;*.webm;*.png;*.jpg;*.jpeg;*.html)|*.mp4;*.webm;*.png;*.jpg;*.jpeg;*.html|所有文件 (*.*)|*.*",
+            Title = "选择动态壁纸文件（视频/图片）",
+            Filter = "壁纸媒体 (*.mp4;*.webm;*.mov;*.png;*.jpg;*.jpeg;*.bmp)|*.mp4;*.webm;*.mov;*.png;*.jpg;*.jpeg;*.bmp|所有文件 (*.*)|*.*",
             CheckFileExists = true
         };
-        if (dlg.ShowDialog() != DialogResult.OK) return null;
+        if (dlg.ShowDialog() != true) return null;
 
         _config.Update(cfg =>
         {
@@ -400,34 +399,33 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
     {
         if (pickFolder)
         {
-            using var dlg = new FolderBrowserDialog
+            var dlg = new OpenFolderDialog
             {
-                Description = "选择相册小组件要轮播的照片文件夹",
-                UseDescriptionForTitle = true
+                Title = "选择相册小组件要轮播的照片文件夹"
             };
-            return dlg.ShowDialog() == DialogResult.OK ? dlg.SelectedPath : null;
+            return dlg.ShowDialog() == true ? dlg.FolderName : null;
         }
         else
         {
-            using var dlg = new System.Windows.Forms.OpenFileDialog
+            var dlg = new Microsoft.Win32.OpenFileDialog
             {
                 Title = "选择相册小组件照片",
                 Filter = "图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)|*.png;*.jpg;*.jpeg;*.webp;*.bmp|所有文件 (*.*)|*.*",
                 CheckFileExists = true
             };
-            return dlg.ShowDialog() == DialogResult.OK ? dlg.FileName : null;
+            return dlg.ShowDialog() == true ? dlg.FileName : null;
         }
     }
 
     public string? PickDockAssetFile()
     {
-        using var dlg = new System.Windows.Forms.OpenFileDialog
+        var dlg = new Microsoft.Win32.OpenFileDialog
         {
             Title = "选择 Dock 魔法图标素材（GIF / PNG，≤4MB）",
             Filter = "动图与图标 (*.gif;*.png)|*.gif;*.png|GIF 动图 (*.gif)|*.gif|PNG 图片 (*.png)|*.png",
             CheckFileExists = true
         };
-        return dlg.ShowDialog() == DialogResult.OK ? dlg.FileName : null;
+        return dlg.ShowDialog() == true ? dlg.FileName : null;
     }
 
     public void NotifyDockInteraction(bool isPointerOver)

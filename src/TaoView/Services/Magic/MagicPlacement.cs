@@ -35,19 +35,19 @@ internal static class MagicPlacement
         double canvasW = Math.Max(640, display.BoundsDip.Width);
         double canvasH = Math.Max(420, display.BoundsDip.Height - topOffset);
 
-        // Carbon P1-R2-1: Sync neededRows calculation with WidgetsWindow.ComputeGridMetrics()
-        int maxActiveEndRow = 26;
+        // Align neededRows to 16px grid (3 rows of 9u + 1u gaps = 29u = 464 DIP)
+        int maxActiveEndRow = 29;
         foreach (var c in cfg.Widgets.Cards)
         {
             if (!c.Enabled) continue;
-            int sr = Math.Clamp(c.SpanRows > 0 ? c.SpanRows : 8, 4, 30);
+            int sr = Math.Clamp(c.SpanRows > 0 ? c.SpanRows : 9, 4, 30);
             maxActiveEndRow = Math.Max(maxActiveEndRow, Math.Max(0, c.Row) + sr);
         }
         foreach (var fc in cfg.DesktopZones.FileCards)
         {
-            maxActiveEndRow = Math.Max(maxActiveEndRow, Math.Max(0, fc.Row) + Math.Max(8, fc.SpanRows));
+            maxActiveEndRow = Math.Max(maxActiveEndRow, Math.Max(0, fc.Row) + Math.Max(9, fc.SpanRows));
         }
-        int neededRows = Math.Clamp(maxActiveEndRow, 26, 36);
+        int neededRows = Math.Clamp(maxActiveEndRow, 29, 40);
         double availH = Math.Max(360.0, canvasH - MarginTop - MarginBottom);
         double maxFitU = availH / neededRows;
         double u = Math.Clamp(Math.Min(cfgU, maxFitU), 12.0, 22.0);
@@ -55,15 +55,15 @@ internal static class MagicPlacement
         int totalCols = Math.Max(48, (int)Math.Floor((canvasW - MarginLeft - MarginRight) / u));
         int totalRows = Math.Max(neededRows, (int)Math.Floor(availH / u));
 
-        // Build preferred right-to-left column slots: [totalCols-17, totalCols-35, totalCols-53, ...]
+        // Build preferred right-to-left column slots: [totalCols-19, totalCols-39, totalCols-59, ...]
         var candidateCols = new List<int>();
-        for (int groupRight = totalCols - 17; groupRight >= 0; groupRight -= 18)
+        for (int groupRight = totalCols - 19; groupRight >= 0; groupRight -= 20)
         {
-            if (spanCols <= 8)
+            if (spanCols <= 9)
             {
-                // For 8x8 cards, pack neatly into the same 17-col column pair: left slot (groupRight) and right slot (groupRight+9)
+                // For 9x9 cards, pack neatly into the same 19-col column pair: left slot (groupRight) and right slot (groupRight+10)
                 int leftSlot = groupRight;
-                int rightSlot = groupRight + 9;
+                int rightSlot = groupRight + 10;
                 if (leftSlot >= 0 && leftSlot + spanCols <= totalCols) candidateCols.Add(leftSlot);
                 if (rightSlot >= 0 && rightSlot + spanCols <= totalCols) candidateCols.Add(rightSlot);
             }
@@ -73,12 +73,12 @@ internal static class MagicPlacement
             }
         }
 
-        // Preferred aligned rows (0, 9, 18, 27, 36, 45...) followed by all remaining rows
+        // Preferred aligned rows (0, 10, 20, 30, 40...) followed by all remaining rows
         var candidateRows = new List<int>();
-        for (int r = 0; r + spanRows <= totalRows; r += 9) candidateRows.Add(r);
+        for (int r = 0; r + spanRows <= totalRows; r += 10) candidateRows.Add(r);
         for (int r = 0; r + spanRows <= totalRows; r++)
         {
-            if (r % 9 != 0) candidateRows.Add(r);
+            if (r % 10 != 0) candidateRows.Add(r);
         }
 
         for (int page = 0; page <= 4; page++)

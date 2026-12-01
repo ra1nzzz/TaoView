@@ -995,6 +995,11 @@ public partial class TopBarWindow : Window
             _lastDateText = dateText;
             DateTextBlock.Text = dateText;
         }
+
+        // Align next tick to minute boundary when seconds are hidden (1 wake/60s instead of 1 wake/1s)
+        _clockTimer.Interval = tb.ClockShowSeconds
+            ? TimeSpan.FromSeconds(1)
+            : TimeSpan.FromMilliseconds(Math.Max(1000, (60 - now.Second) * 1000 - now.Millisecond + 30));
     }
 
     private void BuildCalendarGrid()

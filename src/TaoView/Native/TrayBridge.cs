@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -120,6 +119,43 @@ public sealed class TrayBridge : ITrayBridge
 
     [DllImport("gdi32.dll")]
     private static extern bool DeleteObject(nint hObject);
+
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateCompatibleDC(nint hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(nint hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern nint SelectObject(nint hdc, nint hObject);
+
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateDIBSection(nint hdc, ref TRAY_BITMAPINFO pbmi, uint usage, out nint ppvBits, nint hSection, uint offset);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TRAY_BITMAPINFOHEADER
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TRAY_BITMAPINFO
+    {
+        public TRAY_BITMAPINFOHEADER bmiHeader;
+        public uint bmiColors;
+    }
+
+    private sealed record CapturedDib(int Width, int Height, byte[] Pixels);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern nint OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
@@ -315,7 +351,7 @@ public sealed class TrayBridge : ITrayBridge
                     if (existingOvf != 0 && IsWindowVisible(existingOvf))
                     {
                         GetWindowRect(existingOvf, out RECT ovfRect);
-                        using Bitmap? ovfCapture = CaptureHwndBitmap(existingOvf, ovfRect.Width, ovfRect.Height);
+                        CapturedDib? ovfCapture = CaptureHwndBitmap(existingOvf, ovfRect.Width, ovfRect.Height);
 
                         nint ovfBridge = FindChildBridge(existingOvf);
                         var ovfRoot = AutomationElement.FromHandle(ovfBridge != 0 ? ovfBridge : existingOvf);
@@ -1077,34 +1113,54 @@ public sealed class TrayBridge : ITrayBridge
         mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0);
     }
 
-    private static Bitmap? CaptureHwndBitmap(nint hwnd, int width, int height)
+    private static CapturedDib? CaptureHwndBitmap(nint hwnd, int width, int height)
     {
         if (width < 16 || height < 16 || width > 2048 || height > 2048) return null;
+        nint hdcMem = 0;
+        nint hDib = 0;
+        nint oldObj = 0;
         try
         {
-            var bmp = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-            using var g = Graphics.FromImage(bmp);
-            nint hdc = g.GetHdc();
-            try
+            var bmi = new TRAY_BITMAPINFO
             {
-                if (!PrintWindow(hwnd, hdc, Win32Constants.PW_RENDERFULLCONTENT))
+                bmiHeader = new TRAY_BITMAPINFOHEADER
                 {
-                    PrintWindow(hwnd, hdc, 0);
+                    biSize = (uint)Marshal.SizeOf<TRAY_BITMAPINFOHEADER>(),
+                    biWidth = width,
+                    biHeight = -height,
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = 0
                 }
-            }
-            finally
+            };
+            hdcMem = CreateCompatibleDC(0);
+            if (hdcMem == 0) return null;
+            hDib = CreateDIBSection(hdcMem, ref bmi, 0, out nint bits, 0, 0);
+            if (hDib == 0 || bits == 0) return null;
+            oldObj = SelectObject(hdcMem, hDib);
+
+            if (!PrintWindow(hwnd, hdcMem, Win32Constants.PW_RENDERFULLCONTENT))
             {
-                g.ReleaseHdc(hdc);
+                PrintWindow(hwnd, hdcMem, 0);
             }
-            return bmp;
+
+            byte[] pixels = new byte[width * height * 4];
+            Marshal.Copy(bits, pixels, 0, pixels.Length);
+            return new CapturedDib(width, height, pixels);
         }
         catch
         {
             return null;
         }
+        finally
+        {
+            if (hdcMem != 0 && oldObj != 0) SelectObject(hdcMem, oldObj);
+            if (hDib != 0) DeleteObject(hDib);
+            if (hdcMem != 0) DeleteDC(hdcMem);
+        }
     }
 
-    private static BitmapSource? CropAndKeyTrayTile(Bitmap source, int x, int y, int w, int h, ref ulong hash)
+    private static BitmapSource? CropAndKeyTrayTile(CapturedDib source, int x, int y, int w, int h, ref ulong hash)
     {
         if (w < 12 || h < 12) return null;
         int sx = Math.Clamp(x, 0, Math.Max(0, source.Width - 1));
@@ -1115,33 +1171,48 @@ public sealed class TrayBridge : ITrayBridge
 
         try
         {
-            using var tile = new Bitmap(sw, sh, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            using (var g = Graphics.FromImage(tile))
+            int srcStride = source.Width * 4;
+            int dstStride = sw * 4;
+            byte[] tile = new byte[dstStride * sh];
+
+            // Copy cropped subrect and unpremultiply/sample BGRA bytes directly without GetPixel/SetPixel overhead
+            for (int py = 0; py < sh; py++)
             {
-                g.DrawImage(source, new Rectangle(0, 0, sw, sh), new Rectangle(sx, sy, sw, sh), GraphicsUnit.Pixel);
+                Buffer.BlockCopy(source.Pixels, (sy + py) * srcStride + sx * 4, tile, py * dstStride, dstStride);
             }
 
-            var bg = tile.GetPixel(2, 2);
+            int bgIdx = 2 * dstStride + 2 * 4;
+            byte bgB = tile[bgIdx];
+            byte bgG = tile[bgIdx + 1];
+            byte bgR = tile[bgIdx + 2];
             int nonBgPixels = 0;
 
             for (int py = 0; py < sh; py++)
             {
+                int row = py * dstStride;
                 for (int px = 0; px < sw; px++)
                 {
-                    var c = tile.GetPixel(px, py);
-                    int dr = Math.Abs(c.R - bg.R);
-                    int dg = Math.Abs(c.G - bg.G);
-                    int db = Math.Abs(c.B - bg.B);
-                    int dist = dr + dg + db;
+                    int idx = row + px * 4;
+                    byte b = tile[idx];
+                    byte g = tile[idx + 1];
+                    byte r = tile[idx + 2];
+                    byte a = tile[idx + 3];
 
+                    int dist = Math.Abs(r - bgR) + Math.Abs(g - bgG) + Math.Abs(b - bgB);
                     if (dist <= 14)
                     {
-                        tile.SetPixel(px, py, System.Drawing.Color.FromArgb(0, c.R, c.G, c.B));
+                        tile[idx] = 0;
+                        tile[idx + 1] = 0;
+                        tile[idx + 2] = 0;
+                        tile[idx + 3] = 0;
                     }
                     else if (dist <= 30)
                     {
-                        int alpha = (int)Math.Round((dist - 14) / 16.0 * c.A);
-                        tile.SetPixel(px, py, System.Drawing.Color.FromArgb(Math.Clamp(alpha, 0, 255), c.R, c.G, c.B));
+                        byte na = (byte)Math.Clamp((int)Math.Round((dist - 14) / 16.0 * a), 0, 255);
+                        tile[idx] = (byte)(b * na / 255);
+                        tile[idx + 1] = (byte)(g * na / 255);
+                        tile[idx + 2] = (byte)(r * na / 255);
+                        tile[idx + 3] = na;
                         nonBgPixels++;
                     }
                     else
@@ -1149,7 +1220,7 @@ public sealed class TrayBridge : ITrayBridge
                         nonBgPixels++;
                         if (((px + py) & 7) == 0)
                         {
-                            hash ^= (ulong)(c.R << 16 | c.G << 8 | c.B);
+                            hash ^= (ulong)((r << 16) | (g << 8) | b);
                             hash *= 1099511628211UL;
                         }
                     }
@@ -1158,17 +1229,9 @@ public sealed class TrayBridge : ITrayBridge
 
             if (nonBgPixels < 12) return null;
 
-            nint hBmp = tile.GetHbitmap();
-            try
-            {
-                var bs = Imaging.CreateBitmapSourceFromHBitmap(hBmp, 0, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-                if (bs.CanFreeze) bs.Freeze();
-                return bs;
-            }
-            finally
-            {
-                DeleteObject(hBmp);
-            }
+            var bs = BitmapSource.Create(sw, sh, 96, 96, PixelFormats.Pbgra32, null, tile, dstStride);
+            if (bs.CanFreeze) bs.Freeze();
+            return bs;
         }
         catch
         {

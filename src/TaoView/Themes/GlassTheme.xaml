@@ -789,26 +789,26 @@
                 </LinearGradientBrush>
             </Setter.Value>
         </Setter>
-        <Setter Property="BorderBrush" Value="#34FFFFFF" />
+        <Setter Property="BorderBrush" Value="#29FFFFFF" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
         <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
         <Setter Property="FontSize" Value="12.5" />
         <Setter Property="MinWidth" Value="218" />
-        <Setter Property="Padding" Value="6" />
+        <Setter Property="Padding" Value="8" />
         <Setter Property="HasDropShadow" Value="False" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Setter Property="UseLayoutRounding" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ContextMenu">
-                    <Border Background="{TemplateBinding Background}"
+                    <Border Background="#F51C1C20"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="14"
+                            CornerRadius="16"
                             Padding="{TemplateBinding Padding}"
                             Margin="10"
-                            Effect="{StaticResource TaoPopupShadow}">
+                            Effect="{StaticResource TaoFloatShadow}">
                         <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
                     </Border>
                 </ControlTemplate>
@@ -882,13 +882,13 @@
                                AllowsTransparency="True"
                                Focusable="False"
                                PopupAnimation="Fade">
-                            <Border CornerRadius="14"
-                                    BorderBrush="#34FFFFFF"
+                            <Border CornerRadius="16"
+                                    BorderBrush="#29FFFFFF"
                                     BorderThickness="1"
-                                    Padding="6"
+                                    Padding="8"
                                     MinWidth="188"
                                     Margin="10"
-                                    Effect="{StaticResource TaoPopupShadow}">
+                                    Effect="{StaticResource TaoFloatShadow}">
                                 <Border.Background>
                                     <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                                         <GradientStop Color="#F6202229" Offset="0" />

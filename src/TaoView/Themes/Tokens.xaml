@@ -1,0 +1,54 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+
+    <!-- Design System 2.0 Canonical Convergence Tokens (4pt / 16u Grid + L0-L3 Material Hierarchy) -->
+
+    <!-- Converged CornerRadius Ladder: 4 / 8 / 12 / 16 / 24 (L3 Floats = 16, Dock = 24, Cards = 24) -->
+    <CornerRadius x:Key="TaoRadius4">4</CornerRadius>
+    <CornerRadius x:Key="TaoRadius8">8</CornerRadius>
+    <CornerRadius x:Key="TaoRadius12">12</CornerRadius>
+    <CornerRadius x:Key="TaoRadius16">16</CornerRadius>
+    <CornerRadius x:Key="TaoRadius24">24</CornerRadius>
+
+    <!-- Converged 6-Step Type Scale (11 / 12 / 13 / 15 / 20 / 32) -->
+    <sys:Double x:Key="TaoTypeCaption">11</sys:Double>
+    <sys:Double x:Key="TaoTypeLabel">12</sys:Double>
+    <sys:Double x:Key="TaoTypeBody">13</sys:Double>
+    <sys:Double x:Key="TaoTypeTitle">15</sys:Double>
+    <sys:Double x:Key="TaoTypeTitleL">20</sys:Double>
+    <sys:Double x:Key="TaoTypeDisplay">32</sys:Double>
+
+    <!-- 9-Step Neutral White Alpha Ramp -->
+    <SolidColorBrush x:Key="TaoFillSubtleBrush" Color="#0FFFFFFF" />
+    <SolidColorBrush x:Key="TaoFillHoverBrush" Color="#1AFFFFFF" />
+    <SolidColorBrush x:Key="TaoFillActiveBrush" Color="#29FFFFFF" />
+    <SolidColorBrush x:Key="TaoStrokeDividerBrush" Color="#14FFFFFF" />
+    <SolidColorBrush x:Key="TaoStrokeSurfaceBrush" Color="#1FFFFFFF" />
+    <SolidColorBrush x:Key="TaoStrokeControlBrush" Color="#33FFFFFF" />
+    <SolidColorBrush x:Key="TaoTextTertiaryBrush" Color="#85FFFFFF" />
+    <SolidColorBrush x:Key="TaoTextSecondaryBrush" Color="#ADFFFFFF" />
+    <SolidColorBrush x:Key="TaoTextPrimaryBrush" Color="#EBFFFFFF" />
+
+    <!-- Single Accent & Semantic Colors -->
+    <Color x:Key="TaoTokenAccentColor">#3D7FFF</Color>
+    <SolidColorBrush x:Key="TaoTokenAccentBrush" Color="#3D7FFF" />
+    <SolidColorBrush x:Key="TaoTokenAccentFillBrush" Color="#293D7FFF" />
+    <SolidColorBrush x:Key="TaoTokenAccentStrokeBrush" Color="#663D7FFF" />
+    <SolidColorBrush x:Key="TaoTokenSuccessBrush" Color="#3AD29F" />
+    <SolidColorBrush x:Key="TaoTokenWarnBrush" Color="#F2BE00" />
+    <SolidColorBrush x:Key="TaoTokenDangerBrush" Color="#E5484D" />
+
+    <!-- L1 / L2 / L3 Solid Material Surfaces & Unified L3 Float Shadow -->
+    <SolidColorBrush x:Key="TaoL1SurfaceBrush" Color="#CC121214" />
+    <SolidColorBrush x:Key="TaoL2SurfaceBrush" Color="#E0121214" />
+    <SolidColorBrush x:Key="TaoL3FloatSurfaceBrush" Color="#F51C1C20" />
+
+    <DropShadowEffect x:Key="TaoFloatShadow"
+                      Color="#000000"
+                      BlurRadius="24"
+                      ShadowDepth="8"
+                      Direction="270"
+                      Opacity="0.40" />
+
+</ResourceDictionary>

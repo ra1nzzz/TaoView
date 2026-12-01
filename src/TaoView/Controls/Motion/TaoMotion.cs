@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -1618,6 +1619,24 @@ public static class TaoMotion
         window.Top = Math.Clamp(curTop, minTop, maxTop);
     }
 
+    [DllImport("user32.dll")]
+    private static extern nint MonitorFromWindow(nint hwnd, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfoW(nint hMonitor, ref MOTION_MONITORINFO lpmi);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOTION_RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOTION_MONITORINFO
+    {
+        public int cbSize;
+        public MOTION_RECT rcMonitor;
+        public MOTION_RECT rcWork;
+        public uint dwFlags;
+    }
+
     private static Rect ResolveMonitorWorkAreaDip(Window window)
     {
         try
@@ -1625,14 +1644,18 @@ public static class TaoMotion
             var hwnd = new WindowInteropHelper(window).Handle;
             if (hwnd != nint.Zero)
             {
-                var screen = System.Windows.Forms.Screen.FromHandle(hwnd);
-                var src = PresentationSource.FromVisual(window);
-                if (src?.CompositionTarget is not null)
+                nint hMon = MonitorFromWindow(hwnd, 2 /* MONITOR_DEFAULTTONEAREST */);
+                var mi = new MOTION_MONITORINFO { cbSize = Marshal.SizeOf<MOTION_MONITORINFO>() };
+                if (hMon != 0 && GetMonitorInfoW(hMon, ref mi))
                 {
-                    var m = src.CompositionTarget.TransformFromDevice;
-                    var tl = m.Transform(new Point(screen.WorkingArea.Left, screen.WorkingArea.Top));
-                    var br = m.Transform(new Point(screen.WorkingArea.Right, screen.WorkingArea.Bottom));
-                    return new Rect(tl, br);
+                    var src = PresentationSource.FromVisual(window);
+                    if (src?.CompositionTarget is not null)
+                    {
+                        var m = src.CompositionTarget.TransformFromDevice;
+                        var tl = m.Transform(new Point(mi.rcWork.Left, mi.rcWork.Top));
+                        var br = m.Transform(new Point(mi.rcWork.Right, mi.rcWork.Bottom));
+                        return new Rect(tl, br);
+                    }
                 }
             }
         }

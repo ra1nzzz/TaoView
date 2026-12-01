@@ -1,61 +1,76 @@
 using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Forms;
 using TaoView.Models;
 
 namespace TaoView.Native;
 
 /// <summary>
-/// Queries all active displays and their exact Per-Monitor DPI scaling (supports seamless 1080p <-> GameViewer 4K switching).
+/// Queries all active displays and their exact Per-Monitor DPI scaling via pure Win32 EnumDisplayMonitors + GetDpiForMonitor
+/// (zero System.Windows.Forms dependency).
 /// </summary>
 public static class DisplayHelper
 {
-    private const uint MONITOR_DEFAULTTONEAREST = 2;
     private const int MDT_EFFECTIVE_DPI = 0;
+    private const uint MONITORINFOF_PRIMARY = 0x00000001;
+
+    private delegate bool MonitorEnumProc(nint hMonitor, nint hdcMonitor, ref RECT lprcMonitor, nint dwData);
 
     [DllImport("user32.dll")]
-    private static extern nint MonitorFromPoint(POINT pt, uint dwFlags);
+    private static extern bool EnumDisplayMonitors(nint hdc, nint lprcClip, MonitorEnumProc lpfnEnum, nint dwData);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfoW(nint hMonitor, ref MONITORINFOEXW lpmi);
 
     [DllImport("shcore.dll")]
     private static extern int GetDpiForMonitor(nint hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MONITORINFOEXW
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szDevice;
+    }
+
     public static IReadOnlyList<DisplayInfo> GetAllDisplays()
     {
         var list = new List<DisplayInfo>();
-        foreach (var screen in Screen.AllScreens)
+        try
         {
-            var center = new POINT
+            EnumDisplayMonitors(0, 0, (nint hMonitor, nint _, ref RECT _, nint _) =>
             {
-                X = screen.Bounds.Left + screen.Bounds.Width / 2,
-                Y = screen.Bounds.Top + screen.Bounds.Height / 2
-            };
-
-            double scaleX = 1.0;
-            double scaleY = 1.0;
-            try
-            {
-                nint hmon = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
-                if (hmon != 0 && GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, out uint dx, out uint dy) == 0 && dx > 0 && dy > 0)
+                var mi = new MONITORINFOEXW { cbSize = Marshal.SizeOf<MONITORINFOEXW>() };
+                if (GetMonitorInfoW(hMonitor, ref mi))
                 {
-                    scaleX = dx / 96.0;
-                    scaleY = dy / 96.0;
-                }
-            }
-            catch
-            {
-                // Default 96 DPI
-            }
+                    double scaleX = 1.0;
+                    double scaleY = 1.0;
+                    try
+                    {
+                        if (GetDpiForMonitor(hMonitor, MDT_EFFECTIVE_DPI, out uint dx, out uint dy) == 0 && dx > 0 && dy > 0)
+                        {
+                            scaleX = dx / 96.0;
+                            scaleY = dy / 96.0;
+                        }
+                    }
+                    catch { }
 
-            list.Add(new DisplayInfo
-            {
-                DeviceName = screen.DeviceName,
-                IsPrimary = screen.Primary,
-                BoundsPx = new Rect(screen.Bounds.X, screen.Bounds.Y, screen.Bounds.Width, screen.Bounds.Height),
-                WorkAreaPx = new Rect(screen.WorkingArea.X, screen.WorkingArea.Y, screen.WorkingArea.Width, screen.WorkingArea.Height),
-                DpiScaleX = scaleX,
-                DpiScaleY = scaleY
-            });
+                    list.Add(new DisplayInfo
+                    {
+                        DeviceName = string.IsNullOrWhiteSpace(mi.szDevice) ? $"DISPLAY{list.Count + 1}" : mi.szDevice,
+                        IsPrimary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0,
+                        BoundsPx = new Rect(mi.rcMonitor.Left, mi.rcMonitor.Top, mi.rcMonitor.Width, mi.rcMonitor.Height),
+                        WorkAreaPx = new Rect(mi.rcWork.Left, mi.rcWork.Top, mi.rcWork.Width, mi.rcWork.Height),
+                        DpiScaleX = scaleX,
+                        DpiScaleY = scaleY
+                    });
+                }
+                return true;
+            }, 0);
         }
+        catch { }
 
         if (list.Count == 0)
         {

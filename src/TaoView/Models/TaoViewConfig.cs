@@ -89,7 +89,7 @@ public enum SettingsTab
 
 public sealed class TaoViewConfig
 {
-    public int SchemaVersion { get; set; } = 4;
+    public int SchemaVersion { get; set; } = 5;
     public GeneralSettings General { get; set; } = new();
     public TopBarSettings TopBar { get; set; } = new();
     public DockSettings Dock { get; set; } = new();
@@ -195,18 +195,18 @@ public sealed class DesktopCardConfig
     public WidgetCardType Type { get; set; }
     public bool Enabled { get; set; } = true;
 
-    // v2 1:1 micro-grid coordinates (u = 17.35 DIP). Negative Col means right-aligned offset (TotalCols + Col).
+    // v2 16u micro-grid coordinates (u = 16.0 DIP): Small 9x9 (144x144), Wide 19x9 (304x144), Large 19x19 (304x304)
     public int PageId { get; set; } = 0;
-    public int Col { get; set; } = -17;
+    public int Col { get; set; } = -19;
     public int Row { get; set; } = 0;
-    public int SpanCols { get; set; } = 17;
-    public int SpanRows { get; set; } = 8;
+    public int SpanCols { get; set; } = 19;
+    public int SpanRows { get; set; } = 9;
 
     // Legacy pixel fallback / custom override coordinates
     public double X { get; set; }
     public double Y { get; set; }
-    public double Width { get; set; } = 295;
-    public double Height { get; set; } = 139;
+    public double Width { get; set; } = 304;
+    public double Height { get; set; } = 144;
     public double Opacity { get; set; } = 0.75;
 
     // Optional PhotoAlbum card configuration
@@ -230,9 +230,9 @@ public sealed class DesktopFileCardConfig
     public string Title { get; set; } = "桌面收纳";
     public int PageId { get; set; } = 0;
     public int Col { get; set; } = 20;
-    public int Row { get; set; } = 36;
-    public int SpanCols { get; set; } = 8;
-    public int SpanRows { get; set; } = 8;
+    public int Row { get; set; } = 39;
+    public int SpanCols { get; set; } = 9;
+    public int SpanRows { get; set; } = 9;
     public bool IsOverflowAutoCard { get; set; } = false;
     public List<string> FilePaths { get; set; } = new();
 }
@@ -241,15 +241,15 @@ public sealed class DesktopZonesSettings
 {
     public bool EnableDesktopZones { get; set; } = true;
     /// <summary>
-    /// v2 defaults to true so TaoView renders the 1:1 open bare-icon micro-grid cleanly on top of wallpaper.
+    /// v2 defaults to true so TaoView renders the open bare-icon 16px micro-grid cleanly on top of wallpaper.
     /// Original SysListView32 visibility is ALWAYS backed up in backup.json and unconditionally restored on disable/exit/crash.
     /// </summary>
     public bool HideNativeDesktopIcons { get; set; } = true;
     /// <summary>
-    /// True = 1:1 Magic 视界 open bare-icon micro-grid + on-demand 8x8 FileCards; False = legacy zone boxes.
+    /// True = Design System 2.0 16px micro-grid + on-demand 9x9 FileCards; False = legacy zone boxes.
     /// </summary>
     public bool OpenGridMode { get; set; } = true;
-    public double MicroGridUnitDip { get; set; } = 17.35;
+    public double MicroGridUnitDip { get; set; } = 16.0;
     public int MaxFirstPageIcons { get; set; } = 35;
     public bool Locked { get; set; } = false;
     public int IconSize { get; set; } = 48;
@@ -350,23 +350,23 @@ public static class DefaultConfigFactory
 {
     public static List<DesktopCardConfig> CreateDefaultV2Cards() => new()
     {
-        // Row 0..7: 17x8 (295x139 DIP) Weather + Big Clock composite card (right-aligned: Col = -17 => TotalCols - 17)
-        new() { Id = "card-weather-clock", Type = WidgetCardType.WeatherClock, Enabled = true, PageId = 0, Col = -17, Row = 0, SpanCols = 17, SpanRows = 8, Width = 295, Height = 139, Opacity = 0.75 },
-        // Row 9..16: Dual 8x8 (139x139 DIP) square cards side-by-side with 1-unit (17.35 DIP) gap
-        new() { Id = "card-cpugpu", Type = WidgetCardType.CpuGpu, Enabled = true, PageId = 0, Col = -17, Row = 9, SpanCols = 8, SpanRows = 8, Width = 139, Height = 139, Opacity = 0.75 },
-        new() { Id = "card-ramssd", Type = WidgetCardType.RamSsd, Enabled = true, PageId = 0, Col = -8, Row = 9, SpanCols = 8, SpanRows = 8, Width = 139, Height = 139, Opacity = 0.75 },
-        // Row 18..25: Dual 8x8 (139x139 DIP) Month Calendar + FluidOrb companion card
-        new() { Id = "card-calendar", Type = WidgetCardType.MonthCalendar, Enabled = true, PageId = 0, Col = -17, Row = 18, SpanCols = 8, SpanRows = 8, Width = 139, Height = 139, Opacity = 0.75 },
-        new() { Id = "card-fluidorb", Type = WidgetCardType.FluidOrb, Enabled = true, PageId = 0, Col = -8, Row = 18, SpanCols = 8, SpanRows = 8, Width = 139, Height = 139, Opacity = 0.75 },
-        // Row 27..34: Optional wide cards (disabled by default to keep clean 3-row right column, toggleable in Settings)
-        new() { Id = "card-notes", Type = WidgetCardType.QuickNotes, Enabled = false, PageId = 0, Col = -17, Row = 27, SpanCols = 17, SpanRows = 8, Width = 295, Height = 139, Opacity = 0.75 },
-        new() { Id = "card-album", Type = WidgetCardType.PhotoAlbum, Enabled = false, PageId = 0, Col = -17, Row = 27, SpanCols = 17, SpanRows = 8, Width = 295, Height = 139, Opacity = 0.75 },
+        // Row 0..8: 19x9 (304x144 DIP @ u=16) Weather + Big Clock composite card (right-aligned Col = -19)
+        new() { Id = "card-weather-clock", Type = WidgetCardType.WeatherClock, Enabled = true, PageId = 0, Col = -19, Row = 0, SpanCols = 19, SpanRows = 9, Width = 304, Height = 144, Opacity = 0.80 },
+        // Row 10..18: Dual 9x9 (144x144 DIP) square cards side-by-side with 1-unit (16 DIP) gap
+        new() { Id = "card-cpugpu", Type = WidgetCardType.CpuGpu, Enabled = true, PageId = 0, Col = -19, Row = 10, SpanCols = 9, SpanRows = 9, Width = 144, Height = 144, Opacity = 0.80 },
+        new() { Id = "card-ramssd", Type = WidgetCardType.RamSsd, Enabled = true, PageId = 0, Col = -9, Row = 10, SpanCols = 9, SpanRows = 9, Width = 144, Height = 144, Opacity = 0.80 },
+        // Row 20..28: Dual 9x9 (144x144 DIP) Month Calendar + FluidOrb companion card
+        new() { Id = "card-calendar", Type = WidgetCardType.MonthCalendar, Enabled = true, PageId = 0, Col = -19, Row = 20, SpanCols = 9, SpanRows = 9, Width = 144, Height = 144, Opacity = 0.80 },
+        new() { Id = "card-fluidorb", Type = WidgetCardType.FluidOrb, Enabled = true, PageId = 0, Col = -9, Row = 20, SpanCols = 9, SpanRows = 9, Width = 144, Height = 144, Opacity = 0.80 },
+        // Row 30..38: Optional wide cards (disabled by default to keep clean 3-row right column, toggleable in Settings)
+        new() { Id = "card-notes", Type = WidgetCardType.QuickNotes, Enabled = false, PageId = 0, Col = -19, Row = 30, SpanCols = 19, SpanRows = 9, Width = 304, Height = 144, Opacity = 0.80 },
+        new() { Id = "card-album", Type = WidgetCardType.PhotoAlbum, Enabled = false, PageId = 0, Col = -19, Row = 30, SpanCols = 19, SpanRows = 9, Width = 304, Height = 144, Opacity = 0.80 },
         // Optional AI / Herdr & Coding Agent widgets (strictly disabled by default)
-        new() { Id = "card-herdr-quota", Type = WidgetCardType.HerdrQuota, Enabled = false, PageId = 0, Col = -17, Row = 27, SpanCols = 17, SpanRows = 8, Width = 295, Height = 139, Opacity = 0.75 },
-        new() { Id = "card-herdr-agents", Type = WidgetCardType.HerdrAgents, Enabled = false, PageId = 0, Col = -17, Row = 36, SpanCols = 17, SpanRows = 8, Width = 295, Height = 139, Opacity = 0.75 },
-        new() { Id = "card-coding-tokens", Type = WidgetCardType.CodingTokens, Enabled = false, PageId = 0, Col = -35, Row = 27, SpanCols = 17, SpanRows = 8, Width = 295, Height = 139, Opacity = 0.75 },
+        new() { Id = "card-herdr-quota", Type = WidgetCardType.HerdrQuota, Enabled = false, PageId = 0, Col = -19, Row = 30, SpanCols = 19, SpanRows = 9, Width = 304, Height = 144, Opacity = 0.80 },
+        new() { Id = "card-herdr-agents", Type = WidgetCardType.HerdrAgents, Enabled = false, PageId = 0, Col = -19, Row = 40, SpanCols = 19, SpanRows = 9, Width = 304, Height = 144, Opacity = 0.80 },
+        new() { Id = "card-coding-tokens", Type = WidgetCardType.CodingTokens, Enabled = false, PageId = 0, Col = -39, Row = 30, SpanCols = 19, SpanRows = 9, Width = 304, Height = 144, Opacity = 0.80 },
         // Optional on-desktop Magic Widget creator card (strictly disabled by default)
-        new() { Id = "card-magic-creator", Type = WidgetCardType.MagicCreator, Enabled = false, PageId = 0, Col = -35, Row = 18, SpanCols = 17, SpanRows = 8, Width = 295, Height = 139, Opacity = 0.75 }
+        new() { Id = "card-magic-creator", Type = WidgetCardType.MagicCreator, Enabled = false, PageId = 0, Col = -39, Row = 20, SpanCols = 19, SpanRows = 9, Width = 304, Height = 144, Opacity = 0.80 }
     };
 
     public static List<PinnedAppItem> CreateDefaultV2PinnedApps()
@@ -402,7 +402,7 @@ public static class DefaultConfigFactory
 
         return new TaoViewConfig
         {
-            SchemaVersion = 4,
+            SchemaVersion = 5,
             General = new GeneralSettings(),
             TopBar = new TopBarSettings(),
             Dock = new DockSettings { PinnedApps = CreateDefaultV2PinnedApps() },

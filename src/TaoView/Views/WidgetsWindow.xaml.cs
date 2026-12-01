@@ -179,7 +179,7 @@ public partial class WidgetsWindow : Window
     private int _skipSelfSnapConfigCount;
     private int _skipSelfSnapItemsCount;
     private long _skipSelfSnapUntilTick;
-    private double _currentGridU = 17.35;
+    private double _currentGridU = 16.0;
     private DispatcherTimer? _notesIconResetTimer;
     private DispatcherTimer? _creatorNoticeTimer;
     private readonly List<FileCardDropTarget> _fileCardTargets = new();
@@ -585,8 +585,8 @@ public partial class WidgetsWindow : Window
         double cfgU = Math.Clamp(cfg.DesktopZones.MicroGridUnitDip, 14.0, 22.0);
         double w = ActualWidth > 0 ? ActualWidth : Width;
         double h = ActualHeight > 0 ? ActualHeight : Height;
-        // Adapt micro-grid unit by active rows (26..36) so default 3-tier layout keeps 1:1 native 17.35 DIP even at 175% DPI (Carbon P1-R2-1)
-        int maxActiveEndRow = 26;
+        // Align micro-grid unit by active rows (29..40) on 16.0 DIP base grid
+        int maxActiveEndRow = 29;
         if (cfg.Widgets.Enabled)
         {
             foreach (var c in cfg.Widgets.Cards)
@@ -599,13 +599,13 @@ public partial class WidgetsWindow : Window
         if (cfg.DesktopZones.EnableDesktopZones)
         {
             if (cfg.DesktopZones.OverflowCardRow >= 0)
-                maxActiveEndRow = Math.Max(maxActiveEndRow, cfg.DesktopZones.OverflowCardRow + 8);
+                maxActiveEndRow = Math.Max(maxActiveEndRow, cfg.DesktopZones.OverflowCardRow + 9);
             foreach (var fc in cfg.DesktopZones.FileCards)
             {
-                if (fc.Row >= 0) maxActiveEndRow = Math.Max(maxActiveEndRow, fc.Row + 8);
+                if (fc.Row >= 0) maxActiveEndRow = Math.Max(maxActiveEndRow, fc.Row + 9);
             }
         }
-        int neededRows = Math.Clamp(maxActiveEndRow, 26, 36);
+        int neededRows = Math.Clamp(maxActiveEndRow, 29, 40);
         double availH = Math.Max(360.0, h - MarginTop - MarginBottom);
         double maxFitU = availH / neededRows;
         double u = Math.Clamp(Math.Min(cfgU, maxFitU), 12.0, 22.0);
@@ -977,8 +977,8 @@ public partial class WidgetsWindow : Window
                 cardId: "__overflow__",
                 baseTitle: overflowBaseTitle,
                 items: overflowItems,
-                cardW: Math.Round(8 * u),
-                cardH: Math.Round(8 * u),
+                cardW: Math.Round(9 * u),
+                cardH: Math.Round(9 * u),
                 u: u,
                 totalCols: totalCols,
                 totalRows: totalRows,
@@ -1473,11 +1473,11 @@ public partial class WidgetsWindow : Window
             DisplayFooter = displayFooter
         });
 
-        // Smooth micro-grid dragging (> 6px drag with snap preview; <= 6px click opens 17x17 popover!)
-        int spanCols = customConfig?.SpanCols ?? 8;
-        int spanRows = customConfig?.SpanRows ?? 8;
+        // Smooth micro-grid dragging (> 6px drag with snap preview; <= 6px click opens popover)
+        int spanCols = customConfig?.SpanCols ?? 9;
+        int spanRows = customConfig?.SpanRows ?? 9;
         int maxCol = _services.Config.Current.Widgets.Enabled
-            ? Math.Max(0, totalCols - 18 - spanCols)
+            ? Math.Max(0, totalCols - 20 - spanCols)
             : Math.Max(0, totalCols - spanCols);
         int maxRow = Math.Max(0, totalRows - spanRows);
 
@@ -1950,7 +1950,7 @@ public partial class WidgetsWindow : Window
 
         var inner = new Border
         {
-            CornerRadius = new CornerRadius(20),
+            CornerRadius = new CornerRadius(24),
             Background = FrostedNoiseHelper.L1CardSurfaceBrush,
             BorderBrush = L1RimBrush,
             BorderThickness = new Thickness(1),
@@ -1962,7 +1962,7 @@ public partial class WidgetsWindow : Window
         {
             Width = width,
             Height = height,
-            CornerRadius = new CornerRadius(21),
+            CornerRadius = new CornerRadius(25),
             BorderBrush = L1OuterDepthBrush,
             BorderThickness = new Thickness(1),
             Child = inner
@@ -5395,6 +5395,9 @@ public partial class WidgetsWindow : Window
             if (_clockDateText != null) _clockDateText.Text = dStr;
             if (_clockWeekText != null) _clockWeekText.Text = LunarCalendarHelper.GetWeekdayChinese(now);
         }
+
+        // Align next tick precisely to minute rollover (1 wake/60s instead of every 5s)
+        _clockTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(1000, (60 - now.Second) * 1000 - now.Millisecond + 30));
     }
 
     private async Task RefreshWeatherAsync(bool force)

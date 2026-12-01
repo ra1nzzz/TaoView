@@ -1,32 +1,83 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
-using System.Text.Json;
+using System.Numerics;
 using System.Windows;
-using Microsoft.Web.WebView2.Core;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using TaoView.Controls;
 using TaoView.Models;
 using TaoView.Native;
 using TaoView.Services;
+using Color = System.Windows.Media.Color;
 using Path = System.IO.Path;
+using Point = System.Windows.Point;
 
 namespace TaoView.Views;
 
 /// <summary>
-/// Optional MIT WebGL dynamic wallpaper host attached behind desktop icons via core's WorkerWHelper.
-/// Instantiated lazily ONLY when Config.Wallpaper.Enabled == true, and completely disposed on close/disable.
+/// Zero-WebView2 native dynamic wallpaper host attached behind desktop icons via WorkerWHelper:
+/// - Automatically detects hardware GPU vs No-GPU / VM / RDP:
+///   - Hardware GPU: one-time in-memory compiled HLSL ps_3_0 OrbitWaveGpuEffect (~0% CPU).
+///   - No-GPU / VM / RDP: dual-rate SIMD AVX2/SSE2 pure-CPU OrbitWaveCpuRenderer + locked WriteableBitmap (<0.5ms @ 1080p).
+/// - Custom image / video media: native WPF Image + MediaFoundation MediaElement (0 Chromium processes).
+/// - Strictly 0% CPU when paused, fullscreen occluded, or static image active.
 /// </summary>
 public partial class WallpaperWindow : Window
 {
+    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".mov", ".mkv", ".avi", ".wmv", ".webm", ".m4v"
+    };
+
     private readonly ITaoViewServices _services;
-    private readonly Stopwatch _cursorThrottle = Stopwatch.StartNew();
-    private bool _webReady;
-    private bool _isDisposed;
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly OrbitWaveCpuRenderer _cpuRenderer = new();
+    private readonly bool _useCpuPipeline;
+    private OrbitWaveGpuEffect? _gpuEffect;
+    private WriteableBitmap? _cpuBitmap;
+    private int _cpuSurfaceW;
+    private int _cpuSurfaceH;
+
     private WallpaperRuntimeState _lastState;
+    private bool _isDisposed;
+    private bool _isLoopHooked;
+    private double _simTime;
+    private double _lastTickSec;
+    private double _lastPresentSec = -10.0;
+    private float _pointerX = 0.5f;
+    private float _pointerY = 0.5f;
+    private string? _loadedMediaPath;
+    private bool _isLoadedVideo;
 
     public WallpaperWindow(ITaoViewServices services)
     {
         _services = services;
         InitializeComponent();
+
+        _useCpuPipeline = OrbitWaveCpuRenderer.DetectNoGpuEnvironment();
+        if (!_useCpuPipeline)
+        {
+            _gpuEffect = OrbitWaveShaderCompiler.CreateEffectOrNull();
+            if (_gpuEffect == null)
+            {
+                _useCpuPipeline = true;
+            }
+        }
+
+        RenderOptions.SetBitmapScalingMode(CpuBitmapSurface, BitmapScalingMode.Linear);
+        RenderOptions.SetBitmapScalingMode(CustomPhotoSurface, BitmapScalingMode.HighQuality);
+
+        CustomVideoSurface.MediaEnded += (_, _) =>
+        {
+            if (_isDisposed || !_isLoadedVideo || _lastState is not { IsPaused: false }) return;
+            try
+            {
+                CustomVideoSurface.Position = TimeSpan.Zero;
+                CustomVideoSurface.Play();
+            }
+            catch { }
+        };
 
         var cfg = _services.Config.Current;
         var wp = cfg.Wallpaper;
@@ -54,7 +105,8 @@ public partial class WallpaperWindow : Window
         _services.Shell.PrimaryDisplayChanged += OnPrimaryDisplayChanged;
         _services.Config.ConfigChanged += OnConfigChanged;
 
-        Loaded += WallpaperWindow_Loaded;
+        Loaded += (_, _) => ApplyWallpaperModeAndRender();
+        IsVisibleChanged += (_, _) => SyncRenderLoop();
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -67,7 +119,7 @@ public partial class WallpaperWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _isDisposed = true;
-        _webReady = false;
+        DetachRenderLoop();
         _services.Shell.WallpaperStateChanged -= OnWallpaperStateChanged;
         _services.Shell.WallpaperCursorMoved -= OnWallpaperCursorMoved;
         _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
@@ -75,82 +127,17 @@ public partial class WallpaperWindow : Window
 
         try
         {
-            WallpaperWebView.CoreWebView2?.ExecuteScriptAsync("window.taoWallpaper&&window.taoWallpaper.dispose();");
+            CustomVideoSurface.Stop();
+            CustomVideoSurface.Source = null;
         }
-        catch
-        {
-            // Ignore script errors during disposal
-        }
+        catch { }
 
-        try
-        {
-            WallpaperWebView.Dispose();
-        }
-        catch
-        {
-            // Ignore disposal exceptions during shutdown
-        }
-
+        GpuShaderQuad.Effect = null;
+        _gpuEffect = null;
+        CpuBitmapSurface.Source = null;
+        _cpuBitmap = null;
+        CustomPhotoSurface.Source = null;
         base.OnClosed(e);
-    }
-
-    private async void WallpaperWindow_Loaded(object sender, RoutedEventArgs e)
-    {
-        await InitializeWebViewAsync();
-    }
-
-    private async Task InitializeWebViewAsync()
-    {
-        if (_isDisposed) return;
-
-        try
-        {
-            string userDataDir = Path.Combine(_services.Config.DataDirectory, "WebView2Wallpaper");
-            Directory.CreateDirectory(userDataDir);
-
-            var options = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling");
-            var env = await CoreWebView2Environment.CreateAsync(null, userDataDir, options);
-            if (_isDisposed) return;
-
-            await WallpaperWebView.EnsureCoreWebView2Async(env);
-            if (_isDisposed || WallpaperWebView.CoreWebView2 == null) return;
-
-            var core = WallpaperWebView.CoreWebView2;
-            core.Settings.AreDefaultContextMenusEnabled = false;
-            core.Settings.AreDevToolsEnabled = false;
-            core.Settings.IsStatusBarEnabled = false;
-            core.Settings.IsZoomControlEnabled = false;
-            core.Settings.IsBuiltInErrorPageEnabled = false;
-
-            string wallpaperDir = ResolveWallpaperDirectory();
-            core.SetVirtualHostNameToFolderMapping(
-                "taoview.local",
-                wallpaperDir,
-                CoreWebView2HostResourceAccessKind.Allow);
-
-            core.NavigationCompleted += (_, args) =>
-            {
-                if (_isDisposed || !args.IsSuccess) return;
-                _webReady = true;
-                PushRuntimeStateToWeb(_lastState);
-            };
-
-            core.Navigate("https://taoview.local/fluid.html");
-        }
-        catch
-        {
-            // Gracefully degrade to solid dark backdrop if WebView2 runtime is missing
-        }
-    }
-
-    private static string ResolveWallpaperDirectory()
-    {
-        string baseDir = AppContext.BaseDirectory;
-        string candidate = Path.Combine(baseDir, "Assets", "wallpaper");
-        if (Directory.Exists(candidate)) return candidate;
-
-        Directory.CreateDirectory(candidate);
-        return candidate;
     }
 
     private void OnPrimaryDisplayChanged(DisplayInfo info)
@@ -192,86 +179,257 @@ public partial class WallpaperWindow : Window
             Palette = TaoThemeTokens.NormalizePaletteKey(cfg.General.FluidOrbPalette),
             ThemeTokens = TaoThemeTokens.Resolve(cfg)
         };
-        PushRuntimeStateToWeb(_lastState);
+        ApplyWallpaperModeAndRender();
     });
 
     private void OnWallpaperStateChanged(WallpaperRuntimeState state) => Dispatcher.BeginInvoke(() =>
     {
         _lastState = state;
-        PushRuntimeStateToWeb(state);
+        ApplyWallpaperModeAndRender();
     });
 
     private void OnWallpaperCursorMoved(double nx, double ny, bool isDown)
     {
-        if (!_webReady || _isDisposed || _lastState.IsPaused) return;
-        if (!_services.Config.Current.Wallpaper.InteractiveMouse) return;
-
-        // Throttle cursor bridge to ~60Hz to keep CPU overhead near zero
-        if (_cursorThrottle.ElapsedMilliseconds < 16) return;
-        _cursorThrottle.Restart();
-
-        string js = string.Create(CultureInfo.InvariantCulture,
-            $"window.taoWallpaper&&window.taoWallpaper.onCursor({nx:F4},{ny:F4},{(isDown ? "true" : "false")});");
-
-        Dispatcher.BeginInvoke(() => ExecuteScriptSafe(js));
+        if (_isDisposed || _lastState.IsPaused || !_lastState.InteractiveMouse) return;
+        _pointerX = (float)Math.Clamp(nx, 0.0, 1.0);
+        _pointerY = (float)Math.Clamp(ny, 0.0, 1.0);
     }
 
-    private void PushRuntimeStateToWeb(WallpaperRuntimeState state)
+    private void ApplyWallpaperModeAndRender()
     {
-        if (!_webReady || _isDisposed) return;
+        if (_isDisposed) return;
 
-        var tokens = state.ThemeTokens;
-        var payload = new
+        string? mediaPath = _lastState.CustomMediaPath;
+        bool hasCustomMedia = !string.IsNullOrWhiteSpace(mediaPath) && File.Exists(mediaPath);
+
+        if (hasCustomMedia)
         {
-            paused = state.IsPaused,
-            pauseReason = state.PauseReason ?? string.Empty,
-            presetId = WallpaperPresets.Normalize(state.PresetId),
-            mediaUrl = ConvertMediaPathToUri(state.CustomMediaPath),
-            palette = TaoThemeTokens.NormalizePaletteKey(state.Palette),
-            brightness = Math.Clamp(state.Brightness, 0.2, 1.5),
-            speed = Math.Clamp(state.Speed, 0.1, 2.5),
-            renderScale = Math.Clamp(state.RenderScale, 0.5, 1.0),
-            fpsLimit = Math.Clamp(state.FpsLimit, 15, 120),
-            interactiveMouse = state.InteractiveMouse,
-            visibility = Math.Clamp(state.Visibility, 0.0, 1.0),
-            lifecycleEpoch = state.LifecycleEpoch,
-            theme = new
+            GpuShaderQuad.Visibility = Visibility.Collapsed;
+            CpuBitmapSurface.Visibility = Visibility.Collapsed;
+            DetachRenderLoop();
+
+            bool isVideo = VideoExtensions.Contains(Path.GetExtension(mediaPath!));
+            if (isVideo)
             {
-                primary = tokens.PrimaryRgb.ToArray(),
-                secondary = tokens.SecondaryRgb.ToArray(),
-                surface = tokens.SurfaceRgb.ToArray(),
-                error = tokens.ErrorRgb.ToArray()
+                CustomPhotoSurface.Visibility = Visibility.Collapsed;
+                CustomPhotoSurface.Source = null;
+                CustomVideoSurface.Visibility = Visibility.Visible;
+
+                if (!string.Equals(_loadedMediaPath, mediaPath, StringComparison.OrdinalIgnoreCase) || !_isLoadedVideo)
+                {
+                    _loadedMediaPath = mediaPath;
+                    _isLoadedVideo = true;
+                    try
+                    {
+                        CustomVideoSurface.Source = new Uri(mediaPath!);
+                    }
+                    catch { }
+                }
+
+                try
+                {
+                    if (_lastState.IsPaused) CustomVideoSurface.Pause();
+                    else CustomVideoSurface.Play();
+                }
+                catch { }
             }
-        };
+            else
+            {
+                StopCustomVideo();
+                CustomVideoSurface.Visibility = Visibility.Collapsed;
+                CustomPhotoSurface.Visibility = Visibility.Visible;
 
-        string json = JsonSerializer.Serialize(payload);
-        string js = $"window.taoWallpaper&&window.taoWallpaper.applyState({json});";
-        ExecuteScriptSafe(js);
+                if (!string.Equals(_loadedMediaPath, mediaPath, StringComparison.OrdinalIgnoreCase) || _isLoadedVideo)
+                {
+                    _loadedMediaPath = mediaPath;
+                    _isLoadedVideo = false;
+                    try
+                    {
+                        var bmp = new BitmapImage();
+                        bmp.BeginInit();
+                        bmp.CacheOption = BitmapCacheOption.OnLoad;
+                        bmp.UriSource = new Uri(mediaPath!);
+                        bmp.EndInit();
+                        bmp.Freeze();
+                        CustomPhotoSurface.Source = bmp;
+                    }
+                    catch
+                    {
+                        CustomPhotoSurface.Source = null;
+                    }
+                }
+            }
+
+            CustomPhotoSurface.Opacity = Math.Clamp(_lastState.Brightness * _lastState.Visibility, 0.0, 1.0);
+            CustomVideoSurface.Opacity = Math.Clamp(_lastState.Brightness * _lastState.Visibility, 0.0, 1.0);
+            return;
+        }
+
+        // Native Shader / CPU Orbit Wave mode
+        StopCustomVideo();
+        CustomPhotoSurface.Visibility = Visibility.Collapsed;
+        CustomPhotoSurface.Source = null;
+        CustomVideoSurface.Visibility = Visibility.Collapsed;
+        _loadedMediaPath = null;
+
+        if (!_useCpuPipeline && _gpuEffect != null)
+        {
+            CpuBitmapSurface.Visibility = Visibility.Collapsed;
+            GpuShaderQuad.Effect = _gpuEffect;
+            GpuShaderQuad.Visibility = Visibility.Visible;
+            RenderGpuFrame();
+        }
+        else
+        {
+            GpuShaderQuad.Visibility = Visibility.Collapsed;
+            GpuShaderQuad.Effect = null;
+            EnsureCpuWriteableBitmap();
+            CpuBitmapSurface.Visibility = Visibility.Visible;
+            RenderCpuFrame();
+        }
+
+        SyncRenderLoop();
     }
 
-    private static string ConvertMediaPathToUri(string? path)
+    private void StopCustomVideo()
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return string.Empty;
+        if (!_isLoadedVideo) return;
+        _isLoadedVideo = false;
         try
         {
-            return new Uri(path).AbsoluteUri;
+            CustomVideoSurface.Stop();
+            CustomVideoSurface.Source = null;
         }
-        catch
+        catch { }
+    }
+
+    private void SyncRenderLoop()
+    {
+        bool needAnim = !_isDisposed &&
+                        IsVisible &&
+                        string.IsNullOrWhiteSpace(_loadedMediaPath) &&
+                        !_lastState.IsPaused &&
+                        _lastState.Visibility > 0.005;
+
+        if (needAnim && !_isLoopHooked)
         {
-            return string.Empty;
+            _isLoopHooked = true;
+            _lastTickSec = _clock.Elapsed.TotalSeconds;
+            CompositionTarget.Rendering += OnFrameTick;
+        }
+        else if (!needAnim && _isLoopHooked)
+        {
+            DetachRenderLoop();
         }
     }
 
-    private async void ExecuteScriptSafe(string script)
+    private void DetachRenderLoop()
     {
-        if (_isDisposed || WallpaperWebView.CoreWebView2 == null) return;
-        try
+        if (!_isLoopHooked) return;
+        _isLoopHooked = false;
+        CompositionTarget.Rendering -= OnFrameTick;
+    }
+
+    private void OnFrameTick(object? sender, EventArgs e)
+    {
+        if (_isDisposed || !IsVisible || _lastState.IsPaused || _lastState.Visibility <= 0.005)
         {
-            await WallpaperWebView.CoreWebView2.ExecuteScriptAsync(script);
+            DetachRenderLoop();
+            return;
         }
-        catch
+
+        double now = _clock.Elapsed.TotalSeconds;
+        int fpsLimit = Math.Clamp(_lastState.FpsLimit, 15, 120);
+        double minFrameInterval = 1.0 / fpsLimit;
+        if (now - _lastPresentSec < minFrameInterval * 0.85)
         {
-            // Ignore transient navigation/disposal races
+            return;
+        }
+
+        double dt = Math.Clamp(now - _lastTickSec, 0.001, 0.05);
+        _lastTickSec = now;
+        _lastPresentSec = now;
+
+        double speed = Math.Clamp(_lastState.Speed, 0.1, 2.5);
+        _simTime += dt * speed;
+
+        if (!_useCpuPipeline && _gpuEffect != null)
+        {
+            RenderGpuFrame();
+        }
+        else
+        {
+            RenderCpuFrame();
         }
     }
+
+    private void RenderGpuFrame()
+    {
+        if (_gpuEffect == null) return;
+        var tokens = _lastState.ThemeTokens;
+        byte bNorm = (byte)Math.Clamp((int)Math.Round(_lastState.Brightness / 1.5 * 255.0), 0, 255);
+        byte vNorm = (byte)Math.Clamp((int)Math.Round(_lastState.Visibility * 255.0), 0, 255);
+        byte pFlag = _lastState.InteractiveMouse ? (byte)255 : (byte)0;
+
+        _gpuEffect.Time = _simTime;
+        _gpuEffect.ParamsA = Color.FromArgb(255, bNorm, vNorm, pFlag);
+        _gpuEffect.PrimaryColor = tokens.Primary;
+        _gpuEffect.SecondaryColor = tokens.Secondary;
+        _gpuEffect.SurfaceColor = tokens.Surface;
+        _gpuEffect.PointerState = new Point(_pointerX, _pointerY);
+    }
+
+    private void EnsureCpuWriteableBitmap()
+    {
+        var disp = _services.Shell.PrimaryDisplay;
+        int physW = disp.BoundsPx.Width > 0 ? (int)Math.Round(disp.BoundsPx.Width) : 1920;
+        int physH = disp.BoundsPx.Height > 0 ? (int)Math.Round(disp.BoundsPx.Height) : 1080;
+
+        double scale = Math.Clamp(_lastState.RenderScale, 0.5, 1.0);
+        int scaledW = (int)Math.Round(physW * scale);
+        int scaledH = (int)Math.Round(physH * scale);
+        var (w, h) = OrbitWaveCpuRenderer.ComputeCpuSurfaceSize(scaledW, scaledH);
+
+        if (_cpuBitmap != null && _cpuSurfaceW == w && _cpuSurfaceH == h)
+            return;
+
+        _cpuSurfaceW = w;
+        _cpuSurfaceH = h;
+        _cpuBitmap = new WriteableBitmap(w, h, 96.0, 96.0, PixelFormats.Bgra32, null);
+        CpuBitmapSurface.Source = _cpuBitmap;
+    }
+
+    private unsafe void RenderCpuFrame()
+    {
+        EnsureCpuWriteableBitmap();
+        if (_cpuBitmap == null || _cpuSurfaceW <= 0 || _cpuSurfaceH <= 0) return;
+
+        var tokens = _lastState.ThemeTokens;
+        var p = new OrbitWaveParams(
+            TimeSec: _simTime,
+            Brightness: (float)Math.Clamp(_lastState.Brightness, 0.15, 1.5),
+            Visibility: (float)Math.Clamp(_lastState.Visibility, 0.0, 1.0),
+            InteractiveMouse: _lastState.InteractiveMouse,
+            PointerX: _pointerX,
+            PointerY: _pointerY,
+            PrimaryRgb: ToVec3(tokens.Primary),
+            SecondaryRgb: ToVec3(tokens.Secondary),
+            SurfaceRgb: ToVec3(tokens.Surface),
+            ErrorRgb: ToVec3(tokens.Error),
+            EnableUiProtection: true);
+
+        _cpuBitmap.Lock();
+        try
+        {
+            var span = new Span<uint>((void*)_cpuBitmap.BackBuffer, _cpuSurfaceW * _cpuSurfaceH);
+            _cpuRenderer.RenderFrame(span, _cpuSurfaceW, _cpuSurfaceH, p);
+            _cpuBitmap.AddDirtyRect(new Int32Rect(0, 0, _cpuSurfaceW, _cpuSurfaceH));
+        }
+        finally
+        {
+            _cpuBitmap.Unlock();
+        }
+    }
+
+    private static Vector3 ToVec3(Color c) => new(c.R / 255.0f, c.G / 255.0f, c.B / 255.0f);
 }

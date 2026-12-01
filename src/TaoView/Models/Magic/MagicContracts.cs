@@ -103,11 +103,11 @@ public static class MagicSizeExtensions
 {
     public static (int SpanCols, int SpanRows) ToGridSpan(this MagicSize size) => size switch
     {
-        MagicSize.Square8 => (8, 8),
-        MagicSize.Wide17x8 => (17, 8),
-        MagicSize.Square17 => (17, 17),
-        MagicSize.Tall8x17 => (8, 17),
-        _ => (17, 8)
+        MagicSize.Square8 => (9, 9),
+        MagicSize.Wide17x8 => (19, 9),
+        MagicSize.Square17 => (19, 19),
+        MagicSize.Tall8x17 => (9, 19),
+        _ => (19, 9)
     };
 
     public static string ToPresetString(this MagicSize size) => size switch

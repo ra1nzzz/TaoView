@@ -288,8 +288,8 @@ public sealed class DesktopItemsService : IDesktopItemsService, IDisposable
             PageId = Math.Max(0, pageId),
             Col = Math.Max(0, col),
             Row = Math.Max(0, row),
-            SpanCols = 8,
-            SpanRows = 8,
+            SpanCols = 9,
+            SpanRows = 9,
             IsOverflowAutoCard = false,
             FilePaths = initialFiles?.Distinct(StringComparer.OrdinalIgnoreCase).ToList() ?? new List<string>()
         };

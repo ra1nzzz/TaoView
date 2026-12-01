@@ -173,6 +173,10 @@ public sealed class ConfigService : IConfigService
                         loaded.MagicWidgets ??= new MagicWidgetsSettings();
                         migrated = true;
                     }
+                    if (loaded.SchemaVersion < 5)
+                    {
+                        migrated |= MigrateGrid1735To16(loaded, _configPath);
+                    }
                     bool hadHotkeysSection = json.Contains("\"Hotkeys\"", StringComparison.OrdinalIgnoreCase);
                     bool hadNotesSyncSection = json.Contains("\"NotesSync\"", StringComparison.OrdinalIgnoreCase);
                     bool hadMagicSection = json.Contains("\"MagicWidgets\"", StringComparison.OrdinalIgnoreCase);
@@ -289,7 +293,7 @@ public sealed class ConfigService : IConfigService
         cfg.Genie.MeshRows = Math.Clamp(cfg.Genie.MeshRows, 10, 40);
 
         if (cfg.DesktopZones.MicroGridUnitDip < 10 || cfg.DesktopZones.MicroGridUnitDip > 32)
-            cfg.DesktopZones.MicroGridUnitDip = 17.35;
+            cfg.DesktopZones.MicroGridUnitDip = 16.0;
         cfg.DesktopZones.MaxFirstPageIcons = Math.Clamp(cfg.DesktopZones.MaxFirstPageIcons, 10, 80);
 
         cfg.Dock.PinnedApps?.RemoveAll(p => p is null);
@@ -336,6 +340,99 @@ public sealed class ConfigService : IConfigService
             cfg.DesktopZones.OverflowCardTitle = "桌面收纳";
 
         return appendedNewDefaults;
+    }
+
+    internal static bool MigrateGrid1735To16(TaoViewConfig cfg, string? configFilePath = null)
+    {
+        if (cfg.SchemaVersion >= 5) return false;
+
+        if (!string.IsNullOrWhiteSpace(configFilePath) && File.Exists(configFilePath))
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(configFilePath)!;
+                string backupPath = Path.Combine(dir, "config.v2.bak.json");
+                if (!File.Exists(backupPath))
+                {
+                    File.Copy(configFilePath, backupPath, overwrite: false);
+                }
+            }
+            catch { }
+        }
+
+        cfg.DesktopZones ??= new DesktopZonesSettings();
+        double oldU = cfg.DesktopZones.MicroGridUnitDip is >= 10.0 and <= 32.0 ? cfg.DesktopZones.MicroGridUnitDip : 17.35;
+        double ratio = oldU / TaoTokens.MicroGridUnitDip;
+
+        static int MapSpan(int oldSpan, double r) => oldSpan switch
+        {
+            8 => TaoTokens.CardSmallCols,
+            17 => TaoTokens.CardMediumCols,
+            _ => Math.Max(4, (int)Math.Round(oldSpan * r))
+        };
+
+        static int MapCol(int oldCol, double r)
+        {
+            if (oldCol < 0)
+            {
+                return oldCol switch
+                {
+                    -8 => -9,
+                    -17 => -19,
+                    -35 => -39,
+                    _ => (int)Math.Round(oldCol * r)
+                };
+            }
+            return (int)Math.Round(oldCol * r);
+        }
+
+        static int MapRow(int oldRow, double r)
+        {
+            if (oldRow < 0) return oldRow;
+            return oldRow switch
+            {
+                0 => 0,
+                9 => 10,
+                18 => 20,
+                27 => 30,
+                36 => 40,
+                _ => (int)Math.Round(oldRow * r)
+            };
+        }
+
+        if (cfg.Widgets?.Cards != null)
+        {
+            foreach (var c in cfg.Widgets.Cards)
+            {
+                c.Col = MapCol(c.Col, ratio);
+                c.Row = MapRow(c.Row, ratio);
+                c.SpanCols = MapSpan(c.SpanCols, ratio);
+                c.SpanRows = MapSpan(c.SpanRows, ratio);
+                c.Width = Math.Round(c.SpanCols * TaoTokens.MicroGridUnitDip);
+                c.Height = Math.Round(c.SpanRows * TaoTokens.MicroGridUnitDip);
+            }
+        }
+
+        foreach (var fc in cfg.DesktopZones.FileCards)
+        {
+            fc.Col = MapCol(fc.Col, ratio);
+            fc.Row = MapRow(fc.Row, ratio);
+            fc.SpanCols = MapSpan(fc.SpanCols, ratio);
+            fc.SpanRows = MapSpan(fc.SpanRows, ratio);
+        }
+
+        if (cfg.DesktopZones.IconGridPositions != null)
+        {
+            foreach (var pos in cfg.DesktopZones.IconGridPositions.Values)
+            {
+                pos.Col = (int)Math.Round(pos.Col * ratio);
+                pos.Row = (int)Math.Round(pos.Row * ratio);
+            }
+        }
+
+        cfg.DesktopZones.MicroGridUnitDip = TaoTokens.MicroGridUnitDip;
+        cfg.SchemaVersion = 5;
+        return true;
     }
 
     private static Dictionary<string, TValue> EnsureIgnoreCaseDictionary<TValue>(Dictionary<string, TValue>? source)

@@ -47,19 +47,19 @@
             </Border>
         </Grid>
 
-        <!-- Expanded 17x17 (295x295 DIP) FileCard Popover Overlay -->
+        <!-- Expanded 19x19 (304x304 DIP) FileCard Popover Overlay -->
         <Popup x:Name="FileCardPopup"
                Placement="Relative"
                StaysOpen="False"
                AllowsTransparency="True"
                PopupAnimation="None">
             <Border x:Name="FileCardPopupSurface"
-                    Width="295" Height="295"
+                    Width="304" Height="304"
                     Margin="14"
                     Background="#F0161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"
-                    CornerRadius="20"
+                    CornerRadius="16"
                     Padding="14"
                     Effect="{StaticResource TaoPopupShadow}">
                 <Grid>
@@ -143,12 +143,12 @@
                AllowsTransparency="True"
                PopupAnimation="None">
             <Border x:Name="NotesHistorySurface"
-                    Width="295" MaxHeight="340"
+                    Width="304" MaxHeight="340"
                     Margin="14"
                     Background="#F0161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"
-                    CornerRadius="20"
+                    CornerRadius="16"
                     Padding="14"
                     Effect="{StaticResource TaoPopupShadow}">
                 <Grid>
@@ -232,7 +232,7 @@
                     Background="#F0161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"
-                    CornerRadius="12"
+                    CornerRadius="16"
                     Padding="8"
                     Margin="6,2,10,10"
                     Effect="{StaticResource TaoPopupShadow}">
@@ -265,7 +265,7 @@
                     Background="#F2161618"
                     BorderBrush="#38FFFFFF"
                     BorderThickness="1"
-                    CornerRadius="12"
+                    CornerRadius="16"
                     Padding="12,10"
                     IsHitTestVisible="False"
                     Effect="{StaticResource TaoPopupShadow}">

@@ -5,6 +5,7 @@
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Themes/Tokens.xaml" />
                 <ResourceDictionary Source="Themes/TaoGlass.xaml" />
                 <ResourceDictionary Source="Themes/GlassTheme.xaml" />
             </ResourceDictionary.MergedDictionaries>

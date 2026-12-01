@@ -1,7 +1,6 @@
 <Window x:Class="TaoView.Views.WallpaperWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="TaoView Dynamic Wallpaper"
         WindowStyle="None"
         ResizeMode="NoResize"
@@ -10,9 +9,16 @@
         Topmost="False"
         Background="#050507"
         WindowStartupLocation="Manual">
-    <Grid Background="#050507">
-        <wv2:WebView2 x:Name="WallpaperWebView"
-                      DefaultBackgroundColor="#050507"
+    <Grid x:Name="RootSurface" Background="#050507" IsHitTestVisible="False">
+        <Rectangle x:Name="GpuShaderQuad" Fill="#FF050507" Visibility="Collapsed" IsHitTestVisible="False" />
+        <Image x:Name="CpuBitmapSurface" Stretch="Fill" Visibility="Collapsed" IsHitTestVisible="False" />
+        <Image x:Name="CustomPhotoSurface" Stretch="UniformToFill" Visibility="Collapsed" IsHitTestVisible="False" />
+        <MediaElement x:Name="CustomVideoSurface"
+                      LoadedBehavior="Manual"
+                      UnloadedBehavior="Close"
+                      Stretch="UniformToFill"
+                      IsMuted="True"
+                      Visibility="Collapsed"
                       IsHitTestVisible="False" />
     </Grid>
 </Window>

@@ -602,8 +602,8 @@ public partial class DockWindow : Window
             tile.Child = new MorphIcon
             {
                 IconName = "WindowsStart",
-                IconSize = 21,
-                StrokeThickness = 1.6,
+                IconSize = 17,
+                StrokeThickness = 1.5,
                 Foreground = WhiteBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
@@ -616,8 +616,8 @@ public partial class DockWindow : Window
             _trayMorphIcon = new MorphIcon
             {
                 IconName = _isNativeTrayVisible ? "X" : "ChevronUp",
-                IconSize = 19,
-                StrokeThickness = 1.7,
+                IconSize = 15,
+                StrokeThickness = 1.5,
                 Foreground = WhiteBrush,
                 Spring = MorphSpring.Snappy,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -1586,7 +1586,7 @@ public partial class DockWindow : Window
         {
             var gif = new MagicGifImage
             {
-                Padding = isRaw ? new Thickness(0) : new Thickness(Math.Round(iconSize * 0.10))
+                Padding = isRaw ? new Thickness(0) : new Thickness(Math.Round(iconSize * 0.18))
             };
             if (gif.LoadFromFile(assetPath))
             {
@@ -1791,7 +1791,7 @@ public partial class DockWindow : Window
         return new MorphIcon
         {
             IconName = name,
-            IconSize = Math.Round(iconSize * 0.44),
+            IconSize = Math.Round(iconSize * 0.35),
             Foreground = WhiteBrush,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center

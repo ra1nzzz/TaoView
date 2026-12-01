@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Forms;
 using System.Windows.Media;
 using TaoView.Models;
 using TaoView.Native;
@@ -46,7 +45,7 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
         _trayBridge = trayBridge;
         _primaryDisplayProvider = primaryDisplayProvider;
 
-        _pollTimer = new System.Threading.Timer(_ => RefreshNow(), null, 200, 1500);
+        _pollTimer = new System.Threading.Timer(_ => RefreshNow(), null, 200, 4000);
     }
 
     public void RefreshNow()
@@ -586,14 +585,14 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
 
     public PinnedAppItem? PickApplicationExecutable()
     {
-        using var dlg = new OpenFileDialog
+        var dlg = new Microsoft.Win32.OpenFileDialog
         {
             Title = "选择要固定到 TaoView Dock 的应用程序",
             Filter = "应用程序与快捷方式 (*.exe;*.lnk)|*.exe;*.lnk|所有文件 (*.*)|*.*",
             CheckFileExists = true
         };
 
-        if (dlg.ShowDialog() != DialogResult.OK) return null;
+        if (dlg.ShowDialog() != true) return null;
 
         string path = dlg.FileName;
         string name = Path.GetFileNameWithoutExtension(path);

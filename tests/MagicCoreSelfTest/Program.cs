@@ -308,8 +308,8 @@ try
         var cfg = DefaultConfigFactory.CreateDefault();
         // Fill Page 0 right-hand area by occupying extra rows so placement moves or avoids Row 0 on Page 1
         var (_, col, row, _, _) = MagicPlacement.FindBestSlot(cfg, fakeShell.PrimaryDisplay, MagicSize.Wide17x8);
-        // Default V2 cards occupy Row 0..25 at Col -17 -> must NOT collide with Row 0..25 at Col -17!
-        Check("MagicPlacement avoids default right-column cards (Row 0..25)", !(col == -17 && row < 26));
+        // Default V2 cards occupy Row 0..28 at Col -19 -> must NOT collide with Row 0..28 at Col -19!
+        Check("MagicPlacement avoids default right-column cards (Row 0..28)", !(col == -19 && row < 29));
     }
 
     // 6e. Real 17x8 Pomodoro manifest (#167): compile, toggle, tick, complete, auto-heal cctor trip, and STA WPF MagicWidgetRenderer smoke test
@@ -2834,6 +2834,129 @@ finally
     string rawLogo = Path.Combine(repoRoot, "src", "TaoView", "Assets", "branding", "taoview-logo-raw.png");
     Check("Unused 1.31 MiB taoview-logo-raw.png has been removed",
         !File.Exists(rawLogo));
+}
+
+// 18. v2.4.0 Part 1: Zero-WebView2 & Auto-Detected No-GPU Pure CPU Orbit Wave SIMD Renderer
+{
+    Check("OrbitWaveCpuRenderer.ShouldUseCpuWallpaperRenderer auto-selects CPU on Tier 0 / RDP / software adapter",
+        TaoView.Controls.OrbitWaveCpuRenderer.ShouldUseCpuWallpaperRenderer(0, false, true) &&
+        TaoView.Controls.OrbitWaveCpuRenderer.ShouldUseCpuWallpaperRenderer(2, true, true) &&
+        TaoView.Controls.OrbitWaveCpuRenderer.ShouldUseCpuWallpaperRenderer(2, false, false) &&
+        !TaoView.Controls.OrbitWaveCpuRenderer.ShouldUseCpuWallpaperRenderer(2, false, true));
+
+    var (cw, ch) = TaoView.Controls.OrbitWaveCpuRenderer.ComputeCpuSurfaceSize(3840, 2160);
+    Check("OrbitWaveCpuRenderer caps 4K CPU buffer at <=1920x1080 to preserve 60fps memory bandwidth",
+        cw <= 1920 && ch <= 1080 && cw >= 1280);
+
+    var cpuRenderer = new TaoView.Controls.OrbitWaveCpuRenderer();
+    uint[] buf = new uint[1920 * 1080];
+    var wpParams = new TaoView.Controls.OrbitWaveParams(
+        TimeSec: 2.5,
+        Brightness: 1.0f,
+        Visibility: 1.0f,
+        InteractiveMouse: true,
+        PointerX: 0.4f,
+        PointerY: 0.55f,
+        PrimaryRgb: new System.Numerics.Vector3(0.24f, 0.50f, 1.0f),
+        SecondaryRgb: new System.Numerics.Vector3(0.22f, 0.85f, 0.75f),
+        SurfaceRgb: new System.Numerics.Vector3(0.05f, 0.06f, 0.10f),
+        ErrorRgb: new System.Numerics.Vector3(0.9f, 0.3f, 0.35f),
+        EnableUiProtection: true);
+
+    cpuRenderer.RenderFrame(buf.AsSpan(0, 320 * 180), 320, 180, wpParams); // warm JIT
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    cpuRenderer.RenderFrame(buf, 1920, 1080, wpParams);
+    sw.Stop();
+
+    bool hasBrightRibbon = false;
+    uint maxB = 0;
+    for (int i = 0; i < buf.Length; i += 97)
+    {
+        uint b = buf[i] & 0xFF;
+        if (b > maxB) maxB = b;
+        if (b > 40) hasBrightRibbon = true;
+    }
+    Console.WriteLine($"  [Info] 1080p pure-CPU OrbitWave single frame: {sw.Elapsed.TotalMilliseconds:F2} ms (AVX2={System.Runtime.Intrinsics.X86.Avx2.IsSupported}, maxBlue={maxB})");
+    Check("OrbitWaveCpuRenderer renders 1080p frame cleanly under 16.6ms with OLED contrast",
+        hasBrightRibbon && sw.Elapsed.TotalMilliseconds < 16.6);
+}
+
+// 19. v2.4.0 Milestone 2: Dock Liquid Glass -20% inner icon scale, 16px Grid Auto-Backup Migration, Design System 2.0 & De-WinForms/WebView2 Lint
+{
+    Check("IconCompositor shrinks Dock inner icons ~20% vs Desktop to highlight liquid glass",
+        Math.Abs(IconCompositor.ComputeInnerIconScale(true, true) - 0.52f) < 1e-4f &&
+        Math.Abs(IconCompositor.ComputeInnerIconScale(false, true) - 0.54f) < 1e-4f &&
+        Math.Abs(IconCompositor.ComputeInnerIconScale(true, false) - 0.65f) < 1e-4f &&
+        Math.Abs(IconCompositor.ComputeInnerIconScale(false, false) - 0.68f) < 1e-4f);
+
+    string tmpMigDir = Path.Combine(Path.GetTempPath(), "TaoView_GridMig_" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(tmpMigDir);
+    try
+    {
+        string cfgFile = Path.Combine(tmpMigDir, "config.json");
+        File.WriteAllText(cfgFile, "{\"SchemaVersion\":4}");
+        var legacyCfg = new TaoViewConfig
+        {
+            SchemaVersion = 4,
+            DesktopZones = new DesktopZonesSettings
+            {
+                MicroGridUnitDip = 17.35,
+                IconGridPositions = new Dictionary<string, DesktopIconGridPosition>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["C:\\Desktop\\App.lnk"] = new() { PageId = 0, Col = 6, Row = 7 }
+                },
+                FileCards = new List<DesktopFileCardConfig>
+                {
+                    new() { Id = "fc-1", Col = 12, Row = 18, SpanCols = 8, SpanRows = 8 }
+                }
+            },
+            Widgets = new WidgetsSettings
+            {
+                Cards = new List<DesktopCardConfig>
+                {
+                    new() { Id = "c-wide", Type = WidgetCardType.WeatherClock, Col = -17, Row = 0, SpanCols = 17, SpanRows = 8 },
+                    new() { Id = "c-sq", Type = WidgetCardType.RamSsd, Col = -8, Row = 9, SpanCols = 8, SpanRows = 8 }
+                }
+            }
+        };
+
+        bool didMigrate = ConfigService.MigrateGrid1735To16(legacyCfg, cfgFile);
+        string bakFile = Path.Combine(tmpMigDir, "config.v2.bak.json");
+        Check("ConfigService.MigrateGrid1735To16 creates v2 backup, converts 17.35->16.0 & maps 8->9 / 17->19",
+            didMigrate &&
+            File.Exists(bakFile) &&
+            legacyCfg.SchemaVersion == 5 &&
+            Math.Abs(legacyCfg.DesktopZones.MicroGridUnitDip - 16.0) < 1e-6 &&
+            legacyCfg.Widgets.Cards[0].Col == -19 &&
+            legacyCfg.Widgets.Cards[0].SpanCols == 19 &&
+            legacyCfg.Widgets.Cards[0].SpanRows == 9 &&
+            legacyCfg.Widgets.Cards[1].Col == -9 &&
+            legacyCfg.Widgets.Cards[1].Row == 10 &&
+            legacyCfg.DesktopZones.FileCards[0].SpanCols == 9);
+    }
+    finally
+    {
+        try { Directory.Delete(tmpMigDir, recursive: true); } catch { }
+    }
+
+    Check("TaoTokens enforces concentric corner radius & 16px modular geometry invariants",
+        Math.Abs((TaoTokens.RadiusFloat - TaoTokens.FloatPadding) - TaoTokens.RadiusMd) < 1e-6 &&
+        Math.Abs((TaoTokens.RadiusCard - TaoTokens.DockPadding) - TaoTokens.RadiusLg) < 1e-6 &&
+        Math.Abs((TaoTokens.RadiusCard - TaoTokens.CardPadding) - TaoTokens.RadiusMd) < 1e-6 &&
+        TaoTokens.CardSmallCols * TaoTokens.MicroGridUnitDip == 144.0 &&
+        TaoTokens.CardMediumCols * TaoTokens.MicroGridUnitDip == 304.0);
+
+    string repoRoot = Path.GetFullPath(AppContext.BaseDirectory);
+    while (!File.Exists(Path.Combine(repoRoot, "TaoView.sln")))
+    {
+        var parent = Directory.GetParent(repoRoot);
+        if (parent is null) break;
+        repoRoot = parent.FullName;
+    }
+    string csprojText = File.ReadAllText(Path.Combine(repoRoot, "src", "TaoView", "TaoView.csproj"));
+    Check("Design Lint: TaoView.csproj has zero WebView2 & zero UseWindowsForms dependencies",
+        !csprojText.Contains("Microsoft.Web.WebView2", StringComparison.OrdinalIgnoreCase) &&
+        !csprojText.Contains("UseWindowsForms", StringComparison.OrdinalIgnoreCase));
 }
 
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");

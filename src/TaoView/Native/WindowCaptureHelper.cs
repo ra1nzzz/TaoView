@@ -1,20 +1,21 @@
-using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
 namespace TaoView.Native;
 
 /// <summary>
-/// Captures crisp window snapshots via PrintWindow(PW_RENDERFULLCONTENT) with BitBlt fallback.
-/// Maintains a strict 2-slot foreground LRU cache bounded under ~15 MB RAM even on 4K displays.
+/// Captures window snapshots via pure Win32 CreateDIBSection + PrintWindow(PW_RENDERFULLCONTENT) / BitBlt
+/// with zero System.Drawing / GDI+ dependency, downscaling via GPU-free WPF TransformedBitmap into a frozen BGRA32 BitmapSource.
 /// </summary>
 public sealed class WindowCaptureHelper : IWindowCaptureHelper
 {
     private const int MaxCachedWindows = 3;
-    private const int MaxSnapshotEdgePx = 1024; // Crisp during 320ms motion warp & ultra-fast texture upload (< 9MB total)
+    private const int MaxSnapshotEdgePx = 1024;
+    private const uint BI_RGB = 0;
+    private const uint DIB_RGB_COLORS = 0;
+    private const int SRCCOPY = 0x00CC0020;
 
     private readonly object _lock = new();
     private readonly LinkedList<(nint Hwnd, BitmapSource Bitmap, DateTime CapturedAt)> _cache = new();
@@ -38,12 +39,45 @@ public sealed class WindowCaptureHelper : IWindowCaptureHelper
     private static extern int ReleaseDC(nint hWnd, nint hDC);
 
     [DllImport("gdi32.dll")]
+    private static extern nint CreateCompatibleDC(nint hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(nint hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern nint SelectObject(nint hdc, nint hObject);
+
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateDIBSection(nint hdc, ref BITMAPINFO pbmi, uint usage, out nint ppvBits, nint hSection, uint offset);
+
+    [DllImport("gdi32.dll")]
     private static extern bool BitBlt(nint hdcDest, int xDest, int yDest, int wDest, int hDest, nint hdcSrc, int xSrc, int ySrc, int rop);
 
     [DllImport("gdi32.dll")]
     private static extern bool DeleteObject(nint hObject);
 
-    private const int SRCCOPY = 0x00CC0020;
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFOHEADER
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFO
+    {
+        public BITMAPINFOHEADER bmiHeader;
+        public uint bmiColors;
+    }
 
     public BitmapSource? CaptureWindow(nint hwnd)
     {
@@ -54,49 +88,73 @@ public sealed class WindowCaptureHelper : IWindowCaptureHelper
         int height = rc.Height;
         if (width < 16 || height < 16 || width > 8192 || height > 8192) return null;
 
+        nint hdcMem = 0;
+        nint hDib = 0;
+        nint oldObj = 0;
         try
         {
-            using var bmp = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-            using (var g = Graphics.FromImage(bmp))
+            var bmi = new BITMAPINFO
             {
-                nint hdcDest = g.GetHdc();
-                bool ok = false;
-                try
+                bmiHeader = new BITMAPINFOHEADER
                 {
-                    ok = PrintWindow(hwnd, hdcDest, Win32Constants.PW_RENDERFULLCONTENT);
-                    if (!ok)
-                    {
-                        ok = PrintWindow(hwnd, hdcDest, 0);
-                    }
-                    if (!ok)
-                    {
-                        nint hdcSrc = GetWindowDC(hwnd);
-                        if (hdcSrc != 0)
-                        {
-                            try
-                            {
-                                ok = BitBlt(hdcDest, 0, 0, width, height, hdcSrc, 0, 0, SRCCOPY);
-                            }
-                            finally
-                            {
-                                ReleaseDC(hwnd, hdcSrc);
-                            }
-                        }
-                    }
+                    biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                    biWidth = width,
+                    biHeight = -height, // Top-down BGRA32
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = BI_RGB
                 }
-                finally
-                {
-                    g.ReleaseHdc(hdcDest);
-                }
+            };
 
-                if (!ok) return null;
+            hdcMem = CreateCompatibleDC(0);
+            if (hdcMem == 0) return null;
+
+            hDib = CreateDIBSection(hdcMem, ref bmi, DIB_RGB_COLORS, out nint bits, 0, 0);
+            if (hDib == 0 || bits == 0) return null;
+
+            oldObj = SelectObject(hdcMem, hDib);
+
+            bool ok = PrintWindow(hwnd, hdcMem, Win32Constants.PW_RENDERFULLCONTENT)
+                   || PrintWindow(hwnd, hdcMem, 0);
+            if (!ok)
+            {
+                nint hdcSrc = GetWindowDC(hwnd);
+                if (hdcSrc != 0)
+                {
+                    try { ok = BitBlt(hdcMem, 0, 0, width, height, hdcSrc, 0, 0, SRCCOPY); }
+                    finally { ReleaseDC(hwnd, hdcSrc); }
+                }
             }
 
-            return ConvertAndDownscale(bmp);
+            if (!ok) return null;
+
+            int stride = width * 4;
+            int totalBytes = stride * height;
+            byte[] pixels = new byte[totalBytes];
+            Marshal.Copy(bits, pixels, 0, totalBytes);
+
+            BitmapSource full = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, stride);
+            int maxDim = Math.Max(width, height);
+            if (maxDim > MaxSnapshotEdgePx)
+            {
+                double scale = (double)MaxSnapshotEdgePx / maxDim;
+                var scaled = new TransformedBitmap(full, new ScaleTransform(scale, scale));
+                if (scaled.CanFreeze) scaled.Freeze();
+                return scaled;
+            }
+
+            if (full.CanFreeze) full.Freeze();
+            return full;
         }
         catch
         {
             return null;
+        }
+        finally
+        {
+            if (hdcMem != 0 && oldObj != 0) SelectObject(hdcMem, oldObj);
+            if (hDib != 0) DeleteObject(hDib);
+            if (hdcMem != 0) DeleteDC(hdcMem);
         }
     }
 
@@ -106,10 +164,7 @@ public sealed class WindowCaptureHelper : IWindowCaptureHelper
         {
             for (var node = _cache.First; node is not null; node = node.Next)
             {
-                if (node.Value.Hwnd == hwnd)
-                {
-                    return node.Value.Bitmap;
-                }
+                if (node.Value.Hwnd == hwnd) return node.Value.Bitmap;
             }
         }
 
@@ -126,9 +181,7 @@ public sealed class WindowCaptureHelper : IWindowCaptureHelper
             for (var node = _cache.First; node is not null; node = node.Next)
             {
                 if (node.Value.Hwnd == hwnd)
-                {
                     return node.Value.CapturedAt >= cutoff ? node.Value.Bitmap : null;
-                }
             }
         }
         return null;
@@ -137,18 +190,12 @@ public sealed class WindowCaptureHelper : IWindowCaptureHelper
     public void CaptureAndCacheForeground(nint hwnd)
     {
         var bmp = CaptureWindow(hwnd);
-        if (bmp is not null)
-        {
-            StoreInCache(hwnd, bmp);
-        }
+        if (bmp is not null) StoreInCache(hwnd, bmp);
     }
 
     public void ClearCache()
     {
-        lock (_lock)
-        {
-            _cache.Clear();
-        }
+        lock (_lock) { _cache.Clear(); }
     }
 
     private void StoreInCache(nint hwnd, BitmapSource bmp)
@@ -169,55 +216,6 @@ public sealed class WindowCaptureHelper : IWindowCaptureHelper
             {
                 _cache.RemoveLast();
             }
-        }
-    }
-
-    private static BitmapSource? ConvertAndDownscale(Bitmap bmp)
-    {
-        int w = bmp.Width;
-        int h = bmp.Height;
-        double scale = 1.0;
-        int maxDim = Math.Max(w, h);
-        if (maxDim > MaxSnapshotEdgePx)
-        {
-            scale = (double)MaxSnapshotEdgePx / maxDim;
-        }
-
-        Bitmap sourceBmp = bmp;
-        Bitmap? resized = null;
-        try
-        {
-            if (scale < 0.99)
-            {
-                int nw = Math.Max(16, (int)Math.Round(w * scale));
-                int nh = Math.Max(16, (int)Math.Round(h * scale));
-                resized = new Bitmap(nw, nh, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-                using var g = Graphics.FromImage(resized);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
-                g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
-                g.DrawImage(bmp, 0, 0, nw, nh);
-                sourceBmp = resized;
-            }
-
-            nint hBitmap = sourceBmp.GetHbitmap();
-            try
-            {
-                var bs = Imaging.CreateBitmapSourceFromHBitmap(
-                    hBitmap,
-                    0,
-                    Int32Rect.Empty,
-                    BitmapSizeOptions.FromEmptyOptions());
-                if (bs.CanFreeze) bs.Freeze();
-                return bs;
-            }
-            finally
-            {
-                DeleteObject(hBitmap);
-            }
-        }
-        finally
-        {
-            resized?.Dispose();
         }
     }
 

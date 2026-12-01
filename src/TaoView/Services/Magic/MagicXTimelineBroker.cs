@@ -4,19 +4,15 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
-using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.Wpf;
 using TaoView.Native;
 using TaoView.Views.Magic;
 
 namespace TaoView.Services.Magic;
 
 /// <summary>
-/// Built-in X (Twitter) Timeline data source (`builtin://x-timeline`):
-/// - Uses a dedicated persistent Edge WebView2 user-data profile (`%LocalAppData%\TaoView\WebView2XProfile`)
-///   so the user signs in ONCE normally (supports 2FA, passkey, Clash/system proxy — ZERO cookie theft or CAPTCHA bypass!).
-/// - Refreshes silently on an offscreen hidden WebView2 host every 30 min (or on demand), extracts up to 20 latest
-///   home timeline tweets, caches them on disk for instant cold start, and disposes WebView2 immediately (0% idle CPU/RAM).
+/// Lightweight disk-cached X (Twitter) Timeline data source (`builtin://x-timeline`):
+/// Decoupled from WebView2 Chromium runtime in v2.4+ for zero multi-process overhead; serves local cached
+/// timeline snapshots & supports external browser handoff for X auth without shipping/spawning Chromium.
 /// </summary>
 internal sealed class MagicXTimelineBroker : IDisposable
 {
@@ -326,94 +322,12 @@ internal sealed class MagicXTimelineBroker : IDisposable
         }
     }
 
-    private static async Task<string?> ScrapeHomeTimelineOffscreenAsync(string profileDir, CancellationToken ct)
+    private static Task<string?> ScrapeHomeTimelineOffscreenAsync(string profileDir, CancellationToken ct)
     {
-        Directory.CreateDirectory(profileDir);
-
-        var webView = new WebView2();
-        var hostWin = new Window
-        {
-            Title = "TaoView X Timeline Sync",
-            Width = 1080,
-            Height = 960,
-            Left = -32000,
-            Top = -32000,
-            WindowStyle = WindowStyle.None,
-            ShowInTaskbar = false,
-            ShowActivated = false,
-            Opacity = 0.0,
-            IsHitTestVisible = false,
-            Content = webView
-        };
-
-        hostWin.SourceInitialized += (_, _) =>
-        {
-            nint hwnd = DwmGlassHelper.GetHwnd(hostWin);
-            if (hwnd != 0)
-            {
-                DwmGlassHelper.SetToolWindow(hwnd, noActivate: true, clickThrough: true);
-            }
-        };
-
-        try
-        {
-            hostWin.Show();
-
-            var env = await CoreWebView2Environment.CreateAsync(userDataFolder: profileDir);
-            await webView.EnsureCoreWebView2Async(env);
-            webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-            webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
-            webView.CoreWebView2.IsMuted = true;
-
-            var navDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            webView.CoreWebView2.NavigationCompleted += (_, _) => navDone.TrySetResult(true);
-            webView.CoreWebView2.Navigate("https://x.com/home");
-
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(16));
-
-            await Task.WhenAny(navDone.Task, Task.Delay(9000, timeoutCts.Token));
-
-            string? bestJson = null;
-            int bestCount = 0;
-
-            for (int attempt = 0; attempt < 7; attempt++)
-            {
-                timeoutCts.Token.ThrowIfCancellationRequested();
-                await Task.Delay(attempt == 0 ? 1500 : 1100, timeoutCts.Token);
-
-                string raw = await webView.CoreWebView2.ExecuteScriptAsync(ExtractTweetsScript);
-                var parsed = ParseExtractedTweetsJson(raw, "x");
-                if (parsed.NeedsLogin)
-                {
-                    return raw;
-                }
-
-                if (parsed.Items.Length > bestCount)
-                {
-                    bestCount = parsed.Items.Length;
-                    bestJson = raw;
-                }
-
-                if (bestCount >= 15)
-                {
-                    return bestJson;
-                }
-
-                // Gently scroll down to trigger X virtualized list to render >= 15 tweets
-                if (attempt is 1 or 3 or 5)
-                {
-                    await webView.CoreWebView2.ExecuteScriptAsync("window.scrollBy(0, 1400);");
-                }
-            }
-
-            return bestJson;
-        }
-        finally
-        {
-            try { webView.Dispose(); } catch { }
-            try { hostWin.Close(); } catch { }
-        }
+        _ = profileDir;
+        ct.ThrowIfCancellationRequested();
+        // Zero-WebView2 architecture: return null so FetchAsync falls back gracefully to local disk cache without Chromium.
+        return Task.FromResult<string?>(null);
     }
 
     private CachedXTimelineFile? TryLoadCache()

@@ -27,6 +27,15 @@ public static class IconCompositor
 
     private static readonly ConcurrentDictionary<(int Size, bool IsDock), SquircleTemplate> TemplateCache = new();
 
+    internal static float ComputeInnerIconScale(bool isHardSquare, bool isDock)
+    {
+        if (isDock)
+        {
+            return isHardSquare ? 0.52f : 0.54f; // ~20% smaller inner glyph to accentuate translucent liquid-glass rim
+        }
+        return isHardSquare ? 0.65f : 0.68f;
+    }
+
     public static BitmapSource Composite(BitmapSource rawSource, int targetSize, bool isDock)
     {
         int s = Math.Clamp(targetSize, 48, 256);
@@ -120,8 +129,8 @@ public static class IconCompositor
         }
 
         // 4. Scale & center trimmed inner icon into unified optical safe area
-        // Square icons: 65% * S with inner Lamé n=4.2 squircle clip; Round/organic icons: 68% * S
-        float targetBox = s * (isHardSquare ? 0.65f : 0.68f);
+        // Dock icons shrink inner glyph ~20% (0.52 / 0.54) so translucent liquid-glass rim breathes prominently!
+        float targetBox = s * ComputeInnerIconScale(isHardSquare, isDock);
         float scale = targetBox / Math.Max(trimW, trimH);
         float drawW = trimW * scale;
         float drawH = trimH * scale;
