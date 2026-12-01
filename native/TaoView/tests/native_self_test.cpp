@@ -1,5 +1,11 @@
 #include "../src/tokens.h"
+#include "../src/json_value.h"
 #include "../src/config.h"
+#include "../src/backup_store.h"
+#include "../src/desktop_icons.h"
+#include "../src/autostart.h"
+#include "../src/hotkey_manager.h"
+#include "../src/system_metrics.h"
 #include "../src/dock_math.h"
 #include "../src/orbit_wave_cpu.h"
 #include "../src/updater.h"
@@ -334,6 +340,146 @@ int main() {
             r2 && adjTall.top == 32 && adjTall.bottom == 1080 &&
             !rFs && !rSec &&
             defCfg.hideNativeTaskbar && tbLoaded && !parsedTbCfg.hideNativeTaskbar);
+    }
+
+    // 8. M1: Exception-free RFC 8259 JsonValue DOM (UTF-8, \uXXXX + surrogate pair, round-trip & malformed rejection)
+    {
+        const char* sample = "\xEF\xBB\xBF{\"title\":\"TaoView \\u4E2D\\u6587 \\uD83D\\uDE80\",\"n\":42,\"f\":1.25,\"ok\":true,\"arr\":[1,false,null]}";
+        tao::json::JsonValue parsed, reparsed;
+        bool pOk = tao::json::JsonValue::Parse(sample, std::strlen(sample), &parsed);
+        std::string pretty = parsed.SerializePretty(2);
+        bool rOk = tao::json::JsonValue::Parse(pretty.data(), pretty.size(), &reparsed);
+        std::string titleUtf8;
+        int nVal = 0;
+        double fVal = 0.0;
+        bool bVal = false;
+        tao::json::JsonValue bad;
+        bool badTrailing = tao::json::JsonValue::Parse("{\"a\":1} trailing", 16, &bad);
+        bool badLeadingZero = tao::json::JsonValue::Parse("{\"a\":01}", 8, &bad);
+        bool badControl = tao::json::JsonValue::Parse("{\"a\":\"\n\"}", 8, &bad);
+        Check("JsonValue parses BOM, UTF-8/surrogates, round-trips pretty & rejects malformed JSON",
+            pOk && rOk &&
+            reparsed.Find("title") && reparsed.Find("title")->TryGetUtf8(&titleUtf8) &&
+            titleUtf8 == "TaoView \xE4\xB8\xAD\xE6\x96\x87 \xF0\x9F\x9A\x80" &&
+            reparsed.Find("n") && reparsed.Find("n")->TryGetInt(&nVal) && nVal == 42 &&
+            reparsed.Find("f") && reparsed.Find("f")->TryGetDouble(&fVal) && std::fabs(fVal - 1.25) < 1e-9 &&
+            reparsed.Find("ok") && reparsed.Find("ok")->TryGetBool(&bVal) && bVal &&
+            reparsed.Find("arr") && reparsed.Find("arr")->IsArray() && reparsed.Find("arr")->arrVal.size() == 3 &&
+            !badTrailing && !badLeadingZero && !badControl);
+    }
+
+    // 9. M1: Lossless full v2.4.2 config.json round-trip preserves PinnedApps, MagicWidget cards, IconGridPositions & NotesSync
+    {
+        wchar_t lossDir[MAX_PATH];
+        GetTempPathW(_countof(lossDir), lossDir);
+        std::wcscat(lossDir, L"TaoViewNativeLosslessCfg");
+        CreateDirectoryW(lossDir, nullptr);
+        wchar_t lossCfgPath[MAX_PATH];
+        std::swprintf(lossCfgPath, _countof(lossCfgPath), L"%s\\config.json", lossDir);
+        const char* richV242 =
+            "{\n"
+            "  \"SchemaVersion\": 5,\n"
+            "  \"General\": { \"AutoStart\": true, \"HideNativeTaskbar\": true, \"GlassOpacity\": 0.80 },\n"
+            "  \"Dock\": { \"Enabled\": true, \"PinnedApps\": [ { \"Id\": \"pin-edge\", \"Name\": \"Edge\" } ] },\n"
+            "  \"Widgets\": { \"Enabled\": true, \"Cards\": [ { \"Id\": \"card-magic-1\", \"Type\": 99, \"MagicWidgetId\": \"abc123\", \"Enabled\": true } ] },\n"
+            "  \"DesktopZones\": { \"MicroGridUnitDip\": 16.0, \"IconGridPositions\": { \"C:\\\\Desk\\\\a.lnk\": { \"PageId\": 0, \"Col\": 2, \"Row\": 4 } } },\n"
+            "  \"NotesSync\": { \"Enabled\": true, \"Repository\": \"user/notes\", \"EncryptedTokenBase64\": \"AQAAANCMnd8\" }\n"
+            "}\n";
+        HANDLE fh = CreateFileW(lossCfgPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        DWORD wr = 0;
+        WriteFile(fh, richV242, static_cast<DWORD>(std::strlen(richV242)), &wr, nullptr);
+        CloseHandle(fh);
+
+        tao::AppConfig cfg{};
+        bool loadedOk = tao::LoadOrMigrateConfig(&cfg, lossDir);
+        cfg.wallpaperSpeed = 1.6f;
+        cfg.topBarHeight = 36;
+        bool savedOk = tao::SaveConfig(cfg, lossDir);
+
+        tao::json::JsonValue afterDoc;
+        bool notFound = false;
+        bool readAfter = tao::json::ReadJsonFile(lossCfgPath, &afterDoc, &notFound);
+
+        const auto* dk = afterDoc.Find("Dock");
+        const auto* pins = dk ? dk->Find("PinnedApps") : nullptr;
+        const auto* wg = afterDoc.Find("Widgets");
+        const auto* cards = wg ? wg->Find("Cards") : nullptr;
+        const auto* dz = afterDoc.Find("DesktopZones");
+        const auto* pos = dz ? dz->Find("IconGridPositions") : nullptr;
+        const auto* ns = afterDoc.Find("NotesSync");
+        const auto* tok = ns ? ns->Find("EncryptedTokenBase64") : nullptr;
+        const auto* tb = afterDoc.Find("TopBar");
+        int tbH = 0;
+        if (tb && tb->Find("Height")) tb->Find("Height")->TryGetInt(&tbH);
+
+        DeleteFileW(lossCfgPath);
+        RemoveDirectoryW(lossDir);
+
+        Check("SaveConfig losslessly preserves PinnedApps, MagicWidget Cards, IconGridPositions & NotesSync token",
+            loadedOk && cfg.autoStart && std::fabs(cfg.glassOpacity - 0.80) < 1e-4 &&
+            savedOk && readAfter && tbH == 36 &&
+            pins && pins->IsArray() && pins->arrVal.size() == 1 &&
+            cards && cards->IsArray() && cards->arrVal.size() == 1 &&
+            pos && pos->IsObject() && pos->Find("C:\\Desk\\a.lnk") != nullptr &&
+            tok && tok->IsString() && tok->strVal == "AQAAANCMnd8");
+    }
+
+    // 10. M1: BackupStateStore round-trip
+    {
+        wchar_t bakTestPath[MAX_PATH];
+        GetTempPathW(_countof(bakTestPath), bakTestPath);
+        std::wcscat(bakTestPath, L"taoview_native_backup_test.json");
+        DeleteFileW(bakTestPath);
+
+        tao::BackupState inSt{};
+        inSt.hasOriginalTaskbarAutoHide = true;
+        inSt.originalTaskbarAutoHide = false;
+        inSt.hasOriginalDesktopIconsVisible = true;
+        inSt.originalDesktopIconsVisible = true;
+
+        bool saved = tao::SaveBackupState(bakTestPath, inSt);
+        tao::BackupState outSt{};
+        bool loaded = tao::LoadBackupState(bakTestPath, &outSt);
+        DeleteFileW(bakTestPath);
+
+        Check("BackupStateStore persists & reloads OriginalTaskbarAutoHide and OriginalDesktopIconsVisible",
+            saved && loaded &&
+            outSt.hasOriginalTaskbarAutoHide && !outSt.originalTaskbarAutoHide &&
+            outSt.hasOriginalDesktopIconsVisible && outSt.originalDesktopIconsVisible);
+    }
+
+    // 11. M1: GlobalHotkeyManager ParseHotkeyChord valid & invalid chords
+    {
+        UINT m1 = 0, v1 = 0, m2 = 0, v2 = 0, m3 = 0, v3 = 0, mb = 0, vb = 0;
+        bool c1 = tao::ParseHotkeyChord(L"Ctrl+Alt+S", &m1, &v1);
+        bool c2 = tao::ParseHotkeyChord(L"Win+Shift+F1", &m2, &v2);
+        bool c3 = tao::ParseHotkeyChord(L"Alt+Left", &m3, &v3);
+        bool b1 = tao::ParseHotkeyChord(L"", &mb, &vb);
+        bool b2 = tao::ParseHotkeyChord(L"K", &mb, &vb);
+        bool b3 = tao::ParseHotkeyChord(L"Ctrl+NotAKey", &mb, &vb);
+        bool b4 = tao::ParseHotkeyChord(L"Ctrl+A+B", &mb, &vb);
+        Check("ParseHotkeyChord parses Ctrl+Alt+S / Win+Shift+F1 / Alt+Left and rejects invalid chords",
+            c1 && m1 == (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT) && v1 == 'S' &&
+            c2 && m2 == (MOD_WIN | MOD_SHIFT | MOD_NOREPEAT) && v2 == VK_F1 &&
+            c3 && m3 == (MOD_ALT | MOD_NOREPEAT) && v3 == VK_LEFT &&
+            !b1 && !b2 && !b3 && !b4);
+    }
+
+    // 12. M1: SystemMetricsCollector live probe
+    {
+        tao::SystemMetricsCollector metrics;
+        auto s1 = metrics.Sample();
+        Sleep(40);
+        auto s2 = metrics.Sample();
+        std::printf("  [Info] Live SystemMetrics: CPU=%.1f%%, RAM=%.1f/%.1f GB (%.0f%%), SSD=%.1f/%.1f GB (%.0f%%)\n",
+                    s2.cpuPercent, s2.ramUsedGb, s2.ramTotalGb, s2.ramPercent,
+                    s2.ssdUsedGb, s2.ssdTotalGb, s2.ssdPercent);
+        Check("SystemMetricsCollector live probe returns valid RAM/SSD/CPU bounds",
+            s1.ramTotalGb > 0.5 && s2.ramTotalGb > 0.5 &&
+            s2.ssdTotalGb > 1.0 &&
+            s2.cpuPercent >= 0.0 && s2.cpuPercent <= 100.0 &&
+            s2.ramPercent >= 0.0 && s2.ramPercent <= 100.0 &&
+            s2.ssdPercent >= 0.0 && s2.ssdPercent <= 100.0);
     }
 
     std::printf("=== Native Summary: %d passed, %d failed ===\n", g_passed, g_failed);

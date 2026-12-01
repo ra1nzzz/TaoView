@@ -1,263 +1,226 @@
 #include "config.h"
+#include "json_value.h"
 #include "tokens.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shlobj.h>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 
 namespace tao {
 
 namespace {
 
-constexpr LONGLONG kMaxConfigBytes = 4LL * 1024LL * 1024LL; // 4 MiB guard
-
-enum class ReadStatus {
-    Ok,
-    NotFound,
-    ErrorOrTooLarge
-};
-
-ReadStatus ReadFileUtf8Dynamic(const wchar_t* path, char** outBuf, size_t* outLen) noexcept {
-    *outBuf = nullptr;
-    *outLen = 0;
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        DWORD err = GetLastError();
-        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
-            ? ReadStatus::NotFound
-            : ReadStatus::ErrorOrTooLarge;
-    }
-    LARGE_INTEGER sz{};
-    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart >= kMaxConfigBytes) {
-        CloseHandle(h);
-        return ReadStatus::ErrorOrTooLarge;
-    }
-    size_t bytes = static_cast<size_t>(sz.QuadPart);
-    char* buf = static_cast<char*>(HeapAlloc(GetProcessHeap(), 0, bytes + 1));
-    if (!buf) {
-        CloseHandle(h);
-        return ReadStatus::ErrorOrTooLarge;
-    }
-    DWORD total = 0;
-    while (total < bytes) {
-        DWORD chunk = 0;
-        if (!ReadFile(h, buf + total, static_cast<DWORD>(bytes - total), &chunk, nullptr) || chunk == 0) {
-            break;
-        }
-        total += chunk;
-    }
-    CloseHandle(h);
-    if (total != bytes) {
-        HeapFree(GetProcessHeap(), 0, buf);
-        return ReadStatus::ErrorOrTooLarge;
-    }
-    buf[total] = '\0';
-    *outBuf = buf;
-    *outLen = total;
-    return ReadStatus::Ok;
-}
-
-bool WriteFileUtf8Atomic(const wchar_t* path, const char* data, size_t len) noexcept {
-    wchar_t tmpPath[MAX_PATH];
-    std::swprintf(tmpPath, MAX_PATH, L"%s.tmp", path);
-    HANDLE h = CreateFileW(tmpPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    BOOL ok = WriteFile(h, data, static_cast<DWORD>(len), &written, nullptr);
-    if (ok) FlushFileBuffers(h);
-    CloseHandle(h);
-    if (!ok || written != len) {
-        DeleteFileW(tmpPath);
-        return false;
-    }
-    if (!MoveFileExW(tmpPath, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(tmpPath);
-        return false;
-    }
-    return true;
-}
-
-// Finds enclosing '{ ... }' span for a top-level section object to prevent cross-section bleed.
-bool FindJsonObjectSpan(const char* begin, const char* end, const char* sectionKey,
-                        const char** outObjStart, const char** outObjEnd) noexcept {
-    char pat[96];
-    std::snprintf(pat, sizeof(pat), "\"%s\"", sectionKey);
-    const char* p = begin;
-    while (p < end) {
-        const char* hit = std::strstr(p, pat);
-        if (!hit || hit >= end) return false;
-        const char* q = hit + std::strlen(pat);
-        while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) ++q;
-        if (q < end && *q == ':') {
-            ++q;
-            while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) ++q;
-            if (q < end && *q == '{') {
-                int depth = 0;
-                bool inStr = false;
-                for (const char* cur = q; cur < end; ++cur) {
-                    if (inStr) {
-                        if (*cur == '\\' && cur + 1 < end) { ++cur; continue; }
-                        if (*cur == '"') inStr = false;
-                    } else {
-                        if (*cur == '"') inStr = true;
-                        else if (*cur == '{') ++depth;
-                        else if (*cur == '}') {
-                            --depth;
-                            if (depth == 0) {
-                                *outObjStart = q;
-                                *outObjEnd = cur + 1;
-                                return true;
-                            }
-                        }
-                    }
-                }
-                return false;
-            }
-        }
-        p = hit + 1;
-    }
-    return false;
-}
-
-// Finds key value strictly at direct object depth 1 (avoiding nested sub-arrays/objects).
-const char* FindJsonValueScoped(const char* begin, const char* end, const char* key) noexcept {
-    size_t klen = std::strlen(key);
-    int depth = 0;
-    bool inStr = false;
-    for (const char* p = begin; p < end; ++p) {
-        if (inStr) {
-            if (*p == '\\' && p + 1 < end) { ++p; continue; }
-            if (*p == '"') inStr = false;
-            continue;
-        }
-        if (*p == '{' || *p == '[') { ++depth; continue; }
-        if (*p == '}' || *p == ']') { --depth; continue; }
-        if (*p == '"') {
-            const char* kStart = p + 1;
-            const char* kEnd = kStart;
-            while (kEnd < end && *kEnd != '"') {
-                if (*kEnd == '\\' && kEnd + 1 < end) kEnd += 2;
-                else ++kEnd;
-            }
-            if (kEnd >= end) break;
-            bool match = (depth == 1) &&
-                         (static_cast<size_t>(kEnd - kStart) == klen) &&
-                         (std::strncmp(kStart, key, klen) == 0);
-            const char* q = kEnd + 1;
-            while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) ++q;
-            if (match && q < end && *q == ':') {
-                ++q;
-                while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) ++q;
-                return (q < end) ? q : nullptr;
-            }
-            p = kEnd;
-        }
-    }
-    return nullptr;
-}
-
-// Fallback top-level or unscoped key scan for top-level keys such as SchemaVersion.
-const char* FindJsonValueAnyDepth(const char* begin, const char* end, const char* key) noexcept {
-    const char* direct = FindJsonValueScoped(begin, end, key);
-    if (direct) return direct;
-    char pat[96];
-    std::snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char* p = begin;
-    while (p < end) {
-        const char* hit = std::strstr(p, pat);
-        if (!hit || hit >= end) return nullptr;
-        hit += std::strlen(pat);
-        while (hit < end && (*hit == ' ' || *hit == '\t' || *hit == '\r' || *hit == '\n')) ++hit;
-        if (hit < end && *hit == ':') {
-            ++hit;
-            while (hit < end && (*hit == ' ' || *hit == '\t' || *hit == '\r' || *hit == '\n')) ++hit;
-            return (hit < end) ? hit : nullptr;
-        }
-        p = hit;
-    }
-    return nullptr;
-}
-
-bool TryReadJsonDouble(const char* begin, const char* end, const char* key, double* outVal, bool scopedOnly = false) noexcept {
-    const char* v = scopedOnly ? FindJsonValueScoped(begin, end, key) : FindJsonValueAnyDepth(begin, end, key);
-    if (!v) return false;
-    char* endPtr = nullptr;
-    double d = std::strtod(v, &endPtr);
-    if (endPtr == v) return false;
-    *outVal = d;
-    return true;
-}
-
-bool TryReadJsonInt(const char* begin, const char* end, const char* key, int* outVal, bool scopedOnly = false) noexcept {
-    double d = 0.0;
-    if (!TryReadJsonDouble(begin, end, key, &d, scopedOnly)) return false;
-    *outVal = static_cast<int>(std::llround(d));
-    return true;
-}
-
-bool TryReadJsonBool(const char* begin, const char* end, const char* key, bool* outVal, bool scopedOnly = false) noexcept {
-    const char* v = scopedOnly ? FindJsonValueScoped(begin, end, key) : FindJsonValueAnyDepth(begin, end, key);
-    if (!v) return false;
-    if (std::strncmp(v, "true", 4) == 0) { *outVal = true; return true; }
-    if (std::strncmp(v, "false", 5) == 0) { *outVal = false; return true; }
-    return false;
-}
-
-bool TryReadJsonWStr(const char* begin, const char* end, const char* key, wchar_t* outBuf, size_t cchOut, bool scopedOnly = false) noexcept {
-    const char* v = scopedOnly ? FindJsonValueScoped(begin, end, key) : FindJsonValueAnyDepth(begin, end, key);
-    if (!v || *v != '"') return false;
-    ++v;
-    char tmp[1024];
-    size_t n = 0;
-    while (v < end && *v != '"' && n + 1 < sizeof(tmp)) {
-        if (*v == '\\' && v + 1 < end) {
-            ++v;
-            switch (*v) {
-            case 'n': tmp[n++] = '\n'; break;
-            case 'r': tmp[n++] = '\r'; break;
-            case 't': tmp[n++] = '\t'; break;
-            default: tmp[n++] = *v; break;
-            }
-            ++v;
-        } else {
-            tmp[n++] = *v++;
-        }
-    }
-    tmp[n] = '\0';
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, tmp, -1, outBuf, static_cast<int>(cchOut));
-    return wlen > 0;
-}
-
-void EscapeJsonUtf8(const wchar_t* src, char* dst, size_t maxBytes) noexcept {
-    char utf8[1024];
-    utf8[0] = '\0';
-    WideCharToMultiByte(CP_UTF8, 0, src, -1, utf8, sizeof(utf8), nullptr, nullptr);
-    size_t pos = 0;
-    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(utf8); *p && pos + 6 < maxBytes; ++p) {
-        if (*p == '\\' || *p == '"') {
-            dst[pos++] = '\\';
-            dst[pos++] = static_cast<char>(*p);
-        } else if (*p == '\n') {
-            dst[pos++] = '\\'; dst[pos++] = 'n';
-        } else if (*p == '\r') {
-            dst[pos++] = '\\'; dst[pos++] = 'r';
-        } else if (*p == '\t') {
-            dst[pos++] = '\\'; dst[pos++] = 't';
-        } else if (*p < 0x20) {
-            pos += static_cast<size_t>(std::snprintf(dst + pos, maxBytes - pos, "\\u%04x", *p));
-        } else {
-            dst[pos++] = static_cast<char>(*p);
-        }
-    }
-    dst[pos] = '\0';
-}
+using json::JsonValue;
 
 int ScaleCoord(int val, double ratio) noexcept {
     return static_cast<int>(std::llround(val * ratio));
+}
+
+int ClampInt(int v, int lo, int hi) noexcept {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+double ClampDouble(double v, double lo, double hi) noexcept {
+    if (!std::isfinite(v)) return lo;
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+void ReadBoolKey(const JsonValue& obj, const char* key, bool* dst) noexcept {
+    if (!dst) return;
+    const JsonValue* v = obj.Find(key);
+    if (v) v->TryGetBool(dst);
+}
+
+void ReadIntKey(const JsonValue& obj, const char* key, int* dst) noexcept {
+    if (!dst) return;
+    const JsonValue* v = obj.Find(key);
+    if (v) v->TryGetInt(dst);
+}
+
+void ReadDoubleKey(const JsonValue& obj, const char* key, double* dst) noexcept {
+    if (!dst) return;
+    const JsonValue* v = obj.Find(key);
+    if (v) v->TryGetDouble(dst);
+}
+
+void ReadFloatKey(const JsonValue& obj, const char* key, float* dst) noexcept {
+    if (!dst) return;
+    double d = 0.0;
+    const JsonValue* v = obj.Find(key);
+    if (v && v->TryGetDouble(&d)) *dst = static_cast<float>(d);
+}
+
+template <size_t N>
+void ReadWideKey(const JsonValue& obj, const char* key, wchar_t (&dst)[N]) noexcept {
+    const JsonValue* v = obj.Find(key);
+    if (v) v->TryGetWide(dst, N);
+}
+
+int MapScaledCol(int oldCol, double ratio) noexcept {
+    if (oldCol < 0) {
+        if (oldCol == -8) return -9;
+        if (oldCol == -17) return -19;
+        if (oldCol == -35) return -39;
+        return ScaleCoord(oldCol, ratio);
+    }
+    return ScaleCoord(oldCol, ratio);
+}
+
+int MapScaledRow(int oldRow, double ratio) noexcept {
+    if (oldRow < 0) return oldRow;
+    switch (oldRow) {
+    case 0: return 0;
+    case 9: return 10;
+    case 18: return 20;
+    case 27: return 30;
+    case 36: return 40;
+    default: return ScaleCoord(oldRow, ratio);
+    }
+}
+
+int MapScaledSpan(int oldSpan, double ratio) noexcept {
+    if (oldSpan == 8) return tokens::kCardSmallCols;
+    if (oldSpan == 17) return tokens::kCardMediumCols;
+    int scaled = ScaleCoord(oldSpan, ratio);
+    return scaled > 4 ? scaled : 4;
+}
+
+void PatchJsonWithConfig(JsonValue& doc, const AppConfig& cfg) {
+    if (!doc.IsObject()) doc = JsonValue::MakeObject();
+    doc.Set("SchemaVersion", JsonValue::MakeInt(cfg.schemaVersion));
+
+    JsonValue& gen = doc.EnsureObject("General");
+    gen.Set("AutoStart", JsonValue::MakeBool(cfg.autoStart));
+    gen.Set("PauseOnFullscreen", JsonValue::MakeBool(cfg.pauseOnFullscreen));
+    gen.Set("HideNativeTaskbar", JsonValue::MakeBool(cfg.hideNativeTaskbar));
+    gen.Set("CleanRecycleBinOnDiskClean", JsonValue::MakeBool(cfg.cleanRecycleBinOnDiskClean));
+    gen.Set("AutoCheckUpdates", JsonValue::MakeBool(cfg.autoCheckUpdates));
+    gen.Set("GlassOpacity", JsonValue::MakeNumber(cfg.glassOpacity));
+    gen.Set("FluidOrbPalette", JsonValue::FromWide(cfg.fluidOrbPalette));
+
+    JsonValue& tb = doc.EnsureObject("TopBar");
+    tb.Set("Enabled", JsonValue::MakeBool(cfg.topBarEnabled));
+    tb.Set("BrandText", JsonValue::FromWide(cfg.topBarBrandText));
+    tb.Set("Height", JsonValue::MakeInt(cfg.topBarHeight));
+    tb.Set("ReserveWorkArea", JsonValue::MakeBool(cfg.topBarReserveWorkArea));
+
+    JsonValue& dk = doc.EnsureObject("Dock");
+    dk.Set("Enabled", JsonValue::MakeBool(cfg.dockEnabled));
+    dk.Set("AutoHide", JsonValue::MakeBool(cfg.dockAutoHide));
+    dk.Set("HideNativeTaskbar", JsonValue::MakeBool(cfg.hideNativeTaskbar));
+    dk.Set("IconSize", JsonValue::MakeInt(cfg.dockIconSize));
+    dk.Set("EnableMagnification", JsonValue::MakeBool(cfg.dockEnableMagnification));
+    dk.Set("MagnificationScale", JsonValue::MakeNumber(cfg.dockMagnificationScale));
+    dk.Set("BottomMargin", JsonValue::MakeInt(cfg.dockBottomMargin));
+    dk.Set("ShowStartButton", JsonValue::MakeBool(cfg.dockShowStartButton));
+    dk.Set("ShowTrayButton", JsonValue::MakeBool(cfg.dockShowTrayButton));
+
+    JsonValue& wg = doc.EnsureObject("Widgets");
+    wg.Set("Enabled", JsonValue::MakeBool(cfg.widgetsEnabled));
+    wg.Set("Locked", JsonValue::MakeBool(cfg.widgetsLocked));
+    wg.Set("WeatherCity", JsonValue::FromWide(cfg.weatherCity));
+
+    JsonValue& wp = doc.EnsureObject("Wallpaper");
+    wp.Set("Enabled", JsonValue::MakeBool(cfg.wallpaperEnabled));
+    wp.Set("Preset", JsonValue::FromWide(cfg.wallpaperPreset));
+    wp.Set("PresetId", JsonValue::FromWide(cfg.wallpaperPreset));
+    wp.Set("Speed", JsonValue::MakeNumber(cfg.wallpaperSpeed));
+    wp.Set("Brightness", JsonValue::MakeNumber(cfg.wallpaperBrightness));
+    wp.Set("FpsLimit", JsonValue::MakeInt(cfg.wallpaperFpsLimit));
+    wp.Set("CursorInteractive", JsonValue::MakeBool(cfg.wallpaperCursorInteractive));
+    wp.Set("InteractiveMouse", JsonValue::MakeBool(cfg.wallpaperCursorInteractive));
+    wp.Set("ImagePath", JsonValue::FromWide(cfg.customImagePath));
+    wp.Set("CustomMediaPath", JsonValue::FromWide(cfg.customImagePath));
+
+    JsonValue& dz = doc.EnsureObject("DesktopZones");
+    dz.Set("EnableDesktopZones", JsonValue::MakeBool(cfg.desktopZonesEnabled));
+    dz.Set("HideNativeDesktopIcons", JsonValue::MakeBool(cfg.hideNativeDesktopIcons));
+    dz.Set("MicroGridUnitDip", JsonValue::MakeNumber(cfg.microGridUnitDip));
+    dz.Set("FluidOrbCol", JsonValue::MakeInt(cfg.fluidOrbCol));
+    dz.Set("FluidOrbRow", JsonValue::MakeInt(cfg.fluidOrbRow));
+    dz.Set("FluidOrbSpanCols", JsonValue::MakeInt(cfg.fluidOrbSpanCols));
+    dz.Set("FluidOrbSpanRows", JsonValue::MakeInt(cfg.fluidOrbSpanRows));
+
+    JsonValue& gn = doc.EnsureObject("Genie");
+    gn.Set("EnableGenieAnimation", JsonValue::MakeBool(cfg.genieEnabled));
+
+    JsonValue& api = doc.EnsureObject("LocalApi");
+    api.Set("Enabled", JsonValue::MakeBool(cfg.localApiEnabled));
+    api.Set("Port", JsonValue::MakeInt(cfg.localApiPort));
+
+    JsonValue& sc = doc.EnsureObject("SilentConsole");
+    sc.Set("Enabled", JsonValue::MakeBool(cfg.silentConsoleEnabled));
+}
+
+bool ScaleV4RichSectionsInDom(JsonValue& doc, double ratio) noexcept {
+    bool touched = false;
+    if (JsonValue* wg = doc.Find("Widgets")) {
+        if (JsonValue* cards = wg->Find("Cards")) {
+            if (cards->IsArray()) {
+                for (auto& c : cards->arrVal) {
+                    if (!c.IsObject()) continue;
+                    int col = 0, row = 0, sc = 9, sr = 9;
+                    if (c.Find("Col") && c.Find("Col")->TryGetInt(&col)) {
+                        c.Set("Col", JsonValue::MakeInt(MapScaledCol(col, ratio)));
+                    }
+                    if (c.Find("Row") && c.Find("Row")->TryGetInt(&row)) {
+                        c.Set("Row", JsonValue::MakeInt(MapScaledRow(row, ratio)));
+                    }
+                    if (c.Find("SpanCols") && c.Find("SpanCols")->TryGetInt(&sc)) {
+                        sc = MapScaledSpan(sc, ratio);
+                        c.Set("SpanCols", JsonValue::MakeInt(sc));
+                        c.Set("Width", JsonValue::MakeNumber(std::round(sc * tokens::kGridU)));
+                    }
+                    if (c.Find("SpanRows") && c.Find("SpanRows")->TryGetInt(&sr)) {
+                        sr = MapScaledSpan(sr, ratio);
+                        c.Set("SpanRows", JsonValue::MakeInt(sr));
+                        c.Set("Height", JsonValue::MakeNumber(std::round(sr * tokens::kGridU)));
+                    }
+                    touched = true;
+                }
+            }
+        }
+    }
+
+    if (JsonValue* dz = doc.Find("DesktopZones")) {
+        if (JsonValue* fcs = dz->Find("FileCards")) {
+            if (fcs->IsArray()) {
+                for (auto& fc : fcs->arrVal) {
+                    if (!fc.IsObject()) continue;
+                    int col = 0, row = 0, sc = 9, sr = 9;
+                    if (fc.Find("Col") && fc.Find("Col")->TryGetInt(&col))
+                        fc.Set("Col", JsonValue::MakeInt(MapScaledCol(col, ratio)));
+                    if (fc.Find("Row") && fc.Find("Row")->TryGetInt(&row))
+                        fc.Set("Row", JsonValue::MakeInt(MapScaledRow(row, ratio)));
+                    if (fc.Find("SpanCols") && fc.Find("SpanCols")->TryGetInt(&sc))
+                        fc.Set("SpanCols", JsonValue::MakeInt(MapScaledSpan(sc, ratio)));
+                    if (fc.Find("SpanRows") && fc.Find("SpanRows")->TryGetInt(&sr))
+                        fc.Set("SpanRows", JsonValue::MakeInt(MapScaledSpan(sr, ratio)));
+                    touched = true;
+                }
+            }
+        }
+        if (JsonValue* posMap = dz->Find("IconGridPositions")) {
+            if (posMap->IsObject()) {
+                for (auto& kv : posMap->objVal) {
+                    if (!kv.second.IsObject()) continue;
+                    int col = 0, row = 0;
+                    if (kv.second.Find("Col") && kv.second.Find("Col")->TryGetInt(&col))
+                        kv.second.Set("Col", JsonValue::MakeInt(ScaleCoord(col, ratio)));
+                    if (kv.second.Find("Row") && kv.second.Find("Row")->TryGetInt(&row))
+                        kv.second.Set("Row", JsonValue::MakeInt(ScaleCoord(row, ratio)));
+                    touched = true;
+                }
+            }
+        }
+    }
+    return touched;
 }
 
 } // namespace
@@ -308,70 +271,23 @@ bool SaveConfig(const AppConfig& cfg, const wchar_t* overrideDir) noexcept {
     } else if (!GetConfigDirectory(dir, MAX_PATH)) {
         return false;
     }
+
     wchar_t path[MAX_PATH];
     std::swprintf(path, MAX_PATH, L"%s\\config.json", dir);
 
-    char presetUtf8[128];
-    char imgUtf8[1024];
-    EscapeJsonUtf8(cfg.wallpaperPreset, presetUtf8, sizeof(presetUtf8));
-    EscapeJsonUtf8(cfg.customImagePath, imgUtf8, sizeof(imgUtf8));
+    // Lossless merge: load existing JSON DOM if present so C# rich sections (PinnedApps, Cards, FileCards, IconGridPositions, Hotkeys, NotesSync, MagicWidgets) stay intact!
+    JsonValue doc;
+    bool notFound = false;
+    if (!json::ReadJsonFile(path, &doc, &notFound)) {
+        if (!notFound) {
+            // Preserve unreadable / locked / non-empty corrupted config rather than blindly clobbering user data
+            return false;
+        }
+        doc = JsonValue::MakeObject();
+    }
 
-    char json[4096];
-    int len = std::snprintf(json, sizeof(json),
-        "{\n"
-        "  \"SchemaVersion\": %d,\n"
-        "  \"Dock\": {\n"
-        "    \"Enabled\": %s,\n"
-        "    \"AutoHide\": %s,\n"
-        "    \"HideNativeTaskbar\": %s,\n"
-        "    \"EnableMagnification\": %s,\n"
-        "    \"MagnificationScale\": %.2f\n"
-        "  },\n"
-        "  \"TopBar\": {\n"
-        "    \"Enabled\": %s\n"
-        "  },\n"
-        "  \"Widgets\": {\n"
-        "    \"Enabled\": %s\n"
-        "  },\n"
-        "  \"Wallpaper\": {\n"
-        "    \"Enabled\": %s,\n"
-        "    \"Preset\": \"%s\",\n"
-        "    \"Speed\": %.2f,\n"
-        "    \"Brightness\": %.2f,\n"
-        "    \"FpsLimit\": %d,\n"
-        "    \"CursorInteractive\": %s,\n"
-        "    \"ImagePath\": \"%s\"\n"
-        "  },\n"
-        "  \"DesktopZones\": {\n"
-        "    \"MicroGridUnitDip\": %.2f,\n"
-        "    \"FluidOrbCol\": %d,\n"
-        "    \"FluidOrbRow\": %d,\n"
-        "    \"FluidOrbSpanCols\": %d,\n"
-        "    \"FluidOrbSpanRows\": %d\n"
-        "  }\n"
-        "}\n",
-        cfg.schemaVersion,
-        cfg.dockEnabled ? "true" : "false",
-        cfg.dockAutoHide ? "true" : "false",
-        cfg.hideNativeTaskbar ? "true" : "false",
-        cfg.dockEnableMagnification ? "true" : "false",
-        cfg.dockMagnificationScale,
-        cfg.topBarEnabled ? "true" : "false",
-        cfg.widgetsEnabled ? "true" : "false",
-        cfg.wallpaperEnabled ? "true" : "false",
-        presetUtf8,
-        cfg.wallpaperSpeed,
-        cfg.wallpaperBrightness,
-        cfg.wallpaperFpsLimit,
-        cfg.wallpaperCursorInteractive ? "true" : "false",
-        imgUtf8,
-        cfg.microGridUnitDip,
-        cfg.fluidOrbCol,
-        cfg.fluidOrbRow,
-        cfg.fluidOrbSpanCols,
-        cfg.fluidOrbSpanRows);
-    if (len <= 0 || len >= static_cast<int>(sizeof(json))) return false;
-    return WriteFileUtf8Atomic(path, json, static_cast<size_t>(len));
+    PatchJsonWithConfig(doc, cfg);
+    return json::WriteJsonFileAtomic(path, doc, 2);
 }
 
 bool MigrateLegacyJsonInDir(const wchar_t* dirPath, AppConfig* outCfg, bool* outBackupCreated) noexcept {
@@ -382,83 +298,113 @@ bool MigrateLegacyJsonInDir(const wchar_t* dirPath, AppConfig* outCfg, bool* out
     wchar_t cfgPath[MAX_PATH];
     std::swprintf(cfgPath, MAX_PATH, L"%s\\config.json", dirPath);
 
-    char* raw = nullptr;
-    size_t len = 0;
-    ReadStatus rs = ReadFileUtf8Dynamic(cfgPath, &raw, &len);
-    if (rs == ReadStatus::NotFound) {
-        SaveConfig(*outCfg, dirPath);
-        return true;
-    }
-    if (rs != ReadStatus::Ok || !raw) {
-        // NEVER overwrite an existing config on transient sharing lock or unexpected read error
+    JsonValue doc;
+    bool notFound = false;
+    if (!json::ReadJsonFile(cfgPath, &doc, &notFound)) {
+        if (notFound) {
+            SaveConfig(*outCfg, dirPath);
+            return true;
+        }
         return false;
     }
-
-    const char* begin = raw;
-    const char* end = raw + len;
+    if (!doc.IsObject()) return false;
 
     int schema = 0;
-    bool hasSchema = TryReadJsonInt(begin, end, "SchemaVersion", &schema, true);
-    if (!hasSchema) schema = 4;
+    if (const JsonValue* sv = doc.Find("SchemaVersion"); !sv || !sv->TryGetInt(&schema)) {
+        schema = 4;
+    }
 
-    const char* s = nullptr;
-    const char* e = nullptr;
-    if (FindJsonObjectSpan(begin, end, "Dock", &s, &e)) {
-        TryReadJsonBool(s, e, "Enabled", &outCfg->dockEnabled, true);
-        TryReadJsonBool(s, e, "AutoHide", &outCfg->dockAutoHide, true);
-        TryReadJsonBool(s, e, "HideNativeTaskbar", &outCfg->hideNativeTaskbar, true);
-        TryReadJsonBool(s, e, "EnableMagnification", &outCfg->dockEnableMagnification, true);
+    if (const JsonValue* gen = doc.Find("General"); gen && gen->IsObject()) {
+        ReadBoolKey(*gen, "AutoStart", &outCfg->autoStart);
+        ReadBoolKey(*gen, "PauseOnFullscreen", &outCfg->pauseOnFullscreen);
+        ReadBoolKey(*gen, "HideNativeTaskbar", &outCfg->hideNativeTaskbar);
+        ReadBoolKey(*gen, "HideWindowsTaskbar", &outCfg->hideNativeTaskbar);
+        ReadBoolKey(*gen, "CleanRecycleBinOnDiskClean", &outCfg->cleanRecycleBinOnDiskClean);
+        ReadBoolKey(*gen, "AutoCheckUpdates", &outCfg->autoCheckUpdates);
+        double op = outCfg->glassOpacity;
+        ReadDoubleKey(*gen, "GlassOpacity", &op);
+        outCfg->glassOpacity = ClampDouble(op, 0.45, 0.95);
+        ReadWideKey(*gen, "FluidOrbPalette", outCfg->fluidOrbPalette);
+    }
+
+    if (const JsonValue* tb = doc.Find("TopBar"); tb && tb->IsObject()) {
+        ReadBoolKey(*tb, "Enabled", &outCfg->topBarEnabled);
+        ReadWideKey(*tb, "BrandText", outCfg->topBarBrandText);
+        ReadIntKey(*tb, "Height", &outCfg->topBarHeight);
+        outCfg->topBarHeight = ClampInt(outCfg->topBarHeight, 26, 48);
+        ReadBoolKey(*tb, "ReserveWorkArea", &outCfg->topBarReserveWorkArea);
+    }
+
+    if (const JsonValue* dk = doc.Find("Dock"); dk && dk->IsObject()) {
+        ReadBoolKey(*dk, "Enabled", &outCfg->dockEnabled);
+        ReadBoolKey(*dk, "AutoHide", &outCfg->dockAutoHide);
+        ReadBoolKey(*dk, "HideNativeTaskbar", &outCfg->hideNativeTaskbar);
+        ReadIntKey(*dk, "IconSize", &outCfg->dockIconSize);
+        outCfg->dockIconSize = ClampInt(outCfg->dockIconSize, 32, 72);
+        ReadBoolKey(*dk, "EnableMagnification", &outCfg->dockEnableMagnification);
         double mag = outCfg->dockMagnificationScale;
-        if (TryReadJsonDouble(s, e, "MagnificationScale", &mag, true)) {
-            if (mag < 1.10) mag = 1.10;
-            if (mag > 1.35) mag = 1.35;
-            outCfg->dockMagnificationScale = static_cast<float>(mag);
-        }
+        ReadDoubleKey(*dk, "MagnificationScale", &mag);
+        outCfg->dockMagnificationScale = static_cast<float>(ClampDouble(mag, 1.10, 1.35));
+        ReadIntKey(*dk, "BottomMargin", &outCfg->dockBottomMargin);
+        outCfg->dockBottomMargin = ClampInt(outCfg->dockBottomMargin, 4, 24);
+        ReadBoolKey(*dk, "ShowStartButton", &outCfg->dockShowStartButton);
+        ReadBoolKey(*dk, "ShowTrayButton", &outCfg->dockShowTrayButton);
     }
-    if (FindJsonObjectSpan(begin, end, "General", &s, &e)) {
-        TryReadJsonBool(s, e, "HideWindowsTaskbar", &outCfg->hideNativeTaskbar, true);
+
+    if (const JsonValue* wg = doc.Find("Widgets"); wg && wg->IsObject()) {
+        ReadBoolKey(*wg, "Enabled", &outCfg->widgetsEnabled);
+        ReadBoolKey(*wg, "Locked", &outCfg->widgetsLocked);
+        ReadWideKey(*wg, "WeatherCity", outCfg->weatherCity);
     }
-    if (FindJsonObjectSpan(begin, end, "TopBar", &s, &e)) {
-        TryReadJsonBool(s, e, "Enabled", &outCfg->topBarEnabled, true);
+
+    if (const JsonValue* wp = doc.Find("Wallpaper"); wp && wp->IsObject()) {
+        ReadBoolKey(*wp, "Enabled", &outCfg->wallpaperEnabled);
+        ReadWideKey(*wp, "PresetId", outCfg->wallpaperPreset);
+        ReadWideKey(*wp, "Preset", outCfg->wallpaperPreset);
+        ReadWideKey(*wp, "CustomMediaPath", outCfg->customImagePath);
+        ReadWideKey(*wp, "ImagePath", outCfg->customImagePath);
+        ReadFloatKey(*wp, "Speed", &outCfg->wallpaperSpeed);
+        outCfg->wallpaperSpeed = static_cast<float>(ClampDouble(outCfg->wallpaperSpeed, 0.1, 2.5));
+        ReadFloatKey(*wp, "Brightness", &outCfg->wallpaperBrightness);
+        outCfg->wallpaperBrightness = static_cast<float>(ClampDouble(outCfg->wallpaperBrightness, 0.2, 1.5));
+        ReadIntKey(*wp, "FpsLimit", &outCfg->wallpaperFpsLimit);
+        outCfg->wallpaperFpsLimit = ClampInt(outCfg->wallpaperFpsLimit, 15, 120);
+        ReadBoolKey(*wp, "InteractiveMouse", &outCfg->wallpaperCursorInteractive);
+        ReadBoolKey(*wp, "CursorInteractive", &outCfg->wallpaperCursorInteractive);
     }
-    if (FindJsonObjectSpan(begin, end, "Widgets", &s, &e)) {
-        TryReadJsonBool(s, e, "Enabled", &outCfg->widgetsEnabled, true);
+
+    if (const JsonValue* gn = doc.Find("Genie"); gn && gn->IsObject()) {
+        ReadBoolKey(*gn, "EnableGenieAnimation", &outCfg->genieEnabled);
     }
-    if (FindJsonObjectSpan(begin, end, "Wallpaper", &s, &e)) {
-        TryReadJsonBool(s, e, "Enabled", &outCfg->wallpaperEnabled, true);
-        TryReadJsonWStr(s, e, "Preset", outCfg->wallpaperPreset, _countof(outCfg->wallpaperPreset), true);
-        TryReadJsonWStr(s, e, "PresetId", outCfg->wallpaperPreset, _countof(outCfg->wallpaperPreset), true);
-        TryReadJsonWStr(s, e, "ImagePath", outCfg->customImagePath, _countof(outCfg->customImagePath), true);
-        TryReadJsonWStr(s, e, "CustomMediaPath", outCfg->customImagePath, _countof(outCfg->customImagePath), true);
-        double spd = 1.0, br = 1.0;
-        if (TryReadJsonDouble(s, e, "Speed", &spd, true)) outCfg->wallpaperSpeed = static_cast<float>(spd);
-        if (TryReadJsonDouble(s, e, "Brightness", &br, true)) outCfg->wallpaperBrightness = static_cast<float>(br);
-        TryReadJsonInt(s, e, "FpsLimit", &outCfg->wallpaperFpsLimit, true);
-        TryReadJsonBool(s, e, "CursorInteractive", &outCfg->wallpaperCursorInteractive, true);
+    if (const JsonValue* api = doc.Find("LocalApi"); api && api->IsObject()) {
+        ReadBoolKey(*api, "Enabled", &outCfg->localApiEnabled);
+        ReadIntKey(*api, "Port", &outCfg->localApiPort);
+        outCfg->localApiPort = ClampInt(outCfg->localApiPort, 1024, 65535);
+    }
+    if (const JsonValue* sc = doc.Find("SilentConsole"); sc && sc->IsObject()) {
+        ReadBoolKey(*sc, "Enabled", &outCfg->silentConsoleEnabled);
     }
 
     double u = (schema >= 5) ? 16.0 : 17.35;
-    if (FindJsonObjectSpan(begin, end, "DesktopZones", &s, &e)) {
-        TryReadJsonDouble(s, e, "MicroGridUnitDip", &u, true);
-        TryReadJsonInt(s, e, "FluidOrbCol", &outCfg->fluidOrbCol, true);
-        TryReadJsonInt(s, e, "FluidOrbRow", &outCfg->fluidOrbRow, true);
-        int fsc = (schema < 5) ? 8 : 9;
-        int fsr = (schema < 5) ? 8 : 9;
-        TryReadJsonInt(s, e, "FluidOrbSpanCols", &fsc, true);
-        TryReadJsonInt(s, e, "FluidOrbSpanRows", &fsr, true);
+    if (const JsonValue* dz = doc.Find("DesktopZones"); dz && dz->IsObject()) {
+        ReadBoolKey(*dz, "EnableDesktopZones", &outCfg->desktopZonesEnabled);
+        ReadBoolKey(*dz, "HideNativeDesktopIcons", &outCfg->hideNativeDesktopIcons);
+        ReadDoubleKey(*dz, "MicroGridUnitDip", &u);
+        ReadIntKey(*dz, "FluidOrbCol", &outCfg->fluidOrbCol);
+        ReadIntKey(*dz, "FluidOrbRow", &outCfg->fluidOrbRow);
+        int fsc = (schema < 5) ? 8 : tokens::kCardSmallCols;
+        int fsr = (schema < 5) ? 8 : tokens::kCardSmallRows;
+        ReadIntKey(*dz, "FluidOrbSpanCols", &fsc);
+        ReadIntKey(*dz, "FluidOrbSpanRows", &fsr);
         outCfg->fluidOrbSpanCols = fsc;
         outCfg->fluidOrbSpanRows = fsr;
     } else {
-        outCfg->fluidOrbSpanCols = (schema < 5) ? 8 : 9;
-        outCfg->fluidOrbSpanRows = (schema < 5) ? 8 : 9;
+        outCfg->fluidOrbSpanCols = (schema < 5) ? 8 : tokens::kCardSmallCols;
+        outCfg->fluidOrbSpanRows = (schema < 5) ? 8 : tokens::kCardSmallRows;
     }
     outCfg->microGridUnitDip = u;
 
-    // Preserve rich full C# DesktopZones/PinnedApps configs without destructive overwrite
-    bool hasRichSections = (std::strstr(raw, "\"PinnedApps\"") != nullptr) ||
-                           (std::strstr(raw, "\"IconGridPositions\"") != nullptr);
-
-    if (schema < 5 || std::fabs(outCfg->microGridUnitDip - 16.0) > 0.2) {
+    if (schema < 5 || std::fabs(outCfg->microGridUnitDip - tokens::kGridU) > 0.2) {
         wchar_t bakPath[MAX_PATH];
         std::swprintf(bakPath, MAX_PATH, L"%s\\config.v2.bak.json", dirPath);
         if (GetFileAttributesW(bakPath) == INVALID_FILE_ATTRIBUTES) {
@@ -468,26 +414,20 @@ bool MigrateLegacyJsonInDir(const wchar_t* dirPath, AppConfig* outCfg, bool* out
         }
         double oldU = (outCfg->microGridUnitDip >= 10.0 && outCfg->microGridUnitDip <= 32.0)
             ? outCfg->microGridUnitDip : 17.35;
-        double ratio = oldU / 16.0;
-        auto mapSpan = [&](int span) noexcept -> int {
-            if (span == 8) return 9;
-            if (span == 17) return 19;
-            int scaled = ScaleCoord(span, ratio);
-            return scaled > 1 ? scaled : 1;
-        };
-        outCfg->fluidOrbCol = ScaleCoord(outCfg->fluidOrbCol, ratio);
-        outCfg->fluidOrbRow = ScaleCoord(outCfg->fluidOrbRow, ratio);
-        outCfg->fluidOrbSpanCols = mapSpan(outCfg->fluidOrbSpanCols);
-        outCfg->fluidOrbSpanRows = mapSpan(outCfg->fluidOrbSpanRows);
+        double ratio = oldU / tokens::kGridU;
+        outCfg->fluidOrbCol = MapScaledCol(outCfg->fluidOrbCol, ratio);
+        outCfg->fluidOrbRow = MapScaledRow(outCfg->fluidOrbRow, ratio);
+        outCfg->fluidOrbSpanCols = MapScaledSpan(outCfg->fluidOrbSpanCols, ratio);
+        outCfg->fluidOrbSpanRows = MapScaledSpan(outCfg->fluidOrbSpanRows, ratio);
         outCfg->microGridUnitDip = tokens::kGridU;
         outCfg->schemaVersion = tokens::kConfigSchemaVersion;
         outCfg->fluidOrbMovedByMigration = true;
-        if (!hasRichSections) {
-            SaveConfig(*outCfg, dirPath);
-        }
+
+        ScaleV4RichSectionsInDom(doc, ratio);
+        PatchJsonWithConfig(doc, *outCfg);
+        json::WriteJsonFileAtomic(cfgPath, doc, 2);
     }
 
-    HeapFree(GetProcessHeap(), 0, raw);
     return true;
 }
 
