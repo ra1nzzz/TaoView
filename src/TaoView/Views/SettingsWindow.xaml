@@ -110,7 +110,7 @@
                                 <RadioButton x:Name="NavWallpaper" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Wallpaper">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <controls:MorphIcon IconName="Play" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
-                                        <TextBlock Text="动态流体壁纸" VerticalAlignment="Center" />
+                                        <TextBlock Text="动态壁纸" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
                                 <RadioButton x:Name="NavHotkeys" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Hotkeys">
@@ -215,6 +215,7 @@
                                                 <ComboBoxItem Content="深空星云 (Nebula)" Tag="nebula" />
                                                 <ComboBoxItem Content="翡翠秘境 (Emerald)" Tag="emerald" />
                                                 <ComboBoxItem Content="炽焰流光 (RareFlare)" Tag="rareflare" />
+                                                <ComboBoxItem Content="随心随机 (Random)" Tag="random" />
                                             </ComboBox>
                                         </DockPanel>
                                     </StackPanel>
@@ -737,23 +738,44 @@
                             <StackPanel x:Name="TabWallpaper" Visibility="Collapsed">
                                 <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
                                     <StackPanel>
-                                        <DockPanel Margin="0,4" ToolTip="动态流体桌面壁纸，全屏时自动暂停">
+                                        <DockPanel Margin="0,4" ToolTip="OLED 动态丝带 / WebGL 流体桌面壁纸，锁屏与全屏时自动暂停">
                                             <CheckBox x:Name="ChkWallpaperEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="ChkWallpaperEnabled_Click" />
-                                            <TextBlock Text="启用动态流体壁纸" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="启用动态壁纸" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <StackPanel x:Name="PanelWallpaperOptions">
                                             <Border Height="1" Background="#16FFFFFF" Margin="0,12" />
                                             <StackPanel x:Name="PanelWallpaperFluidOnly">
                                                 <DockPanel Margin="0,8">
+                                                    <TextBlock Text="壁纸样式" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                    <ComboBox x:Name="CmbWallpaperPreset" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbWallpaperPreset_SelectionChanged">
+                                                        <ComboBoxItem Content="Orbit Wave · OLED 动态丝带" Tag="orbit-wave" />
+                                                        <ComboBoxItem Content="流体极光 · WebGL 流体" Tag="webgl-fluid" />
+                                                    </ComboBox>
+                                                </DockPanel>
+                                                <DockPanel Margin="0,8" ToolTip="与 TaoView 全局主题及流光球色板实时同步">
                                                     <TextBlock Text="色彩主题" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
                                                     <ComboBox x:Name="CmbWallpaperPalette" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbWallpaperPalette_SelectionChanged">
                                                         <ComboBoxItem Content="极光蓝青 (Aurora)" Tag="aurora" />
                                                         <ComboBoxItem Content="深空星云 (Nebula)" Tag="nebula" />
                                                         <ComboBoxItem Content="翡翠秘境 (Emerald)" Tag="emerald" />
                                                         <ComboBoxItem Content="炽焰流光 (RareFlare)" Tag="rareflare" />
+                                                        <ComboBoxItem Content="随心随机 (Random)" Tag="random" />
                                                     </ComboBox>
                                                 </DockPanel>
-                                                <DockPanel Margin="0,8"><CheckBox x:Name="ChkWpMouse" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveWallpaper_Click" /><TextBlock Text="鼠标涟漪交互" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
+                                                <DockPanel Margin="0,8" ToolTip="开启后鼠标移动会对丝带或流体产生引力扰动（默认关闭）">
+                                                    <CheckBox x:Name="ChkWpMouse" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveWallpaper_Click" />
+                                                    <TextBlock Text="鼠标引力扰动" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                </DockPanel>
+                                                <DockPanel Margin="0,8">
+                                                    <TextBlock x:Name="LblWpSpeed" DockPanel.Dock="Right" Text="1.0x" Width="48" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                                                    <TextBlock Text="动画速度" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                    <Slider x:Name="SldWpSpeed" Minimum="0.10" Maximum="2.50" TickFrequency="0.10" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldWallpaper_ValueChanged" />
+                                                </DockPanel>
+                                                <DockPanel Margin="0,8">
+                                                    <TextBlock x:Name="LblWpRenderScale" DockPanel.Dock="Right" Text="1.00x" Width="48" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                                                    <TextBlock Text="渲染倍率" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                    <Slider x:Name="SldWpRenderScale" Minimum="0.50" Maximum="1.00" IsSnapToTickEnabled="True" TickFrequency="0.10" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldWallpaper_ValueChanged" />
+                                                </DockPanel>
                                             </StackPanel>
                                             <DockPanel Margin="0,8">
                                                 <TextBlock x:Name="LblWpBrightness" DockPanel.Dock="Right" Text="100%" Width="48" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
@@ -763,7 +785,7 @@
                                             <DockPanel Margin="0,8">
                                                 <TextBlock x:Name="LblWpFps" DockPanel.Dock="Right" Text="60 FPS" Width="54" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
                                                 <TextBlock Text="帧率上限" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                                <Slider x:Name="SldWpFps" Minimum="24" Maximum="60" IsSnapToTickEnabled="True" TickFrequency="6" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldWallpaper_ValueChanged" />
+                                                <Slider x:Name="SldWpFps" Minimum="24" Maximum="120" IsSnapToTickEnabled="True" TickFrequency="6" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldWallpaper_ValueChanged" />
                                             </DockPanel>
                                         </StackPanel>
                                     </StackPanel>
@@ -772,10 +794,10 @@
                                 <Border x:Name="PanelWallpaperMediaCard" Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
                                     <StackPanel>
                                         <TextBlock Text="本地壁纸" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" Margin="0,0,0,8" ToolTip="支持 MP4 / WebM / 图片" />
-                                        <TextBlock x:Name="LblCustomMediaPath" Text="内置流体壁纸" FontSize="12" Foreground="#73FFFFFF" TextTrimming="CharacterEllipsis" Margin="0,0,0,10" />
+                                        <TextBlock x:Name="LblCustomMediaPath" Text="内置壁纸: Orbit Wave (OLED 动态丝带)" FontSize="12" Foreground="#73FFFFFF" TextTrimming="CharacterEllipsis" Margin="0,0,0,10" />
                                         <StackPanel Orientation="Horizontal">
                                             <Button Content="选择本地文件..." Style="{StaticResource TaoGlassButtonStyle}" Click="PickWallpaperMedia_Click" />
-                                            <Button x:Name="BtnUseWebGlFluid" Content="切回流体壁纸" Style="{StaticResource TaoGlassButtonStyle}" Margin="10,0,0,0" Click="UseWebGlFluid_Click" />
+                                            <Button x:Name="BtnUseWebGlFluid" Content="切回内置壁纸" Style="{StaticResource TaoGlassButtonStyle}" Margin="10,0,0,0" Click="UseWebGlFluid_Click" />
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
@@ -845,7 +867,7 @@
                                         </StackPanel>
 
                                         <StackPanel Grid.Column="2" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="14,0,0,0">
-                                            <controls:FluidOrbControl x:Name="AboutFluidOrb" Width="68" Height="68" IsAnimating="False" Cursor="Hand" MouseLeftButtonUp="AboutFluidOrb_Click" ToolTip="点击切换流光色板" />
+                                            <controls:FluidOrbControl x:Name="AboutFluidOrb" Width="68" Height="68" IsAnimating="False" Cursor="Hand" MouseLeftButtonUp="AboutFluidOrb_Click" ToolTip="点击随机切换 Orbit Wave 动态壁纸与随机配色" />
                                             <TextBlock Text="流光球" FontSize="10.5" Foreground="#73FFFFFF" HorizontalAlignment="Center" Margin="0,6,0,0" />
                                         </StackPanel>
                                     </Grid>

@@ -166,7 +166,7 @@ public partial class SettingsWindow : Window
             SettingsTab.MagicWidgets => (NavMagicWidgets, "魔法面板", TabMagicWidgets),
             SettingsTab.DesktopZones => (NavZones, "图标网格与收纳", TabDesktopZones),
             SettingsTab.Genie => (NavGenie, "窗口收放动画", TabGenie),
-            SettingsTab.Wallpaper => (NavWallpaper, "动态流体壁纸", TabWallpaper),
+            SettingsTab.Wallpaper => (NavWallpaper, "动态壁纸", TabWallpaper),
             SettingsTab.Hotkeys => (NavHotkeys, "快捷键管理", TabHotkeys),
             SettingsTab.About => (NavAbout, "运行状态与关于", TabAbout),
             _ => (NavGeneral, "常规与启动", TabGeneral)
@@ -247,6 +247,7 @@ public partial class SettingsWindow : Window
             SldGlassOpacity.Value = Math.Clamp(cfg.General.GlassOpacity, 0.45, 0.95);
             LblGlassOpacity.Text = $"{cfg.General.GlassOpacity * 100:0}%";
             SelectComboByTag(CmbOrbPalette, cfg.General.FluidOrbPalette);
+            AboutFluidOrb.CustomPaletteSpec = cfg.General.CustomPaletteSpec;
             AboutFluidOrb.Palette = cfg.General.FluidOrbPalette;
 
             // TopBar
@@ -324,15 +325,23 @@ public partial class SettingsWindow : Window
 
             // Wallpaper
             ChkWallpaperEnabled.IsChecked = cfg.Wallpaper.Enabled;
-            SelectComboByTag(CmbWallpaperPalette, cfg.Wallpaper.Palette);
+            string activePreset = WallpaperPresets.Normalize(cfg.Wallpaper.PresetId);
+            SelectComboByTag(CmbWallpaperPreset, activePreset == WallpaperPresets.Custom ? WallpaperPresets.OrbitWave : activePreset);
+            SelectComboByTag(CmbWallpaperPalette, TaoThemeTokens.NormalizePaletteKey(cfg.General.FluidOrbPalette));
             ChkWpMouse.IsChecked = cfg.Wallpaper.InteractiveMouse;
+            SldWpSpeed.Value = Math.Clamp(cfg.Wallpaper.Speed, 0.10, 2.50);
+            LblWpSpeed.Text = $"{cfg.Wallpaper.Speed:0.0}x";
+            SldWpRenderScale.Value = Math.Clamp(cfg.Wallpaper.RenderScale, 0.50, 1.00);
+            LblWpRenderScale.Text = $"{cfg.Wallpaper.RenderScale:0.00}x";
             SldWpBrightness.Value = Math.Clamp(cfg.Wallpaper.Brightness, 0.30, 1.30);
             LblWpBrightness.Text = $"{cfg.Wallpaper.Brightness * 100:0}%";
-            SldWpFps.Value = Math.Clamp(cfg.Wallpaper.FpsLimit, 24, 60);
+            SldWpFps.Value = Math.Clamp(cfg.Wallpaper.FpsLimit, 24, 120);
             LblWpFps.Text = $"{cfg.Wallpaper.FpsLimit} FPS";
-            LblCustomMediaPath.Text = cfg.Wallpaper.PresetId == "custom" && !string.IsNullOrEmpty(cfg.Wallpaper.CustomMediaPath)
+            LblCustomMediaPath.Text = activePreset == WallpaperPresets.Custom && !string.IsNullOrEmpty(cfg.Wallpaper.CustomMediaPath)
                 ? $"本地壁纸: {cfg.Wallpaper.CustomMediaPath}"
-                : "内置流体壁纸";
+                : activePreset == WallpaperPresets.WebGlFluid
+                    ? "内置壁纸: 流体极光 (WebGL)"
+                    : "内置壁纸: Orbit Wave (OLED 动态丝带)";
 
             SyncConditionalPanels(cfg);
         }
@@ -692,22 +701,45 @@ public partial class SettingsWindow : Window
         if (_isBinding || !IsLoaded) return;
         if (CmbOrbPalette.SelectedItem is ComboBoxItem item && item.Tag is string palette)
         {
-            AboutFluidOrb.Palette = palette;
-            _services.Config.Update(c =>
-            {
-                c.General.FluidOrbPalette = palette;
-                c.Wallpaper.Palette = palette;
-            });
+            ApplyPaletteSelection(palette);
         }
     }
 
     private void AboutFluidOrb_Click(object sender, MouseButtonEventArgs e)
     {
-        string next = AboutFluidOrb.CyclePalette();
+        var (palKey, spec, _) = AboutFluidOrb.RandomizePalette();
         _services.Config.Update(c =>
         {
-            c.General.FluidOrbPalette = next;
-            c.Wallpaper.Palette = next;
+            c.General.FluidOrbPalette = palKey;
+            c.General.CustomPaletteSpec = spec;
+            c.Wallpaper.Palette = palKey;
+            c.Wallpaper.Enabled = true;
+            c.Wallpaper.PresetId = WallpaperPresets.OrbitWave;
+            c.Wallpaper.CustomMediaPath = null;
+        });
+    }
+
+    private void ApplyPaletteSelection(string palette)
+    {
+        if (string.Equals(palette, "random", StringComparison.OrdinalIgnoreCase))
+        {
+            var (palKey, spec, _) = AboutFluidOrb.RandomizePalette();
+            _services.Config.Update(c =>
+            {
+                c.General.FluidOrbPalette = palKey;
+                c.General.CustomPaletteSpec = spec;
+                c.Wallpaper.Palette = palKey;
+            });
+            return;
+        }
+
+        AboutFluidOrb.CustomPaletteSpec = null;
+        AboutFluidOrb.Palette = palette;
+        _services.Config.Update(c =>
+        {
+            c.General.FluidOrbPalette = palette;
+            c.General.CustomPaletteSpec = null;
+            c.Wallpaper.Palette = palette;
         });
     }
 
@@ -1385,17 +1417,51 @@ public partial class SettingsWindow : Window
         _services.Config.Update(c => c.Wallpaper.InteractiveMouse = ChkWpMouse.IsChecked == true);
     }
 
+    private void CmbWallpaperPreset_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        if (CmbWallpaperPreset.SelectedItem is ComboBoxItem item && item.Tag is string preset)
+        {
+            string normalized = WallpaperPresets.Normalize(preset);
+            _services.Config.Update(c =>
+            {
+                c.Wallpaper.PresetId = normalized;
+                if (normalized != WallpaperPresets.Custom)
+                {
+                    c.Wallpaper.CustomMediaPath = null;
+                }
+            });
+        }
+    }
+
     private void CmbWallpaperPalette_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_isBinding || !IsLoaded) return;
         if (CmbWallpaperPalette.SelectedItem is ComboBoxItem item && item.Tag is string palette)
         {
+            if (string.Equals(palette, "random", StringComparison.OrdinalIgnoreCase))
+            {
+                var (palKey, spec, _) = AboutFluidOrb.RandomizePalette();
+                _services.Config.Update(c =>
+                {
+                    if (c.Wallpaper.PresetId == WallpaperPresets.Custom)
+                        c.Wallpaper.PresetId = WallpaperPresets.OrbitWave;
+                    c.Wallpaper.Palette = palKey;
+                    c.General.FluidOrbPalette = palKey;
+                    c.General.CustomPaletteSpec = spec;
+                });
+                return;
+            }
+
+            AboutFluidOrb.CustomPaletteSpec = null;
             AboutFluidOrb.Palette = palette;
             _services.Config.Update(c =>
             {
-                c.Wallpaper.PresetId = "webgl-fluid";
+                if (c.Wallpaper.PresetId == WallpaperPresets.Custom)
+                    c.Wallpaper.PresetId = WallpaperPresets.OrbitWave;
                 c.Wallpaper.Palette = palette;
                 c.General.FluidOrbPalette = palette;
+                c.General.CustomPaletteSpec = null;
             });
         }
     }
@@ -1404,12 +1470,18 @@ public partial class SettingsWindow : Window
     {
         if (_isBinding || !IsLoaded) return;
         double br = Math.Round(SldWpBrightness.Value, 2);
+        double speed = Math.Round(SldWpSpeed.Value, 2);
+        double scale = Math.Round(SldWpRenderScale.Value, 2);
         int fps = (int)Math.Round(SldWpFps.Value);
         LblWpBrightness.Text = $"{br * 100:0}%";
+        LblWpSpeed.Text = $"{speed:0.0}x";
+        LblWpRenderScale.Text = $"{scale:0.00}x";
         LblWpFps.Text = $"{fps} FPS";
         _services.Config.Update(c =>
         {
             c.Wallpaper.Brightness = br;
+            c.Wallpaper.Speed = speed;
+            c.Wallpaper.RenderScale = scale;
             c.Wallpaper.FpsLimit = fps;
         });
     }
@@ -1421,7 +1493,7 @@ public partial class SettingsWindow : Window
         {
             _services.Config.Update(c =>
             {
-                c.Wallpaper.PresetId = "custom";
+                c.Wallpaper.PresetId = WallpaperPresets.Custom;
                 c.Wallpaper.CustomMediaPath = file;
             });
         }
@@ -1429,9 +1501,10 @@ public partial class SettingsWindow : Window
 
     private void UseWebGlFluid_Click(object sender, RoutedEventArgs e)
     {
+        string targetPreset = (CmbWallpaperPreset.SelectedItem as ComboBoxItem)?.Tag as string ?? WallpaperPresets.OrbitWave;
         _services.Config.Update(c =>
         {
-            c.Wallpaper.PresetId = "webgl-fluid";
+            c.Wallpaper.PresetId = WallpaperPresets.Normalize(targetPreset);
             c.Wallpaper.CustomMediaPath = null;
         });
     }

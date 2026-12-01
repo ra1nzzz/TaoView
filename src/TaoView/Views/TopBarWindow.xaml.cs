@@ -316,6 +316,7 @@ public partial class TopBarWindow : Window
         string brand = string.IsNullOrWhiteSpace(tb.BrandText) ? "TAOVIEW" : tb.BrandText.Trim().ToUpperInvariant();
         BrandTextBlock.Text = brand;
         PopupBrandTitle.Text = brand;
+        HubFluidOrb.CustomPaletteSpec = cfg.General.CustomPaletteSpec;
         HubFluidOrb.Palette = cfg.General.FluidOrbPalette;
 
         ActiveWindowPanel.Visibility = tb.ShowActiveWindow ? Visibility.Visible : Visibility.Collapsed;
@@ -1064,11 +1065,15 @@ public partial class TopBarWindow : Window
     private void HubFluidOrb_Click(object sender, MouseButtonEventArgs e)
     {
         e.Handled = true;
-        string next = HubFluidOrb.CyclePalette();
+        var (palKey, spec, _) = HubFluidOrb.RandomizePalette();
         _services.Config.Update(c =>
         {
-            c.General.FluidOrbPalette = next;
-            c.Wallpaper.Palette = next;
+            c.General.FluidOrbPalette = palKey;
+            c.General.CustomPaletteSpec = spec;
+            c.Wallpaper.Palette = palKey;
+            c.Wallpaper.Enabled = true;
+            c.Wallpaper.PresetId = WallpaperPresets.OrbitWave;
+            c.Wallpaper.CustomMediaPath = null;
         });
     }
 

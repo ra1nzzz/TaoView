@@ -262,8 +262,23 @@ public sealed class ConfigService : IConfigService
         if (string.IsNullOrWhiteSpace(cfg.General.AccentColor))
             cfg.General.AccentColor = "#3D7FFF";
 
-        if (string.IsNullOrWhiteSpace(cfg.General.FluidOrbPalette))
+        cfg.General.FluidOrbPalette = TaoThemeTokens.NormalizePaletteKey(cfg.General.FluidOrbPalette);
+        if (cfg.General.FluidOrbPalette == "random" &&
+            !TaoThemeTokens.TryParseCustomPaletteSpec(cfg.General.CustomPaletteSpec, out _, out _, out _, out _, out _))
+        {
             cfg.General.FluidOrbPalette = "aurora";
+        }
+
+        cfg.Wallpaper.PresetId = WallpaperPresets.Normalize(cfg.Wallpaper.PresetId);
+        cfg.Wallpaper.Palette = string.IsNullOrWhiteSpace(cfg.Wallpaper.Palette)
+            ? cfg.General.FluidOrbPalette
+            : TaoThemeTokens.NormalizePaletteKey(cfg.Wallpaper.Palette);
+        cfg.Wallpaper.Speed = double.IsFinite(cfg.Wallpaper.Speed) ? Math.Clamp(cfg.Wallpaper.Speed, 0.1, 2.5) : 1.0;
+        cfg.Wallpaper.Brightness = double.IsFinite(cfg.Wallpaper.Brightness) ? Math.Clamp(cfg.Wallpaper.Brightness, 0.2, 1.5) : 1.0;
+        cfg.Wallpaper.RenderScale = (double.IsFinite(cfg.Wallpaper.RenderScale) && cfg.Wallpaper.RenderScale > 0)
+            ? Math.Clamp(cfg.Wallpaper.RenderScale, 0.5, 1.0)
+            : 1.0;
+        cfg.Wallpaper.FpsLimit = Math.Clamp(cfg.Wallpaper.FpsLimit, 15, 120);
 
         cfg.TopBar.Height = Math.Clamp(cfg.TopBar.Height, 26, 48);
         cfg.Dock.IconSize = Math.Clamp(cfg.Dock.IconSize, 32, 72);

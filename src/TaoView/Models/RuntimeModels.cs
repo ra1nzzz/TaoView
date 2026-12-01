@@ -208,11 +208,18 @@ public sealed class WallpaperRuntimeState
 {
     public bool IsPaused { get; init; }
     public string? PauseReason { get; init; }
-    public string PresetId { get; init; } = "webgl-fluid";
+    public string PresetId { get; init; } = WallpaperPresets.OrbitWave;
     public string? CustomMediaPath { get; init; }
     public double Brightness { get; init; } = 1.0;
+    public double Speed { get; init; } = 1.0;
+    public double RenderScale { get; init; } = 1.0;
     public int FpsLimit { get; set; } = 60;
+    public bool InteractiveMouse { get; init; } = false;
+    public double Visibility { get; init; } = 1.0;
+    public string LifecycleCommand { get; init; } = "normal";
+    public int LifecycleEpoch { get; init; }
     public string Palette { get; init; } = "aurora";
+    public TaoThemeTokens ThemeTokens { get; init; } = TaoThemeTokens.ResolveByPalette("aurora");
 }
 
 public sealed class CleanupResult

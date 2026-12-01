@@ -22,22 +22,29 @@ public partial class WallpaperWindow : Window
     private bool _webReady;
     private bool _isDisposed;
     private WallpaperRuntimeState _lastState;
-    private string? _lastPushedPalette;
 
     public WallpaperWindow(ITaoViewServices services)
     {
         _services = services;
         InitializeComponent();
 
-        var wp = _services.Config.Current.Wallpaper;
+        var cfg = _services.Config.Current;
+        var wp = cfg.Wallpaper;
         _lastState = new WallpaperRuntimeState
         {
             IsPaused = false,
-            PresetId = wp.PresetId,
+            PresetId = WallpaperPresets.Normalize(wp.PresetId),
             CustomMediaPath = wp.CustomMediaPath,
             Brightness = wp.Brightness,
+            Speed = wp.Speed,
+            RenderScale = wp.RenderScale,
             FpsLimit = wp.FpsLimit,
-            Palette = wp.Palette
+            InteractiveMouse = wp.InteractiveMouse,
+            Visibility = 1.0,
+            LifecycleCommand = "intro",
+            LifecycleEpoch = 1,
+            Palette = TaoThemeTokens.NormalizePaletteKey(cfg.General.FluidOrbPalette),
+            ThemeTokens = TaoThemeTokens.Resolve(cfg)
         };
 
         ApplyDisplayBounds(_services.Shell.PrimaryDisplay);
@@ -65,6 +72,15 @@ public partial class WallpaperWindow : Window
         _services.Shell.WallpaperCursorMoved -= OnWallpaperCursorMoved;
         _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
         _services.Config.ConfigChanged -= OnConfigChanged;
+
+        try
+        {
+            WallpaperWebView.CoreWebView2?.ExecuteScriptAsync("window.taoWallpaper&&window.taoWallpaper.dispose();");
+        }
+        catch
+        {
+            // Ignore script errors during disposal
+        }
 
         try
         {
@@ -163,11 +179,18 @@ public partial class WallpaperWindow : Window
         {
             IsPaused = _lastState.IsPaused,
             PauseReason = _lastState.PauseReason,
-            PresetId = wp.PresetId,
+            PresetId = WallpaperPresets.Normalize(wp.PresetId),
             CustomMediaPath = wp.CustomMediaPath,
             Brightness = wp.Brightness,
+            Speed = wp.Speed,
+            RenderScale = wp.RenderScale,
             FpsLimit = wp.FpsLimit,
-            Palette = wp.Palette
+            InteractiveMouse = wp.InteractiveMouse,
+            Visibility = _lastState.Visibility,
+            LifecycleCommand = _lastState.LifecycleCommand,
+            LifecycleEpoch = _lastState.LifecycleEpoch,
+            Palette = TaoThemeTokens.NormalizePaletteKey(cfg.General.FluidOrbPalette),
+            ThemeTokens = TaoThemeTokens.Resolve(cfg)
         };
         PushRuntimeStateToWeb(_lastState);
     });
@@ -197,19 +220,32 @@ public partial class WallpaperWindow : Window
     {
         if (!_webReady || _isDisposed) return;
 
-        string palette = string.IsNullOrWhiteSpace(state.Palette) ? "aurora" : state.Palette.Trim().ToLowerInvariant();
-        string paletteJson = JsonSerializer.Serialize(palette);
-        string presetJson = JsonSerializer.Serialize(state.PresetId ?? "webgl-fluid");
-        string mediaUrlJson = JsonSerializer.Serialize(ConvertMediaPathToUri(state.CustomMediaPath));
+        var tokens = state.ThemeTokens;
+        var payload = new
+        {
+            paused = state.IsPaused,
+            pauseReason = state.PauseReason ?? string.Empty,
+            presetId = WallpaperPresets.Normalize(state.PresetId),
+            mediaUrl = ConvertMediaPathToUri(state.CustomMediaPath),
+            palette = TaoThemeTokens.NormalizePaletteKey(state.Palette),
+            brightness = Math.Clamp(state.Brightness, 0.2, 1.5),
+            speed = Math.Clamp(state.Speed, 0.1, 2.5),
+            renderScale = Math.Clamp(state.RenderScale, 0.5, 1.0),
+            fpsLimit = Math.Clamp(state.FpsLimit, 15, 120),
+            interactiveMouse = state.InteractiveMouse,
+            visibility = Math.Clamp(state.Visibility, 0.0, 1.0),
+            lifecycleEpoch = state.LifecycleEpoch,
+            theme = new
+            {
+                primary = tokens.PrimaryRgb.ToArray(),
+                secondary = tokens.SecondaryRgb.ToArray(),
+                surface = tokens.SurfaceRgb.ToArray(),
+                error = tokens.ErrorRgb.ToArray()
+            }
+        };
 
-        bool paletteChanged = !string.Equals(_lastPushedPalette, palette, StringComparison.OrdinalIgnoreCase);
-        _lastPushedPalette = palette;
-
-        string paletteCall = paletteChanged ? $"window.taoWallpaper.setPalette({paletteJson});" : string.Empty;
-
-        string js = string.Create(CultureInfo.InvariantCulture,
-            $"if(window.taoWallpaper){{{paletteCall}window.taoWallpaper.setBrightness({Math.Clamp(state.Brightness, 0.2, 1.5):F2});window.taoWallpaper.setFpsLimit({Math.Clamp(state.FpsLimit, 15, 120)});window.taoWallpaper.setMedia({presetJson},{mediaUrlJson});window.taoWallpaper.setPaused({(state.IsPaused ? "true" : "false")});}}");
-
+        string json = JsonSerializer.Serialize(payload);
+        string js = $"window.taoWallpaper&&window.taoWallpaper.applyState({json});";
         ExecuteScriptSafe(js);
     }
 

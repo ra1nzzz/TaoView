@@ -912,14 +912,11 @@ public partial class DockWindow : Window
             menu.Items.Add(new Separator { Style = sepStyle });
             var quitItem = new MenuItem
             {
+                Header = "完全退出",
                 Icon = CreateDockMenuIcon("Power", dangerBrush),
                 Style = dangerStyle
             };
-            TaoMotion.BindMenuItemConfirm(
-                quitItem,
-                "退出（进程）",
-                "再点确认退出",
-                () => _services.Windows.QuitRunningWindows(hwndsSnapshot, isStandalone));
+            quitItem.Click += (_, _) => _services.Windows.QuitRunningWindows(hwndsSnapshot, isStandalone);
             menu.Items.Add(quitItem);
             menu.Items.Add(new Separator { Style = sepStyle });
         }

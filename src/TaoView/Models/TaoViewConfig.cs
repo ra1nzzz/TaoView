@@ -126,6 +126,7 @@ public sealed class GeneralSettings
     public bool HideNativeTaskbar { get; set; } = true;
     public bool PauseOnFullscreen { get; set; } = true;
     public string FluidOrbPalette { get; set; } = "aurora";
+    public string? CustomPaletteSpec { get; set; }
     /// <summary>
     /// Disabled by default so disk cleanup never silently empties the Recycle Bin unless the user opts in.
     /// </summary>
@@ -300,11 +301,13 @@ public sealed class WallpaperSettings
     /// Disabled by default for ultra-low memory footprint; enabling lazily spawns a single WebView2 window.
     /// </summary>
     public bool Enabled { get; set; } = false;
-    public string PresetId { get; set; } = "webgl-fluid";
+    public string PresetId { get; set; } = WallpaperPresets.OrbitWave;
     public string? CustomMediaPath { get; set; }
     public int FpsLimit { get; set; } = 60;
-    public bool InteractiveMouse { get; set; } = true;
+    public bool InteractiveMouse { get; set; } = false;
     public double Brightness { get; set; } = 1.0;
+    public double Speed { get; set; } = 1.0;
+    public double RenderScale { get; set; } = 1.0;
     public string Palette { get; set; } = "aurora";
 }
 

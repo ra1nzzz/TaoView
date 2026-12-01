@@ -34,6 +34,10 @@ public sealed class FluidOrbControl : ContentControl
         DependencyProperty.Register(nameof(Palette), typeof(string), typeof(FluidOrbControl),
             new FrameworkPropertyMetadata("aurora", OnPaletteChanged));
 
+    public static readonly DependencyProperty CustomPaletteSpecProperty =
+        DependencyProperty.Register(nameof(CustomPaletteSpec), typeof(string), typeof(FluidOrbControl),
+            new FrameworkPropertyMetadata(null, OnPaletteChanged));
+
     public static readonly DependencyProperty IsAnimatingProperty =
         DependencyProperty.Register(nameof(IsAnimating), typeof(bool), typeof(FluidOrbControl),
             new FrameworkPropertyMetadata(false, OnIsAnimatingChanged));
@@ -46,6 +50,12 @@ public sealed class FluidOrbControl : ContentControl
     {
         get => (string)GetValue(PaletteProperty);
         set => SetValue(PaletteProperty, value);
+    }
+
+    public string? CustomPaletteSpec
+    {
+        get => (string?)GetValue(CustomPaletteSpecProperty);
+        set => SetValue(CustomPaletteSpecProperty, value);
     }
 
     public bool IsAnimating
@@ -180,6 +190,7 @@ public sealed class FluidOrbControl : ContentControl
     /// </summary>
     public string CyclePalette()
     {
+        CustomPaletteSpec = null;
         Palette = (Palette ?? "aurora").ToLowerInvariant() switch
         {
             "aurora" => "nebula",
@@ -189,6 +200,21 @@ public sealed class FluidOrbControl : ContentControl
         };
         PulseForSeconds(1.8);
         return Palette;
+    }
+
+    /// <summary>
+    /// Generates a fresh harmonious random OLED palette, applies it to the orb, and plays a transition pulse.
+    /// </summary>
+    public (string PaletteKey, string CustomSpec, TaoView.Models.TaoThemeTokens Tokens) RandomizePalette()
+    {
+        var current = TaoView.Models.TaoThemeTokens.ResolveByPalette(Palette, customPaletteSpec: CustomPaletteSpec);
+        var (spec, tokens) = TaoView.Models.TaoThemeTokens.GenerateRandomPalette(current);
+        CustomPaletteSpec = spec;
+        Palette = "random";
+        ApplyPaletteColors();
+        RenderFrame(_simTime);
+        PulseForSeconds(1.8);
+        return ("random", spec, tokens);
     }
 
     private void OnOrbMouseEnter(object sender, MouseEventArgs e)
@@ -235,25 +261,11 @@ public sealed class FluidOrbControl : ContentControl
         _fallbackImage.Clip = clip;
     }
 
-    private (Color c1, Color c2, Color c3) GetPaletteRgb() => (Palette ?? "aurora").ToLowerInvariant() switch
+    private (Color c1, Color c2, Color c3) GetPaletteRgb()
     {
-        "nebula" => (
-            Color.FromRgb(0x6B, 0x38, 0xFA),
-            Color.FromRgb(0xD8, 0x3E, 0x9E),
-            Color.FromRgb(0x3D, 0x7F, 0xFF)),
-        "emerald" => (
-            Color.FromRgb(0x16, 0xB8, 0x90),
-            Color.FromRgb(0x1E, 0x7A, 0xD6),
-            Color.FromRgb(0x38, 0xE2, 0xB8)),
-        "rareflare" or "sunset" => (
-            Color.FromRgb(0xF7, 0x50, 0x01),
-            Color.FromRgb(0xD6, 0x33, 0x6C),
-            Color.FromRgb(0x5A, 0x45, 0xD6)),
-        _ => ( // aurora (default Magic 视界 blue/cyan/violet)
-            Color.FromRgb(0x3D, 0x7F, 0xFF),
-            Color.FromRgb(0x2E, 0xC8, 0xC4),
-            Color.FromRgb(0x74, 0x5E, 0xF5))
-    };
+        var tokens = TaoView.Models.TaoThemeTokens.ResolveByPalette(Palette, customPaletteSpec: CustomPaletteSpec);
+        return (tokens.Primary, tokens.Secondary, tokens.Tertiary);
+    }
 
     private void ApplyPaletteColors()
     {

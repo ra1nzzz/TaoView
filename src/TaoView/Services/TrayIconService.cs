@@ -61,7 +61,7 @@ public sealed class TrayIconService : IDisposable
         _itemWidgets = CreateToggle("桌面小组件", "widgets");
         _itemZones = CreateToggle("桌面图标", "zones");
         _itemGenie = CreateToggle("窗口收放动画", "genie");
-        _itemWallpaper = CreateToggle("动态流体壁纸", "wallpaper");
+        _itemWallpaper = CreateToggle("动态壁纸", "wallpaper");
 
         menu.Items.AddRange(new ToolStripItem[]
         {

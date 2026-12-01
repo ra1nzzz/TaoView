@@ -452,12 +452,17 @@ public partial class WidgetsWindow : Window
             return;
         }
         if (_skipRebuildForOrbPalette != null &&
-            string.Equals(cfg.General.FluidOrbPalette, _skipRebuildForOrbPalette, StringComparison.OrdinalIgnoreCase))
+            (string.Equals(cfg.General.FluidOrbPalette, _skipRebuildForOrbPalette, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(cfg.General.CustomPaletteSpec, _skipRebuildForOrbPalette, StringComparison.OrdinalIgnoreCase)))
         {
             _skipRebuildForOrbPalette = null;
-            if (_desktopFluidOrb != null && !string.Equals(_desktopFluidOrb.Palette, cfg.General.FluidOrbPalette, StringComparison.OrdinalIgnoreCase))
+            if (_desktopFluidOrb != null)
             {
-                _desktopFluidOrb.Palette = cfg.General.FluidOrbPalette;
+                _desktopFluidOrb.CustomPaletteSpec = cfg.General.CustomPaletteSpec;
+                if (!string.Equals(_desktopFluidOrb.Palette, cfg.General.FluidOrbPalette, StringComparison.OrdinalIgnoreCase))
+                {
+                    _desktopFluidOrb.Palette = cfg.General.FluidOrbPalette;
+                }
             }
             return;
         }
@@ -2008,7 +2013,7 @@ public partial class WidgetsWindow : Window
 
             case WidgetCardType.FluidOrb:
                 padding = new Thickness(0);
-                content = BuildFluidOrbSquareCard(cfg.General.FluidOrbPalette);
+                content = BuildFluidOrbSquareCard(cfg.General.FluidOrbPalette, cfg.General.CustomPaletteSpec);
                 break;
 
             case WidgetCardType.PhotoAlbum:
@@ -2745,18 +2750,19 @@ public partial class WidgetsWindow : Window
     }
 
     // ---------- Card 5: 8x8 (139x139 DIP) FluidOrb Ambient Companion Card (0 FPS Idle!) ----------
-    private UIElement BuildFluidOrbSquareCard(string palette)
+    private UIElement BuildFluidOrbSquareCard(string palette, string? customPaletteSpec)
     {
         var grid = new Grid
         {
             Background = Brushes.Transparent,
             Cursor = Cursors.Hand,
-            ToolTip = "悬停流转 · 点击切换流光色板"
+            ToolTip = "悬停流转 · 点击随机切换 Orbit Wave 动态壁纸与随机配色"
         };
         _desktopFluidOrb = new FluidOrbControl
         {
             Width = 92,
             Height = 92,
+            CustomPaletteSpec = customPaletteSpec,
             Palette = palette,
             IsAnimating = false,     // Strictly 0 FPS at desktop idle!
             AnimateOnHover = true,   // Smooth 1.8s 60 FPS flow on hover & click
@@ -2768,12 +2774,16 @@ public partial class WidgetsWindow : Window
         {
             e.Handled = true;
             if (_desktopFluidOrb == null) return;
-            string next = _desktopFluidOrb.CyclePalette();
-            _skipRebuildForOrbPalette = next;
+            var (palKey, spec, _) = _desktopFluidOrb.RandomizePalette();
+            _skipRebuildForOrbPalette = spec;
             _services.Config.Update(c =>
             {
-                c.General.FluidOrbPalette = next;
-                c.Wallpaper.Palette = next;
+                c.General.FluidOrbPalette = palKey;
+                c.General.CustomPaletteSpec = spec;
+                c.Wallpaper.Palette = palKey;
+                c.Wallpaper.Enabled = true;
+                c.Wallpaper.PresetId = WallpaperPresets.OrbitWave;
+                c.Wallpaper.CustomMediaPath = null;
             });
         };
         return grid;
@@ -5753,9 +5763,27 @@ public partial class WidgetsWindow : Window
         // 3. Appearance & System Shortcuts (replaces Win11 default desktop menu completely!)
         var wallpaperSub = CreateMagicMenuItem("壁纸与外观", "Image");
         wallpaperSub.Items.Add(CreateMagicMenuItem(
-            cfg.Wallpaper.Enabled ? "关闭动态壁纸" : "开启流体动态壁纸",
+            cfg.Wallpaper.Enabled ? "关闭动态壁纸" : "开启动态壁纸",
             cfg.Wallpaper.Enabled ? "Pause" : "Play",
             () => _services.Shell.ToggleModule("wallpaper")));
+        wallpaperSub.Items.Add(CreateMagicMenuItem(
+            "Orbit Wave · OLED 丝带",
+            "Sparkles",
+            () => _services.Config.Update(c =>
+            {
+                c.Wallpaper.Enabled = true;
+                c.Wallpaper.PresetId = WallpaperPresets.OrbitWave;
+                c.Wallpaper.CustomMediaPath = null;
+            })));
+        wallpaperSub.Items.Add(CreateMagicMenuItem(
+            "流体极光 · WebGL",
+            "Image",
+            () => _services.Config.Update(c =>
+            {
+                c.Wallpaper.Enabled = true;
+                c.Wallpaper.PresetId = WallpaperPresets.WebGlFluid;
+                c.Wallpaper.CustomMediaPath = null;
+            })));
         wallpaperSub.Items.Add(CreateMagicMenuItem(
             "选择本地壁纸文件...",
             "Folder",
@@ -6014,6 +6042,15 @@ public partial class WidgetsWindow : Window
             () => _services.DesktopItems.ShowProperties(item.FullPath)));
 
         menu.Items.Add(new Separator { Style = sepSt });
+
+        if (_services.DesktopItems.CanUninstallItem(item))
+        {
+            menu.Items.Add(CreateMagicMenuItem(
+                "卸载",
+                "X",
+                () => _services.DesktopItems.UninstallItem(item),
+                isDanger: true));
+        }
 
         menu.Items.Add(CreateMagicMenuItem(
             "移至回收站",

@@ -1,10 +1,15 @@
 <!DOCTYPE html>
 <!--
-  TaoView Interactive WebGL Fluid Wallpaper
+  TaoView Dynamic Wallpaper Host (Orbit Wave OLED Ribbon + WebGL Fluid + Custom Media)
   MIT License (c) TaoView Contributors
-  Navier-Stokes GPU fluid simulation with curl/vorticity confinement,
-  Honor Magic 视界 ambient aurora palettes, starfield backdrop, mouse ripple bridge,
-  FPS limiter, and instant pause/resume (~0% GPU when paused).
+  Supports:
+  - Orbit Wave OLED dynamic ribbon shader (wave.frag) with single oversized fullscreen triangle,
+    Tokyo-Night fallback & frame-rate-independent exponential theme interpolation,
+    accumulated phase integration (motionTime), 4.5s intro / 1.0s exit lifecycle envelopes,
+    renderScale (0.5~1.0, DPR capped at 2.0), optional cursor pull (default off),
+    and complete GPU buffer/shader/program release when hidden or unloaded.
+  - WebGL Navier-Stokes fluid simulation (webgl-fluid) with lazy GPU initialization and disposal.
+  - Custom local video/image playback.
 -->
 <html lang="zh-CN">
 <head>
@@ -18,7 +23,7 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #070b14;
+    background: #050507;
     user-select: none;
   }
   #fluid, #customVideo, #customImage {
@@ -39,41 +44,70 @@
 <video id="customVideo" autoplay loop muted playsinline></video>
 <img id="customImage" alt="" />
 
+<script src="orbit-wave-core.js"></script>
 <script>
 (() => {
   'use strict';
 
+  const Core = window.TaoOrbitWaveCore;
   const canvas = document.getElementById('fluid');
   const customVideo = document.getElementById('customVideo');
   const customImage = document.getElementById('customImage');
 
   const PALETTES = {
     aurora: [
-      [0.14, 0.48, 0.98],
-      [0.14, 0.80, 0.76],
-      [0.44, 0.36, 0.96],
+      [0.24, 0.50, 1.00],
+      [0.18, 0.78, 0.77],
+      [0.45, 0.37, 0.96],
       [0.08, 0.62, 0.90]
     ],
     nebula: [
-      [0.56, 0.22, 0.98],
-      [0.92, 0.22, 0.64],
-      [0.26, 0.48, 0.98],
+      [0.42, 0.22, 0.98],
+      [0.85, 0.24, 0.62],
+      [0.24, 0.50, 1.00],
       [0.72, 0.32, 0.94]
     ],
     emerald: [
-      [0.08, 0.78, 0.58],
-      [0.10, 0.54, 0.86],
-      [0.24, 0.90, 0.70],
+      [0.09, 0.72, 0.56],
+      [0.12, 0.48, 0.84],
+      [0.22, 0.89, 0.72],
       [0.06, 0.42, 0.68]
     ],
     rareflare: [
-      [0.97, 0.34, 0.08],
-      [0.88, 0.22, 0.46],
-      [0.38, 0.28, 0.84],
+      [0.97, 0.31, 0.004],
+      [0.84, 0.20, 0.42],
+      [0.35, 0.27, 0.84],
       [0.98, 0.60, 0.22]
     ]
   };
   PALETTES.sunset = PALETTES.rareflare;
+
+  const THEME_PRESET_DEFAULTS = {
+    aurora: {
+      primary: [0x3D / 255, 0x7F / 255, 0xFF / 255],
+      secondary: [0x2E / 255, 0xC8 / 255, 0xC4 / 255],
+      surface: [0x12 / 255, 0x16 / 255, 0x22 / 255],
+      error: [0xE5 / 255, 0x48 / 255, 0x4D / 255]
+    },
+    nebula: {
+      primary: [0x6B / 255, 0x38 / 255, 0xFA / 255],
+      secondary: [0xD8 / 255, 0x3E / 255, 0x9E / 255],
+      surface: [0x19 / 255, 0x11 / 255, 0x21 / 255],
+      error: [0xE5 / 255, 0x48 / 255, 0x4D / 255]
+    },
+    emerald: {
+      primary: [0x16 / 255, 0xB8 / 255, 0x90 / 255],
+      secondary: [0x1E / 255, 0x7A / 255, 0xD6 / 255],
+      surface: [0x10 / 255, 0x19 / 255, 0x1A / 255],
+      error: [0xE5 / 255, 0x48 / 255, 0x4D / 255]
+    },
+    rareflare: {
+      primary: [0xF7 / 255, 0x50 / 255, 0x01 / 255],
+      secondary: [0xD6 / 255, 0x33 / 255, 0x6C / 255],
+      surface: [0x1C / 255, 0x11 / 255, 0x14 / 255],
+      error: [0xE5 / 255, 0x48 / 255, 0x4D / 255]
+    }
+  };
 
   const BG_THEMES = {
     aurora:    { top: [0.032, 0.058, 0.125], bot: [0.018, 0.032, 0.072] },
@@ -83,44 +117,217 @@
   };
   BG_THEMES.sunset = BG_THEMES.rareflare;
 
-  let curBgTop = [...BG_THEMES.aurora.top];
-  let curBgBot = [...BG_THEMES.aurora.bot];
+  const ORBIT_VERTEX_SHADER = `
+    precision highp float;
+    attribute vec2 aPosition;
+    void main() {
+      gl_Position = vec4(aPosition, 0.0, 1.0);
+    }
+  `;
+
+  // Exact verbatim fallback copy of wave.frag in case local fetch is blocked
+  const WAVE_FRAG_EMBEDDED = `precision highp float;
+
+uniform vec2 u_resolution;
+uniform vec2 u_origin;
+uniform vec2 u_canvas;
+uniform float u_time;
+uniform float u_brightness;
+uniform float u_visibility;
+uniform vec3 u_primary;
+uniform vec3 u_secondary;
+uniform vec3 u_surface;
+uniform vec3 u_error;
+uniform vec2 u_pointer;
+uniform float u_pointer_strength;
+
+vec3 saturate_color(vec3 color, float amount) {
+    float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    return mix(vec3(luminance), color, amount);
+}
+
+void main() {
+    vec2 local = gl_FragCoord.xy / u_resolution;
+    vec2 global = (u_origin + gl_FragCoord.xy) / u_canvas;
+    float x = global.x;
+    float y = global.y;
+
+    float pointer_pull = 0.0;
+    if (u_pointer_strength > 0.001) {
+        float dx = x - u_pointer.x;
+        pointer_pull = (u_pointer.y - 0.55) * 0.14 * exp(-dx * dx * 9.0) * u_pointer_strength;
+    }
+
+    float drift = u_time * 0.3;
+    float wave = sin(x * 6.28318 * 1.12 + drift) * 0.12
+               + sin(x * 6.28318 * 0.47 - drift * 0.61) * 0.04
+               + pointer_pull;
+    float crest = 0.57 + wave;
+    float distance_to_crest = y - crest;
+
+    float upper = smoothstep(0.015, -0.005, distance_to_crest)
+                * smoothstep(-0.105, -0.025, distance_to_crest);
+    float lower = smoothstep(-0.012, 0.01, distance_to_crest)
+                * smoothstep(0.145, 0.025, distance_to_crest);
+    float rim = smoothstep(0.0045, 0.0, abs(distance_to_crest));
+    float glow = smoothstep(0.2, 0.0, abs(distance_to_crest)) * 0.27;
+    float side_glow = smoothstep(0.32, 0.0, abs(distance_to_crest)) * 0.09;
+
+    float drift_a = u_time * 0.4;
+    float wave_a = sin(x * 6.28318 * 0.78 - drift_a + 1.8) * 0.055
+                 + sin(x * 6.28318 * 1.9 + drift_a * 0.7) * 0.018;
+    float wave_b = sin(x * 6.28318 * 0.54 + drift_a * 0.72 - 0.8) * 0.07;
+    float wave_c = sin(x * 6.28318 * 1.55 - drift_a * 0.48 + 2.4) * 0.045;
+    float companion_a = smoothstep(0.065, 0.0, abs(y - (0.42 + wave_a))) * 0.15;
+    float companion_b = smoothstep(0.08, 0.0, abs(y - (0.68 + wave_b))) * 0.11;
+    float companion_c = smoothstep(0.055, 0.0, abs(y - (0.77 + wave_c))) * 0.08;
+
+    float filament_a = sin(x * 6.28318 * 0.86 + drift * 0.76) * 0.048
+                     + sin(x * 6.28318 * 2.2 - drift * 0.42) * 0.012;
+    float filament_b = sin(x * 6.28318 * 0.58 - drift * 0.58 + 1.2) * 0.052;
+    float filament_c = sin(x * 6.28318 * 1.34 + drift * 0.34 - 0.6) * 0.04;
+    float razor_a = smoothstep(0.0018, 0.0, abs(distance_to_crest - 0.02 - filament_a));
+    float razor_b = smoothstep(0.0014, 0.0, abs(distance_to_crest - 0.06 - filament_b));
+    float razor_c = smoothstep(0.0011, 0.0, abs(distance_to_crest - 0.1 - filament_c));
+
+    float undertow_wave = sin(x * 6.28318 * 0.7 - drift * 0.42 + 2.0) * 0.075
+                        + sin(x * 6.28318 * 1.6 + drift * 0.24) * 0.025
+                        + pointer_pull * 0.45;
+    float undertow_center = 0.24 + undertow_wave;
+    float undertow_distance = y - undertow_center;
+    float undertow = smoothstep(0.16, 0.0, abs(undertow_distance)) * 0.16;
+    float undertow_glow = smoothstep(0.24, 0.0, abs(undertow_distance)) * 0.1;
+    float undertow_rim = smoothstep(0.004, 0.0, abs(undertow_distance + 0.018));
+    float lower_filament = sin(x * 6.28318 * 1.1 + drift * 0.31) * 0.065;
+    float lower_line = smoothstep(0.0017, 0.0, abs(y - (0.12 + lower_filament)));
+
+    float deep_wave = sin(x * 6.28318 * 0.46 + drift * 0.18 - 1.1) * 0.04
+                    + sin(x * 6.28318 * 1.25 - drift * 0.27) * 0.018;
+    float deep_center = 0.075 + deep_wave;
+    float deep_distance = y - deep_center;
+    float deep_band = smoothstep(0.085, 0.0, abs(deep_distance)) * 0.1;
+    float deep_glow = smoothstep(0.15, 0.0, abs(deep_distance)) * 0.065;
+    float deep_rim = smoothstep(0.0025, 0.0, abs(deep_distance + 0.014));
+    float lower_razor = sin(x * 6.28318 * 0.72 - drift * 0.22 + 0.8) * 0.055;
+    float lower_razor_line = smoothstep(0.0014, 0.0, abs(y - (0.34 + lower_razor)));
+
+    vec3 rich_primary = saturate_color(u_primary, 1.35);
+    vec3 rich_secondary = saturate_color(u_secondary, 1.45);
+    vec3 rich_surface = saturate_color(u_surface, 1.18);
+    vec3 rich_error = saturate_color(u_error, 1.35);
+    vec3 black = max(rich_surface * 0.2, vec3(0.003));
+    vec3 dark_surface = max(rich_surface * 0.24, vec3(0.005));
+    vec3 upper_color = mix(rich_primary, vec3(0.96), 0.42);
+    vec3 lower_color = mix(rich_secondary, rich_surface, 0.36);
+    vec3 accent = mix(rich_primary, rich_error, 0.28);
+
+    float background_morph = 0.5 + 0.5 * sin(u_time * 0.015 + x * 2.4 + sin(y * 5.0));
+    vec3 atmospheric_a = mix(dark_surface, rich_secondary * 0.16, background_morph);
+    vec3 atmospheric_b = mix(rich_surface * 0.12, rich_primary * 0.07, 1.0 - background_morph);
+    vec3 color = mix(black, atmospheric_a, smoothstep(0.0, 0.7, y) * 0.7);
+    color += atmospheric_b * smoothstep(0.3, 1.0, y) * 0.55;
+    color += mix(rich_secondary, rich_error, 0.35) * smoothstep(0.42, 0.0, y) * 0.08;
+    color += upper_color * upper * (0.55 + 0.22 * sin(x * 10.0 - drift));
+    color += lower_color * lower * (0.5 + 0.25 * (1.0 - y));
+    color += accent * rim * 0.9;
+    color += accent * glow;
+    color += mix(rich_secondary, rich_error, 0.38) * side_glow;
+    color += mix(rich_secondary, rich_primary, 0.35) * companion_a;
+    color += mix(rich_primary, rich_secondary, 0.45) * companion_b;
+    color += rich_secondary * companion_c;
+    color += mix(rich_primary, vec3(1.0), 0.42) * (razor_a * 0.85 + razor_b * 0.72 + razor_c * 0.65);
+    color += mix(rich_secondary, rich_surface, 0.25) * undertow * 0.8;
+    color += mix(rich_secondary, rich_error, 0.35) * undertow_glow;
+    color += rich_error * undertow_rim * 0.35;
+    color += mix(rich_primary, rich_secondary, 0.35) * lower_line * 0.5;
+    color += mix(rich_secondary, rich_surface, 0.2) * deep_band;
+    color += mix(rich_secondary, rich_error, 0.3) * deep_glow;
+    color += rich_error * deep_rim * 0.24;
+    color += mix(rich_primary, rich_secondary, 0.5) * lower_razor_line * 0.45;
+
+    color *= 0.78 + 0.06 * smoothstep(0.0, 1.0, local.x);
+    color *= u_brightness * u_visibility;
+
+    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    color += (ign - 0.5) / 255.0;
+    gl_FragColor = vec4(max(color, 0.0), 1.0);
+}`;
 
   let state = {
     paused: false,
+    pauseReason: '',
+    preset: 'orbit-wave',
+    mediaUrl: '',
     palette: 'aurora',
     brightness: 1.0,
+    speed: 1.0,
+    renderScale: 1.0,
     fpsLimit: 60,
-    preset: 'webgl-fluid',
-    mediaUrl: ''
+    interactiveMouse: false,
+    visibility: 1.0,
+    lifecycleEpoch: 0
   };
+
+  let curTheme = {
+    primary: [...Core.TOKYO_NIGHT_FALLBACK.primary],
+    secondary: [...Core.TOKYO_NIGHT_FALLBACK.secondary],
+    surface: [...Core.TOKYO_NIGHT_FALLBACK.surface],
+    error: [...Core.TOKYO_NIGHT_FALLBACK.error]
+  };
+  let targetTheme = {
+    primary: [...THEME_PRESET_DEFAULTS.aurora.primary],
+    secondary: [...THEME_PRESET_DEFAULTS.aurora.secondary],
+    surface: [...THEME_PRESET_DEFAULTS.aurora.surface],
+    error: [...THEME_PRESET_DEFAULTS.aurora.error]
+  };
+  curTheme.primary = [...targetTheme.primary];
+  curTheme.secondary = [...targetTheme.secondary];
+  curTheme.surface = [...targetTheme.surface];
+  curTheme.error = [...targetTheme.error];
+
+  let curBgTop = [...BG_THEMES.aurora.top];
+  let curBgBot = [...BG_THEMES.aurora.bot];
 
   let rafId = 0;
   let lastFrameMs = 0;
-  let simTime = 0;
-  let lastAutoSplat = 0;
+  let motionTime = 0.0;
+  let simTime = 0.0;
+  let lastAutoSplat = 0.0;
   let colorCycle = 0;
+  let isDisposed = false;
+
+  // Lifecycle envelope state: intro (4.5s) | normal | exit (1.0s) | hidden
+  let lifecycle = {
+    mode: 'intro',
+    elapsed: 0.0,
+    epochSeen: 0
+  };
 
   let pointer = {
     x: 0.5,
-    y: 0.5,
+    y: 0.55,
     dx: 0,
     dy: 0,
     moved: false,
     down: false
   };
+  let smoothPointer = { x: 0.5, y: 0.55 };
+  let pointerStrength = 0.0;
 
-  function pickPaletteColor(scale = 0.34) {
-    const pal = PALETTES[state.palette] || PALETTES.aurora;
-    const c = pal[(colorCycle++) % pal.length];
-    return [c[0] * scale, c[1] * scale, c[2] * scale];
-  }
+  let viewportLayout = {
+    useCustom: false,
+    originX: 0.0,
+    originY: 0.0,
+    canvasW: 0.0,
+    canvasH: 0.0
+  };
 
-  // ==================== Try WebGL Fluid Pipeline ====================
+  // ==================== WebGL Context & Capabilities ====================
   const glParams = { alpha: false, depth: false, stencil: false, antialias: false, preserveDrawingBuffer: false };
   let gl = canvas.getContext('webgl2', glParams);
   const isWebGL2 = !!gl;
   if (!gl) gl = canvas.getContext('webgl', glParams) || canvas.getContext('experimental-webgl', glParams);
+  const hasWebGL = !!gl;
 
   let halfFloatExt = null;
   let supportLinear = false;
@@ -129,7 +336,7 @@
   let rFormat = null;
   let texType = 0;
 
-  function initWebGLCapabilities() {
+  function initFluidWebGLCapabilities() {
     if (!gl) return false;
     if (isWebGL2) {
       gl.getExtension('EXT_color_buffer_float');
@@ -150,40 +357,197 @@
     return true;
   }
 
-  const useWebGL = initWebGLCapabilities();
-
-  let simWidth = 128, simHeight = 128;
-  let dyeWidth = 512, dyeHeight = 512;
-  let velocity, dye, divergenceFBO, curlFBO, pressure;
-  let programs = {};
+  const useFluidWebGL = initFluidWebGLCapabilities();
 
   function compileShader(type, src) {
+    if (!gl) return null;
     const s = gl.createShader(type);
     gl.shaderSource(s, src);
     gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
       console.warn('Shader compile error:', gl.getShaderInfoLog(s));
+      gl.deleteShader(s);
       return null;
     }
     return s;
   }
 
   function createProgram(vsSrc, fsSrc) {
+    if (!gl) return null;
     const vs = compileShader(gl.VERTEX_SHADER, vsSrc);
     const fs = compileShader(gl.FRAGMENT_SHADER, fsSrc);
-    if (!vs || !fs) return null;
+    if (!vs || !fs) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      return null;
+    }
     const p = gl.createProgram();
     gl.attachShader(p, vs);
     gl.attachShader(p, fs);
+    gl.bindAttribLocation(p, 0, 'aPosition');
     gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return null;
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      console.warn('Program link error:', gl.getProgramInfoLog(p));
+      gl.deleteProgram(p);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      return null;
+    }
     const uniforms = {};
     const count = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
     for (let i = 0; i < count; i++) {
       const info = gl.getActiveUniform(p, i);
-      uniforms[info.name] = gl.getUniformLocation(p, info.name);
+      if (info) uniforms[info.name] = gl.getUniformLocation(p, info.name);
     }
-    return { program: p, uniforms };
+    return { program: p, vs, fs, uniforms };
+  }
+
+  function destroyProgramRecord(rec) {
+    if (!gl || !rec) return;
+    try {
+      if (rec.program) gl.deleteProgram(rec.program);
+      if (rec.vs) gl.deleteShader(rec.vs);
+      if (rec.fs) gl.deleteShader(rec.fs);
+    } catch {}
+  }
+
+  // ==================== Orbit Wave Pipeline (Single Fullscreen Triangle) ====================
+  let waveFragSource = null;
+  let waveFragLoading = false;
+  let orbitRes = null;
+
+  function loadWaveFragOnce() {
+    if (waveFragSource !== null || waveFragLoading) return;
+    waveFragLoading = true;
+    fetch('wave.frag', { cache: 'no-cache' })
+      .then((res) => (res.ok ? res.text() : Promise.reject(new Error('HTTP ' + res.status))))
+      .then((src) => {
+        waveFragSource = src && src.includes('gl_FragColor') ? src : WAVE_FRAG_EMBEDDED;
+        waveFragLoading = false;
+        if (!isDisposed && state.preset === 'orbit-wave' && lifecycle.mode !== 'hidden') {
+          releaseOrbitWaveResources();
+          ensureOrbitWaveResources();
+        }
+      })
+      .catch(() => {
+        waveFragSource = WAVE_FRAG_EMBEDDED;
+        waveFragLoading = false;
+      });
+  }
+
+  function resizeOrbitWaveCanvas() {
+    const maxTex = hasWebGL ? gl.getParameter(gl.MAX_VIEWPORT_DIMS)[0] : 4096;
+    const dims = Core.computeRenderDimensions(
+      window.innerWidth || 1920,
+      window.innerHeight || 1080,
+      window.devicePixelRatio || 1,
+      state.renderScale,
+      Math.min(4096, maxTex || 4096)
+    );
+    if (canvas.width !== dims.width || canvas.height !== dims.height) {
+      canvas.width = dims.width;
+      canvas.height = dims.height;
+    }
+  }
+
+  function ensureOrbitWaveResources() {
+    if (!hasWebGL || isDisposed) return false;
+    if (orbitRes) return true;
+
+    const fsSrc = waveFragSource || WAVE_FRAG_EMBEDDED;
+    const prog = createProgram(ORBIT_VERTEX_SHADER, fsSrc);
+    if (!prog) return false;
+
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, Core.FULLSCREEN_TRIANGLE_VERTICES, gl.STATIC_DRAW);
+
+    orbitRes = {
+      program: prog.program,
+      vs: prog.vs,
+      fs: prog.fs,
+      uniforms: prog.uniforms,
+      vbo
+    };
+    resizeOrbitWaveCanvas();
+    return true;
+  }
+
+  function releaseOrbitWaveResources() {
+    if (!orbitRes || !gl) return;
+    try {
+      gl.useProgram(null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      if (orbitRes.vbo) gl.deleteBuffer(orbitRes.vbo);
+      destroyProgramRecord(orbitRes);
+    } catch {}
+    orbitRes = null;
+  }
+
+  function stepOrbitWave(dt, env) {
+    if (!ensureOrbitWaveResources()) return;
+
+    resizeOrbitWaveCanvas();
+
+    // Frame-rate-independent exponential interpolation toward target theme tokens
+    Core.stepColorVec3(curTheme.primary, targetTheme.primary, dt);
+    Core.stepColorVec3(curTheme.secondary, targetTheme.secondary, dt);
+    Core.stepColorVec3(curTheme.surface, targetTheme.surface, dt);
+    Core.stepColorVec3(curTheme.error, targetTheme.error, dt);
+
+    // Smooth pointer position and引力 weight (cursorInteractive default OFF)
+    const wantPointer = state.interactiveMouse && !state.paused && env.mode !== 'exit' && env.mode !== 'hidden';
+    const ptrAlpha = 1.0 - Math.exp(-dt * 10.0);
+    smoothPointer.x += (pointer.x - smoothPointer.x) * ptrAlpha;
+    smoothPointer.y += (pointer.y - smoothPointer.y) * ptrAlpha;
+    const targetStrength = wantPointer ? 1.0 : 0.0;
+    pointerStrength += (targetStrength - pointerStrength) * (1.0 - Math.exp(-dt * 6.0));
+    if (pointerStrength < 0.0005 && !wantPointer) pointerStrength = 0.0;
+
+    // Accumulate continuous phase time (no phase jumps when speed changes)
+    motionTime = Core.integrateMotionTime(motionTime, dt, env.envelopeSpeed, state.speed);
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const originX = viewportLayout.useCustom ? viewportLayout.originX : 0.0;
+    const originY = viewportLayout.useCustom ? viewportLayout.originY : 0.0;
+    const canvasW = viewportLayout.useCustom && viewportLayout.canvasW > 0 ? viewportLayout.canvasW : w;
+    const canvasH = viewportLayout.useCustom && viewportLayout.canvasH > 0 ? viewportLayout.canvasH : h;
+
+    const u = orbitRes.uniforms;
+    gl.disable(gl.BLEND);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(orbitRes.program);
+
+    gl.uniform2f(u.u_resolution, w, h);
+    gl.uniform2f(u.u_origin, originX, originY);
+    gl.uniform2f(u.u_canvas, canvasW, canvasH);
+    gl.uniform1f(u.u_time, motionTime);
+    gl.uniform1f(u.u_brightness, state.brightness * env.brightnessCoeff);
+    gl.uniform1f(u.u_visibility, env.visibility);
+    gl.uniform3f(u.u_primary, curTheme.primary[0], curTheme.primary[1], curTheme.primary[2]);
+    gl.uniform3f(u.u_secondary, curTheme.secondary[0], curTheme.secondary[1], curTheme.secondary[2]);
+    gl.uniform3f(u.u_surface, curTheme.surface[0], curTheme.surface[1], curTheme.surface[2]);
+    gl.uniform3f(u.u_error, curTheme.error[0], curTheme.error[1], curTheme.error[2]);
+    gl.uniform2f(u.u_pointer, smoothPointer.x, smoothPointer.y);
+    gl.uniform1f(u.u_pointer_strength, pointerStrength);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, orbitRes.vbo);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  // ==================== Legacy WebGL Fluid Pipeline (Lazy Init & Full Dispose) ====================
+  let simWidth = 128, simHeight = 128;
+  let dyeWidth = 512, dyeHeight = 512;
+  let fluidRes = null;
+
+  function pickPaletteColor(scale = 0.34) {
+    const pal = PALETTES[state.palette] || PALETTES.aurora;
+    const c = pal[(colorCycle++) % pal.length];
+    return [c[0] * scale, c[1] * scale, c[2] * scale];
   }
 
   function createFBO(w, h, fmt, filter) {
@@ -223,7 +587,18 @@
     };
   }
 
-  function initWebGLPipeline() {
+  function deleteFBO(f) {
+    if (!f || !gl) return;
+    try {
+      if (f.fbo) gl.deleteFramebuffer(f.fbo);
+      if (f.tex) gl.deleteTexture(f.tex);
+    } catch {}
+  }
+
+  function ensureFluidResources() {
+    if (!useFluidWebGL || isDisposed) return false;
+    if (fluidRes) return true;
+
     const baseVS = `
       precision highp float;
       attribute vec2 aPosition;
@@ -417,23 +792,10 @@
       }
 
       vec3 renderStarLayer(
-        vec2 px,
-        float cellSize,
-        float prob,
-        float minR,
-        float maxR,
-        float minAlpha,
-        float maxAlpha,
-        vec2 driftSpeed,
-        float twinkleSpeed,
-        float twinkleDepth,
-        float margin,
-        float glowBoost,
-        float haloBoost,
-        vec3 tintA,
-        vec3 tintB,
-        float seedOffset,
-        float aa
+        vec2 px, float cellSize, float prob, float minR, float maxR,
+        float minAlpha, float maxAlpha, vec2 driftSpeed, float twinkleSpeed,
+        float twinkleDepth, float margin, float glowBoost, float haloBoost,
+        vec3 tintA, vec3 tintB, float seedOffset, float aa
       ) {
         vec2 drifted = px + driftSpeed * uTime + vec2(seedOffset * 137.0, seedOffset * 251.0);
         vec2 grid = drifted / cellSize;
@@ -455,7 +817,6 @@
         float baseAlpha = mix(minAlpha, maxAlpha, rndAlpha);
         float twinkle = (1.0 - twinkleDepth) + twinkleDepth * (0.5 + 0.5 * sin(uTime * twinkleSpeed * (0.75 + 0.55 * rndPhase) + rndPhase * 62.8318));
 
-        // Smooth circular core + velvety radial outer halo, clipped cleanly inside cell margin
         float core = smoothstep(r + aa, max(0.0, r * 0.16), d);
         float rSq = max(0.35, r * r);
         float innerGlow = exp(-(d * d) / (rSq * 1.85)) * glowBoost;
@@ -470,15 +831,12 @@
 
       void main() {
         vec3 bg = mix(uBgBottom, uBgTop, smoothstep(0.0, 1.0, vUv.y));
-
-        // Subtle ambient aurora glow
         float wave = sin(vUv.x * 3.1 + uTime * 0.22) * cos(vUv.y * 2.4 - uTime * 0.16);
         bg += vec3(0.025, 0.045, 0.085) * (0.5 + 0.5 * wave);
 
         vec3 fluid = texture2D(uTexture, vUv).rgb;
         float fluidLuma = dot(fluid, vec3(0.299, 0.587, 0.114));
 
-        // 3-layer depth-of-field circular starfield (far 55% / mid 30% / near 15%)
         vec2 px = vUv * uResolution;
         float aa = max(0.65, uPixelSize * 1.15);
 
@@ -504,8 +862,6 @@
           starsNear;
 
         vec3 col = bg + fluid * 1.15 + stars;
-
-        // Soft filmic tone curve
         col = col / (1.0 + col * 0.35);
         col *= uBrightness;
 
@@ -513,7 +869,7 @@
       }
     `;
 
-    programs = {
+    const programs = {
       splat: createProgram(baseVS, splatFS),
       curl: createProgram(baseVS, curlFS),
       vorticity: createProgram(baseVS, vorticityFS),
@@ -528,13 +884,63 @@
     const quad = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, quad);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, -1, 1, 1, 1, 1, -1]), gl.STATIC_DRAW);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.enableVertexAttribArray(0);
 
-    resizeWebGL();
+    fluidRes = {
+      programs,
+      quadVbo: quad,
+      velocity: null,
+      dye: null,
+      divergenceFBO: null,
+      curlFBO: null,
+      pressure: null
+    };
+
+    resizeFluidFBOs();
+    return true;
   }
 
-  function blit(target) {
+  function releaseFluidFBOs() {
+    if (!fluidRes) return;
+    if (fluidRes.velocity) { deleteFBO(fluidRes.velocity.read); deleteFBO(fluidRes.velocity.write); fluidRes.velocity = null; }
+    if (fluidRes.dye) { deleteFBO(fluidRes.dye.read); deleteFBO(fluidRes.dye.write); fluidRes.dye = null; }
+    if (fluidRes.pressure) { deleteFBO(fluidRes.pressure.read); deleteFBO(fluidRes.pressure.write); fluidRes.pressure = null; }
+    if (fluidRes.divergenceFBO) { deleteFBO(fluidRes.divergenceFBO); fluidRes.divergenceFBO = null; }
+    if (fluidRes.curlFBO) { deleteFBO(fluidRes.curlFBO); fluidRes.curlFBO = null; }
+  }
+
+  function releaseFluidResources() {
+    if (!fluidRes || !gl) return;
+    try {
+      gl.useProgram(null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      releaseFluidFBOs();
+      if (fluidRes.quadVbo) gl.deleteBuffer(fluidRes.quadVbo);
+      for (const key of Object.keys(fluidRes.programs)) {
+        destroyProgramRecord(fluidRes.programs[key]);
+      }
+    } catch {}
+    fluidRes = null;
+  }
+
+  function releaseAllGpuResources() {
+    stopLoop();
+    releaseOrbitWaveResources();
+    releaseFluidResources();
+    if (gl) {
+      try {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      } catch {}
+    }
+  }
+
+  function blitFluid(target) {
+    if (!fluidRes) return;
+    gl.bindBuffer(gl.ARRAY_BUFFER, fluidRes.quadVbo);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(0);
     if (target == null) {
       gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -545,10 +951,13 @@
     gl.drawArrays(gl.TRIANGLE_FAN, 0, 4);
   }
 
-  function resizeWebGL() {
+  function resizeFluidFBOs() {
+    if (!fluidRes) return;
+    releaseFluidFBOs();
+
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    canvas.width = Math.max(2, Math.floor(window.innerWidth * dpr));
-    canvas.height = Math.max(2, Math.floor(window.innerHeight * dpr));
+    canvas.width = Math.max(2, Math.floor(window.innerWidth * dpr * state.renderScale));
+    canvas.height = Math.max(2, Math.floor(window.innerHeight * dpr * state.renderScale));
 
     const aspect = canvas.width / Math.max(1, canvas.height);
     simHeight = 128;
@@ -557,13 +966,12 @@
     dyeWidth = Math.max(256, Math.round(dyeHeight * aspect));
 
     const lin = supportLinear ? gl.LINEAR : gl.NEAREST;
-    velocity = createDoubleFBO(simWidth, simHeight, rgFormat, lin);
-    dye = createDoubleFBO(dyeWidth, dyeHeight, rgbaFormat, lin);
-    divergenceFBO = createFBO(simWidth, simHeight, rFormat, gl.NEAREST);
-    curlFBO = createFBO(simWidth, simHeight, rFormat, gl.NEAREST);
-    pressure = createDoubleFBO(simWidth, simHeight, rFormat, gl.NEAREST);
+    fluidRes.velocity = createDoubleFBO(simWidth, simHeight, rgFormat, lin);
+    fluidRes.dye = createDoubleFBO(dyeWidth, dyeHeight, rgbaFormat, lin);
+    fluidRes.divergenceFBO = createFBO(simWidth, simHeight, rFormat, gl.NEAREST);
+    fluidRes.curlFBO = createFBO(simWidth, simHeight, rFormat, gl.NEAREST);
+    fluidRes.pressure = createDoubleFBO(simWidth, simHeight, rFormat, gl.NEAREST);
 
-    // Seed initial velvety aurora plumes
     for (let i = 0; i < 4; i++) {
       const x = 0.2 + i * 0.2;
       const y = 0.35 + (i % 2) * 0.3;
@@ -574,100 +982,94 @@
   }
 
   function splat(x, y, dx, dy, color) {
-    const p = programs.splat;
+    if (!fluidRes) return;
+    const p = fluidRes.programs.splat;
     if (!p) return;
     gl.useProgram(p.program);
-    gl.uniform1i(p.uniforms.uTarget, velocity.read.attach(0));
+    gl.uniform1i(p.uniforms.uTarget, fluidRes.velocity.read.attach(0));
     gl.uniform1f(p.uniforms.aspectRatio, canvas.width / Math.max(1, canvas.height));
     gl.uniform2f(p.uniforms.point, x, y);
     gl.uniform3f(p.uniforms.color, dx, dy, 0.0);
     gl.uniform1f(p.uniforms.radius, 0.0045);
-    blit(velocity.write);
-    velocity.swap();
+    blitFluid(fluidRes.velocity.write);
+    fluidRes.velocity.swap();
 
-    gl.uniform1i(p.uniforms.uTarget, dye.read.attach(0));
+    gl.uniform1i(p.uniforms.uTarget, fluidRes.dye.read.attach(0));
     gl.uniform3f(p.uniforms.color, color[0], color[1], color[2]);
     gl.uniform1f(p.uniforms.radius, 0.0075);
-    blit(dye.write);
-    dye.swap();
+    blitFluid(fluidRes.dye.write);
+    fluidRes.dye.swap();
   }
 
-  function stepWebGL(dt) {
+  function stepFluidWebGL(dt) {
+    if (!ensureFluidResources()) return;
     gl.disable(gl.BLEND);
+    const progs = fluidRes.programs;
 
-    // 1. Curl
-    let p = programs.curl;
+    let p = progs.curl;
     gl.useProgram(p.program);
     gl.uniform2f(p.uniforms.texelSize, 1 / simWidth, 1 / simHeight);
-    gl.uniform1i(p.uniforms.uVelocity, velocity.read.attach(0));
-    blit(curlFBO);
+    gl.uniform1i(p.uniforms.uVelocity, fluidRes.velocity.read.attach(0));
+    blitFluid(fluidRes.curlFBO);
 
-    // 2. Vorticity confinement
-    p = programs.vorticity;
+    p = progs.vorticity;
     gl.useProgram(p.program);
     gl.uniform2f(p.uniforms.texelSize, 1 / simWidth, 1 / simHeight);
-    gl.uniform1i(p.uniforms.uVelocity, velocity.read.attach(0));
-    gl.uniform1i(p.uniforms.uCurl, curlFBO.attach(1));
+    gl.uniform1i(p.uniforms.uVelocity, fluidRes.velocity.read.attach(0));
+    gl.uniform1i(p.uniforms.uCurl, fluidRes.curlFBO.attach(1));
     gl.uniform1f(p.uniforms.curl, 24.0);
     gl.uniform1f(p.uniforms.dt, dt);
-    blit(velocity.write);
-    velocity.swap();
+    blitFluid(fluidRes.velocity.write);
+    fluidRes.velocity.swap();
 
-    // 3. Divergence
-    p = programs.divergence;
+    p = progs.divergence;
     gl.useProgram(p.program);
     gl.uniform2f(p.uniforms.texelSize, 1 / simWidth, 1 / simHeight);
-    gl.uniform1i(p.uniforms.uVelocity, velocity.read.attach(0));
-    blit(divergenceFBO);
+    gl.uniform1i(p.uniforms.uVelocity, fluidRes.velocity.read.attach(0));
+    blitFluid(fluidRes.divergenceFBO);
 
-    // 4. Clear pressure
-    p = programs.clear;
+    p = progs.clear;
     gl.useProgram(p.program);
-    gl.uniform1i(p.uniforms.uTexture, pressure.read.attach(0));
+    gl.uniform1i(p.uniforms.uTexture, fluidRes.pressure.read.attach(0));
     gl.uniform1f(p.uniforms.value, 0.8);
-    blit(pressure.write);
-    pressure.swap();
+    blitFluid(fluidRes.pressure.write);
+    fluidRes.pressure.swap();
 
-    // 5. Pressure Jacobi solve (16 iterations for ultra-low GPU footprint)
-    p = programs.pressure;
+    p = progs.pressure;
     gl.useProgram(p.program);
     gl.uniform2f(p.uniforms.texelSize, 1 / simWidth, 1 / simHeight);
-    gl.uniform1i(p.uniforms.uDivergence, divergenceFBO.attach(0));
+    gl.uniform1i(p.uniforms.uDivergence, fluidRes.divergenceFBO.attach(0));
     for (let i = 0; i < 16; i++) {
-      gl.uniform1i(p.uniforms.uPressure, pressure.read.attach(1));
-      blit(pressure.write);
-      pressure.swap();
+      gl.uniform1i(p.uniforms.uPressure, fluidRes.pressure.read.attach(1));
+      blitFluid(fluidRes.pressure.write);
+      fluidRes.pressure.swap();
     }
 
-    // 6. Gradient subtraction
-    p = programs.gradSub;
+    p = progs.gradSub;
     gl.useProgram(p.program);
     gl.uniform2f(p.uniforms.texelSize, 1 / simWidth, 1 / simHeight);
-    gl.uniform1i(p.uniforms.uPressure, pressure.read.attach(0));
-    gl.uniform1i(p.uniforms.uVelocity, velocity.read.attach(1));
-    blit(velocity.write);
-    velocity.swap();
+    gl.uniform1i(p.uniforms.uPressure, fluidRes.pressure.read.attach(0));
+    gl.uniform1i(p.uniforms.uVelocity, fluidRes.velocity.read.attach(1));
+    blitFluid(fluidRes.velocity.write);
+    fluidRes.velocity.swap();
 
-    // 7. Advect velocity
-    p = programs.advection;
+    p = progs.advection;
     gl.useProgram(p.program);
     gl.uniform2f(p.uniforms.texelSize, 1 / simWidth, 1 / simHeight);
-    gl.uniform1i(p.uniforms.uVelocity, velocity.read.attach(0));
-    gl.uniform1i(p.uniforms.uSource, velocity.read.attach(0));
+    gl.uniform1i(p.uniforms.uVelocity, fluidRes.velocity.read.attach(0));
+    gl.uniform1i(p.uniforms.uSource, fluidRes.velocity.read.attach(0));
     gl.uniform1f(p.uniforms.dt, dt);
     gl.uniform1f(p.uniforms.dissipation, 0.35);
-    blit(velocity.write);
-    velocity.swap();
+    blitFluid(fluidRes.velocity.write);
+    fluidRes.velocity.swap();
 
-    // 8. Advect dye
     gl.uniform2f(p.uniforms.texelSize, 1 / dyeWidth, 1 / dyeHeight);
-    gl.uniform1i(p.uniforms.uVelocity, velocity.read.attach(0));
-    gl.uniform1i(p.uniforms.uSource, dye.read.attach(1));
+    gl.uniform1i(p.uniforms.uVelocity, fluidRes.velocity.read.attach(0));
+    gl.uniform1i(p.uniforms.uSource, fluidRes.dye.read.attach(1));
     gl.uniform1f(p.uniforms.dissipation, 0.65);
-    blit(dye.write);
-    dye.swap();
+    blitFluid(fluidRes.dye.write);
+    fluidRes.dye.swap();
 
-    // 9. Display composite with smooth palette-synced ambient sky gradient
     const bgTarget = BG_THEMES[state.palette] || BG_THEMES.aurora;
     const bgLerp = Math.min(1.0, dt * 4.5);
     for (let i = 0; i < 3; i++) {
@@ -675,32 +1077,29 @@
       curBgBot[i] += (bgTarget.bot[i] - curBgBot[i]) * bgLerp;
     }
 
-    p = programs.display;
+    p = progs.display;
     gl.useProgram(p.program);
     const cssW = Math.max(1, window.innerWidth || canvas.width);
     const cssH = Math.max(1, window.innerHeight || canvas.height);
-    gl.uniform1i(p.uniforms.uTexture, dye.read.attach(0));
+    gl.uniform1i(p.uniforms.uTexture, fluidRes.dye.read.attach(0));
     gl.uniform1f(p.uniforms.uTime, simTime);
     gl.uniform1f(p.uniforms.uBrightness, state.brightness);
     gl.uniform2f(p.uniforms.uResolution, cssW, cssH);
     gl.uniform1f(p.uniforms.uPixelSize, cssW / Math.max(1, canvas.width));
     gl.uniform3f(p.uniforms.uBgTop, curBgTop[0], curBgTop[1], curBgTop[2]);
     gl.uniform3f(p.uniforms.uBgBottom, curBgBot[0], curBgBot[1], curBgBot[2]);
-    blit(null);
+    blitFluid(null);
   }
 
   function burstPalettePlumes() {
-    if (!useWebGL || !dye || !velocity) return;
-    // Gently fade old dye so the new theme color blooms unmistakably across the desktop
-    if (programs.clear) {
-      gl.useProgram(programs.clear.program);
-      gl.uniform1i(programs.clear.uniforms.uTexture, dye.read.attach(0));
-      gl.uniform1f(programs.clear.uniforms.value, 0.38);
-      blit(dye.write);
-      dye.swap();
+    if (!useFluidWebGL || !fluidRes || !fluidRes.dye || !fluidRes.velocity) return;
+    if (fluidRes.programs.clear) {
+      gl.useProgram(fluidRes.programs.clear.program);
+      gl.uniform1i(fluidRes.programs.clear.uniforms.uTexture, fluidRes.dye.read.attach(0));
+      gl.uniform1f(fluidRes.programs.clear.uniforms.value, 0.38);
+      blitFluid(fluidRes.dye.write);
+      fluidRes.dye.swap();
     }
-
-    // Inject 6 symmetric swirling plumes in the new palette
     const count = 6;
     for (let i = 0; i < count; i++) {
       const angle = (i / count) * Math.PI * 2 + 0.35;
@@ -713,7 +1112,7 @@
   }
 
   // ==================== Graceful Canvas 2D Fallback ====================
-  const ctx2d = !useWebGL ? canvas.getContext('2d') : null;
+  const ctx2d = !hasWebGL ? canvas.getContext('2d') : null;
   let fallbackStars = null;
 
   function ensureFallbackStars() {
@@ -735,12 +1134,10 @@
         const t = rand();
         const c0 = L.colors[0], c1 = L.colors[1];
         fallbackStars.push({
-          nx: rand(),
-          ny: rand(),
+          nx: rand(), ny: rand(),
           r: L.minR + (L.maxR - L.minR) * rs * rs,
           alpha: L.minA + (L.maxA - L.minA) * rand(),
-          vx: L.vx,
-          vy: L.vy,
+          vx: L.vx, vy: L.vy,
           twSpd: L.twSpd * (0.75 + 0.55 * rand()),
           twDep: L.twDep,
           phase: rand() * Math.PI * 2,
@@ -754,7 +1151,47 @@
     return fallbackStars;
   }
 
-  function renderFallback2D(t) {
+  function renderOrbitWaveFallback2D(t, dt, env) {
+    if (!ctx2d) return;
+    if (canvas.width !== window.innerWidth || canvas.height !== window.innerHeight) {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    Core.stepColorVec3(curTheme.primary, targetTheme.primary, dt);
+    Core.stepColorVec3(curTheme.secondary, targetTheme.secondary, dt);
+    Core.stepColorVec3(curTheme.surface, targetTheme.surface, dt);
+    Core.stepColorVec3(curTheme.error, targetTheme.error, dt);
+
+    const w = canvas.width, h = canvas.height;
+    ctx2d.fillStyle = '#030406';
+    ctx2d.fillRect(0, 0, w, h);
+
+    const alpha = Math.max(0, Math.min(1, env.visibility * env.brightnessCoeff * state.brightness));
+    if (alpha <= 0.001) return;
+
+    const p = curTheme.primary.map((v) => Math.round(v * 255));
+    const s = curTheme.secondary.map((v) => Math.round(v * 255));
+    ctx2d.save();
+    ctx2d.globalAlpha = alpha;
+    const grad = ctx2d.createLinearGradient(0, 0, w, h);
+    grad.addColorStop(0, `rgba(${s[0]},${s[1]},${s[2]},0.18)`);
+    grad.addColorStop(0.5, `rgba(${p[0]},${p[1]},${p[2]},0.34)`);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx2d.fillStyle = grad;
+    ctx2d.beginPath();
+    ctx2d.moveTo(0, h);
+    for (let x = 0; x <= w; x += 24) {
+      const nx = x / Math.max(1, w);
+      const y = h * (0.43 - Math.sin(nx * 6.28318 * 1.12 + t * 0.3) * 0.12);
+      ctx2d.lineTo(x, y);
+    }
+    ctx2d.lineTo(w, h);
+    ctx2d.closePath();
+    ctx2d.fill();
+    ctx2d.restore();
+  }
+
+  function renderFluidFallback2D(t) {
     if (!ctx2d) return;
     if (canvas.width !== window.innerWidth || canvas.height !== window.innerHeight) {
       canvas.width = window.innerWidth;
@@ -781,7 +1218,6 @@
       ctx2d.fillRect(0, 0, w, h);
     }
 
-    // 3-layer depth-of-field circular starfield
     const stars = ensureFallbackStars();
     for (let i = 0; i < stars.length; i++) {
       const s = stars[i];
@@ -810,7 +1246,17 @@
 
   // ==================== Main Frame Loop ====================
   function loop(nowMs) {
-    if (state.paused || state.preset === 'custom') {
+    if (isDisposed || document.hidden || state.preset === 'custom') {
+      rafId = 0;
+      return;
+    }
+
+    if (state.preset === 'webgl-fluid' && state.paused) {
+      rafId = 0;
+      return;
+    }
+
+    if (state.preset === 'orbit-wave' && lifecycle.mode === 'hidden') {
       rafId = 0;
       return;
     }
@@ -822,11 +1268,33 @@
     if (deltaMs < minDelta) return;
     lastFrameMs = nowMs;
 
-    const dt = Math.min(0.033, Math.max(0.008, deltaMs / 1000));
-    simTime += dt;
+    const dt = Math.min(0.05, Math.max(0.001, deltaMs / 1000));
 
-    if (useWebGL) {
-      // Gentle autonomous aurora drift
+    if (state.preset === 'orbit-wave') {
+      lifecycle.elapsed += dt;
+      const env = Core.evaluateLifecycleEnvelope(lifecycle.mode, lifecycle.elapsed);
+      if (env.done && env.mode !== lifecycle.mode) {
+        lifecycle.mode = env.mode;
+        lifecycle.elapsed = 0.0;
+      }
+
+      if (hasWebGL) {
+        stepOrbitWave(dt, env);
+      } else {
+        motionTime = Core.integrateMotionTime(motionTime, dt, env.envelopeSpeed, state.speed);
+        renderOrbitWaveFallback2D(motionTime, dt, env);
+      }
+
+      if (lifecycle.mode === 'hidden') {
+        releaseAllGpuResources();
+      }
+      return;
+    }
+
+    // Legacy WebGL Fluid path
+    const fluidDt = Math.min(0.033, Math.max(0.008, dt));
+    simTime += fluidDt;
+    if (useFluidWebGL) {
       if (simTime - lastAutoSplat > 2.2) {
         lastAutoSplat = simTime;
         const ax = 0.15 + Math.random() * 0.7;
@@ -842,14 +1310,17 @@
         splat(pointer.x, pointer.y, pointer.dx * 1600, pointer.dy * 1600, pickPaletteColor(scale));
       }
 
-      stepWebGL(dt);
+      stepFluidWebGL(fluidDt);
     } else {
-      renderFallback2D(simTime);
+      renderFluidFallback2D(simTime);
     }
   }
 
   function startLoop() {
-    if (!rafId && !state.paused && state.preset !== 'custom') {
+    if (isDisposed || document.hidden || state.preset === 'custom') return;
+    if (state.preset === 'webgl-fluid' && state.paused) return;
+    if (state.preset === 'orbit-wave' && lifecycle.mode === 'hidden') return;
+    if (!rafId) {
       lastFrameMs = performance.now();
       rafId = requestAnimationFrame(loop);
     }
@@ -862,69 +1333,214 @@
     }
   }
 
+  function applyThemePayload(themeObj, paletteKey) {
+    const def = THEME_PRESET_DEFAULTS[paletteKey] || Core.TOKYO_NIGHT_FALLBACK;
+    if (themeObj && typeof themeObj === 'object') {
+      targetTheme.primary = Core.sanitizeVec3(themeObj.primary, def.primary);
+      targetTheme.secondary = Core.sanitizeVec3(themeObj.secondary, def.secondary);
+      targetTheme.surface = Core.sanitizeVec3(themeObj.surface, def.surface);
+      targetTheme.error = Core.sanitizeVec3(themeObj.error, def.error);
+    } else {
+      targetTheme.primary = [...def.primary];
+      targetTheme.secondary = [...def.secondary];
+      targetTheme.surface = [...def.surface];
+      targetTheme.error = [...def.error];
+    }
+  }
+
+  function setMediaInternal(presetId, mediaUrl) {
+    const nextPreset = (presetId || 'orbit-wave').toLowerCase();
+    const prevPreset = state.preset;
+    state.preset = nextPreset;
+    state.mediaUrl = mediaUrl || '';
+
+    if (nextPreset === 'custom' && state.mediaUrl) {
+      releaseAllGpuResources();
+      canvas.style.display = 'none';
+      const lower = state.mediaUrl.toLowerCase();
+      if (lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.mov')) {
+        customImage.style.display = 'none';
+        if (customVideo.src !== state.mediaUrl) customVideo.src = state.mediaUrl;
+        customVideo.style.display = 'block';
+        if (!state.paused) customVideo.play().catch(() => {});
+      } else {
+        customVideo.pause();
+        customVideo.style.display = 'none';
+        customImage.src = state.mediaUrl;
+        customImage.style.display = 'block';
+      }
+      return;
+    }
+
+    customVideo.pause();
+    customVideo.style.display = 'none';
+    customImage.style.display = 'none';
+    canvas.style.display = 'block';
+
+    if (prevPreset !== nextPreset) {
+      if (nextPreset === 'orbit-wave') {
+        releaseFluidResources();
+        if (!state.paused) {
+          lifecycle.mode = 'intro';
+          lifecycle.elapsed = 0.0;
+        }
+      } else if (nextPreset === 'webgl-fluid') {
+        releaseOrbitWaveResources();
+      }
+    }
+  }
+
   // ==================== Host Bridge API ====================
   window.taoWallpaper = {
-    setPaused(p) {
-      state.paused = !!p;
-      if (state.paused) {
-        stopLoop();
-        if (customVideo.style.display === 'block') customVideo.pause();
-      } else {
-        if (customVideo.style.display === 'block') customVideo.play().catch(() => {});
-        else startLoop();
+    applyState(payload) {
+      if (isDisposed || !payload || typeof payload !== 'object') return;
+
+      const prevPaused = state.paused;
+      const prevPreset = state.preset;
+      const prevRenderScale = state.renderScale;
+
+      if (typeof payload.brightness === 'number' && Number.isFinite(payload.brightness)) {
+        state.brightness = Math.max(0.2, Math.min(1.5, payload.brightness));
+        customVideo.style.filter = `brightness(${state.brightness})`;
+        customImage.style.filter = `brightness(${state.brightness})`;
       }
+      if (typeof payload.speed === 'number' && Number.isFinite(payload.speed)) {
+        state.speed = Math.max(0.1, Math.min(2.5, payload.speed));
+      }
+      if (typeof payload.renderScale === 'number' && Number.isFinite(payload.renderScale)) {
+        state.renderScale = Math.max(0.5, Math.min(1.0, payload.renderScale));
+      }
+      if (typeof payload.fpsLimit === 'number' && Number.isFinite(payload.fpsLimit)) {
+        state.fpsLimit = Math.max(15, Math.min(120, Math.round(payload.fpsLimit)));
+      }
+      if (typeof payload.interactiveMouse === 'boolean') {
+        state.interactiveMouse = payload.interactiveMouse;
+      }
+      if (typeof payload.visibility === 'number' && Number.isFinite(payload.visibility)) {
+        state.visibility = Math.max(0.0, Math.min(1.0, payload.visibility));
+      }
+
+      const palKey = ((payload.palette || state.palette || 'aurora') + '').toLowerCase();
+      const normalizedPal = palKey === 'sunset' ? 'rareflare' : palKey;
+      const paletteChanged = state.palette !== normalizedPal;
+      state.palette = normalizedPal;
+      applyThemePayload(payload.theme, normalizedPal);
+
+      setMediaInternal(payload.presetId || state.preset, payload.mediaUrl !== undefined ? payload.mediaUrl : state.mediaUrl);
+
+      if (state.renderScale !== prevRenderScale && state.preset === 'webgl-fluid' && fluidRes) {
+        resizeFluidFBOs();
+      }
+
+      if (state.preset === 'webgl-fluid' && paletteChanged && PALETTES[normalizedPal]) {
+        colorCycle = 0;
+        if (useFluidWebGL && fluidRes) {
+          burstPalettePlumes();
+          if (state.paused) stepFluidWebGL(0.016);
+        }
+      }
+
+      const nextPaused = !!payload.paused;
+      const nextReason = payload.pauseReason || '';
+      const nextEpoch = Number(payload.lifecycleEpoch) || 0;
+      const epochAdvanced = nextEpoch !== lifecycle.epochSeen;
+      lifecycle.epochSeen = nextEpoch;
+
+      state.paused = nextPaused;
+      state.pauseReason = nextReason;
+
+      if (state.preset === 'custom') {
+        if (state.paused) {
+          if (customVideo.style.display === 'block') customVideo.pause();
+        } else {
+          if (customVideo.style.display === 'block') customVideo.play().catch(() => {});
+        }
+        return;
+      }
+
+      if (state.preset === 'orbit-wave') {
+        if (state.paused) {
+          if (nextReason === 'session-lock' || nextReason === 'suspend') {
+            if (lifecycle.mode !== 'exit' && lifecycle.mode !== 'hidden') {
+              lifecycle.mode = 'exit';
+              lifecycle.elapsed = 0.0;
+              startLoop();
+            }
+          } else if (nextReason === 'disabled' || nextReason === 'fullscreen' || nextReason === 'maximized') {
+            if (lifecycle.mode !== 'exit' && lifecycle.mode !== 'hidden') {
+              lifecycle.mode = 'exit';
+              lifecycle.elapsed = 0.0;
+              startLoop();
+            }
+          } else if (lifecycle.mode !== 'exit' && lifecycle.mode !== 'hidden') {
+            lifecycle.mode = 'exit';
+            lifecycle.elapsed = 0.0;
+            startLoop();
+          }
+        } else {
+          if (prevPaused || epochAdvanced || prevPreset !== 'orbit-wave' || lifecycle.mode === 'exit' || lifecycle.mode === 'hidden') {
+            lifecycle.mode = 'intro';
+            lifecycle.elapsed = 0.0;
+          }
+          startLoop();
+        }
+      } else {
+        // webgl-fluid
+        if (state.paused) {
+          stopLoop();
+          if (nextReason === 'fullscreen' || nextReason === 'session-lock' || nextReason === 'suspend') {
+            releaseFluidResources();
+          }
+        } else {
+          startLoop();
+        }
+      }
+    },
+
+    setPaused(p) {
+      this.applyState({ paused: !!p });
     },
 
     setPalette(name) {
       const key = (name || 'aurora').toLowerCase() === 'sunset' ? 'rareflare' : (name || 'aurora').toLowerCase();
-      if (!PALETTES[key]) return;
-      const changed = state.palette !== key;
-      state.palette = key;
-      if (changed) {
-        colorCycle = 0;
-        if (useWebGL) {
-          burstPalettePlumes();
-          if (state.paused) stepWebGL(0.016);
-        } else {
-          renderFallback2D(simTime);
-        }
-      }
+      this.applyState({ palette: key });
     },
 
     setBrightness(v) {
-      state.brightness = Math.max(0.2, Math.min(1.5, Number(v) || 1.0));
-      customVideo.style.filter = `brightness(${state.brightness})`;
-      customImage.style.filter = `brightness(${state.brightness})`;
+      this.applyState({ brightness: Number(v) || 1.0 });
+    },
+
+    setSpeed(v) {
+      this.applyState({ speed: Number(v) || 1.0 });
+    },
+
+    setRenderScale(v) {
+      this.applyState({ renderScale: Number(v) || 1.0 });
+    },
+
+    setInteractiveMouse(v) {
+      this.applyState({ interactiveMouse: !!v });
     },
 
     setFpsLimit(fps) {
-      state.fpsLimit = Math.max(15, Math.min(120, Number(fps) || 60));
+      this.applyState({ fpsLimit: Number(fps) || 60 });
     },
 
     setMedia(presetId, mediaUrl) {
-      state.preset = presetId || 'webgl-fluid';
-      state.mediaUrl = mediaUrl || '';
-      if (state.preset === 'custom' && state.mediaUrl) {
-        stopLoop();
-        canvas.style.display = 'none';
-        const lower = state.mediaUrl.toLowerCase();
-        if (lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.mov')) {
-          customImage.style.display = 'none';
-          if (customVideo.src !== state.mediaUrl) customVideo.src = state.mediaUrl;
-          customVideo.style.display = 'block';
-          if (!state.paused) customVideo.play().catch(() => {});
-        } else {
-          customVideo.pause();
-          customVideo.style.display = 'none';
-          customImage.src = state.mediaUrl;
-          customImage.style.display = 'block';
-        }
+      this.applyState({ presetId, mediaUrl });
+    },
+
+    setViewportLayout(originX, originY, canvasW, canvasH) {
+      const cw = Number(canvasW) || 0;
+      const ch = Number(canvasH) || 0;
+      if (cw > 0 && ch > 0) {
+        viewportLayout.useCustom = true;
+        viewportLayout.originX = Number(originX) || 0;
+        viewportLayout.originY = Number(originY) || 0;
+        viewportLayout.canvasW = cw;
+        viewportLayout.canvasH = ch;
       } else {
-        customVideo.pause();
-        customVideo.style.display = 'none';
-        customImage.style.display = 'none';
-        canvas.style.display = 'block';
-        startLoop();
+        viewportLayout.useCustom = false;
       }
     },
 
@@ -939,14 +1555,40 @@
       if (Math.abs(pointer.dx) > 0.0005 || Math.abs(pointer.dy) > 0.0005) {
         pointer.moved = true;
       }
+    },
+
+    dispose() {
+      isDisposed = true;
+      lifecycle.mode = 'hidden';
+      releaseAllGpuResources();
     }
   };
 
-  window.addEventListener('resize', () => {
-    if (useWebGL) resizeWebGL();
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopLoop();
+      releaseAllGpuResources();
+    } else if (!isDisposed && !state.paused && state.preset !== 'custom') {
+      if (state.preset === 'orbit-wave') {
+        lifecycle.mode = 'intro';
+        lifecycle.elapsed = 0.0;
+      }
+      startLoop();
+    }
   });
 
-  if (useWebGL) initWebGLPipeline();
+  window.addEventListener('resize', () => {
+    if (state.preset === 'orbit-wave') {
+      resizeOrbitWaveCanvas();
+    } else if (state.preset === 'webgl-fluid' && useFluidWebGL && fluidRes) {
+      resizeFluidFBOs();
+    }
+  });
+
+  window.addEventListener('pagehide', () => window.taoWallpaper.dispose());
+  window.addEventListener('beforeunload', () => window.taoWallpaper.dispose());
+
+  loadWaveFragOnce();
   startLoop();
 })();
 </script>

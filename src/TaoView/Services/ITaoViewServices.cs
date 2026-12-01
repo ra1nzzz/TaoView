@@ -151,6 +151,8 @@ public interface IDesktopItemsService
     string? CreateNewFolder(string baseName = "新建文件夹");
     string? CreateNewFile(string baseName = "新建文本文档", string extension = ".txt");
     bool ShowProperties(string fullPath);
+    bool CanUninstallItem(DesktopFileItem item);
+    bool UninstallItem(DesktopFileItem item);
     bool OpenTerminalHere();
     void ApplySortMode(DesktopSortMode sortMode);
     void AutoAlignDesktopIcons();

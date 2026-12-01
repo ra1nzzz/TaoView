@@ -8,11 +8,11 @@
         ShowInTaskbar="False"
         ShowActivated="False"
         Topmost="False"
-        Background="#070B14"
+        Background="#050507"
         WindowStartupLocation="Manual">
-    <Grid Background="#070B14">
+    <Grid Background="#050507">
         <wv2:WebView2 x:Name="WallpaperWebView"
-                      DefaultBackgroundColor="#070B14"
+                      DefaultBackgroundColor="#050507"
                       IsHitTestVisible="False" />
     </Grid>
 </Window>

@@ -2578,6 +2578,171 @@ finally
     try { Directory.Delete(tempDataDir, true); } catch { }
 }
 
+// 14. Orbit Wave OLED Wallpaper: TaoThemeTokens, OLED Surface Protection, Random Palette & Config Normalization
+{
+    var tokyoFallback = TaoThemeTokens.ResolveByPalette("random", customPaletteSpec: "invalid-spec");
+    Check("TaoThemeTokens falls back to Tokyo-Night when custom/random spec missing",
+        tokyoFallback.Primary == TaoThemeTokens.FallbackPrimary &&
+        tokyoFallback.Secondary == TaoThemeTokens.FallbackSecondary &&
+        tokyoFallback.Error == TaoThemeTokens.FallbackError &&
+        TaoThemeTokens.RelativeLuminance(tokyoFallback.Surface) <= 0.16);
+
+    var lightProtected = TaoThemeTokens.ProtectOledSurface(System.Windows.Media.Color.FromRgb(255, 255, 255), isLightTheme: true);
+    Check("TaoThemeTokens.ProtectOledSurface darkens bright/light surfaces for OLED contrast",
+        TaoThemeTokens.RelativeLuminance(lightProtected) <= 0.16);
+
+    var auroraTokens = TaoThemeTokens.ResolveByPalette("aurora", accentColorHex: "#3D7FFF");
+    var sunsetTokens = TaoThemeTokens.ResolveByPalette("sunset");
+    var rareTokens = TaoThemeTokens.ResolveByPalette("rareflare");
+    Check("TaoThemeTokens resolves aurora & maps sunset alias to rareflare",
+        auroraTokens.PaletteKey == "aurora" &&
+        auroraTokens.Primary == System.Windows.Media.Color.FromRgb(0x3D, 0x7F, 0xFF) &&
+        sunsetTokens.PaletteKey == "rareflare" &&
+        sunsetTokens.Primary == rareTokens.Primary);
+
+    var (randSpec, randTokens) = TaoThemeTokens.GenerateRandomPalette(auroraTokens, new Random(42));
+    var parsedRand = TaoThemeTokens.ResolveByPalette("random", customPaletteSpec: randSpec);
+    Check("TaoThemeTokens.GenerateRandomPalette produces valid round-trippable OLED palette",
+        parsedRand.PaletteKey == "random" &&
+        parsedRand.Primary == randTokens.Primary &&
+        parsedRand.Secondary == randTokens.Secondary &&
+        TaoThemeTokens.RelativeLuminance(parsedRand.Surface) <= 0.16 &&
+        randTokens.Primary != auroraTokens.Primary);
+
+    string wpDir = Path.Combine(Path.GetTempPath(), "TaoView_WpTest_" + Guid.NewGuid().ToString("N")[..8]);
+    try
+    {
+        var cfgSvc = new ConfigService(wpDir);
+        Check("WallpaperSettings defaults to Orbit Wave with cursorInteractive=false and renderScale=1.0",
+            cfgSvc.Current.Wallpaper.PresetId == WallpaperPresets.OrbitWave &&
+            cfgSvc.Current.Wallpaper.InteractiveMouse == false &&
+            Math.Abs(cfgSvc.Current.Wallpaper.Speed - 1.0) < 1e-6 &&
+            Math.Abs(cfgSvc.Current.Wallpaper.RenderScale - 1.0) < 1e-6 &&
+            Math.Abs(cfgSvc.Current.Wallpaper.Brightness - 1.0) < 1e-6);
+
+        cfgSvc.Update(c =>
+        {
+            c.General.FluidOrbPalette = "random";
+            c.General.CustomPaletteSpec = randSpec;
+            c.Wallpaper.PresetId = WallpaperPresets.WebGlFluid;
+            c.Wallpaper.Speed = 9.9;
+            c.Wallpaper.RenderScale = 0.1;
+            c.Wallpaper.Brightness = 5.0;
+            c.Wallpaper.FpsLimit = 240;
+            c.Wallpaper.InteractiveMouse = true;
+        });
+
+        var reloaded = new ConfigService(wpDir);
+        Check("ConfigService preserves webgl-fluid preset and clamps Speed/RenderScale/Brightness/FpsLimit",
+            reloaded.Current.Wallpaper.PresetId == WallpaperPresets.WebGlFluid &&
+            Math.Abs(reloaded.Current.Wallpaper.Speed - 2.5) < 1e-6 &&
+            Math.Abs(reloaded.Current.Wallpaper.RenderScale - 0.5) < 1e-6 &&
+            Math.Abs(reloaded.Current.Wallpaper.Brightness - 1.5) < 1e-6 &&
+            reloaded.Current.Wallpaper.FpsLimit == 120 &&
+            reloaded.Current.Wallpaper.InteractiveMouse == true &&
+            reloaded.Current.General.FluidOrbPalette == "random" &&
+            reloaded.Current.General.CustomPaletteSpec == randSpec);
+
+        Check("WallpaperPresets.Normalize preserves custom & defaults unknown to orbit-wave",
+            WallpaperPresets.Normalize("custom") == WallpaperPresets.Custom &&
+            WallpaperPresets.Normalize("unknown-preset") == WallpaperPresets.OrbitWave);
+    }
+    finally
+    {
+        try { Directory.Delete(wpDir, true); } catch { }
+    }
+
+    string wpAssetsDir = Path.Combine(AppContext.BaseDirectory, "Assets", "wallpaper");
+    string waveFragPath = Path.Combine(wpAssetsDir, "wave.frag");
+    string coreJsPath = Path.Combine(wpAssetsDir, "orbit-wave-core.js");
+    string fluidHtmlPath = Path.Combine(wpAssetsDir, "fluid.html");
+    bool filesExist = File.Exists(waveFragPath) && File.Exists(coreJsPath) && File.Exists(fluidHtmlPath);
+    string waveFragText = filesExist ? File.ReadAllText(waveFragPath) : string.Empty;
+    string coreJsText = filesExist ? File.ReadAllText(coreJsPath) : string.Empty;
+    string fluidHtmlText = filesExist ? File.ReadAllText(fluidHtmlPath) : string.Empty;
+    string[] expectedUniforms =
+    {
+        "u_resolution", "u_origin", "u_canvas", "u_time", "u_brightness",
+        "u_visibility", "u_primary", "u_secondary", "u_surface", "u_error",
+        "u_pointer", "u_pointer_strength"
+    };
+    Check("Orbit Wave wallpaper assets copied with intact GLSL uniforms, IGN dither, single triangle & lifecycle API",
+        filesExist &&
+        expectedUniforms.All(u => waveFragText.Contains(u, StringComparison.Ordinal)) &&
+        waveFragText.Contains("saturate_color", StringComparison.Ordinal) &&
+        waveFragText.Contains("52.9829189", StringComparison.Ordinal) &&
+        coreJsText.Contains("[-1, -1, 3, -1, -1, 3]", StringComparison.Ordinal) &&
+        fluidHtmlText.Contains("applyState", StringComparison.Ordinal) &&
+        fluidHtmlText.Contains("dispose()", StringComparison.Ordinal));
+}
+
+// 15. Desktop Icon Uninstall Entry: eligibility, command parser & registry entry matcher
+{
+    var lnkExeItem = new DesktopFileItem
+    {
+        FullPath = @"C:\Users\Test\Desktop\App.lnk",
+        DisplayName = "DemoApp",
+        Extension = ".lnk",
+        Category = DesktopItemCategory.App,
+        ShortcutTargetPath = @"C:\Program Files\DemoApp\bin\DemoApp.exe"
+    };
+    var lnkUwpItem = new DesktopFileItem
+    {
+        FullPath = @"C:\Users\Test\Desktop\StoreApp.lnk",
+        DisplayName = "StoreApp",
+        Extension = ".lnk",
+        Category = DesktopItemCategory.App,
+        ShortcutTargetPath = null
+    };
+    var docLnkItem = new DesktopFileItem
+    {
+        FullPath = @"C:\Users\Test\Desktop\Report.lnk",
+        DisplayName = "Report",
+        Extension = ".lnk",
+        Category = DesktopItemCategory.App,
+        ShortcutTargetPath = @"C:\Docs\Report.pdf"
+    };
+    var txtItem = new DesktopFileItem
+    {
+        FullPath = @"C:\Users\Test\Desktop\notes.txt",
+        DisplayName = "notes.txt",
+        Extension = ".txt",
+        Category = DesktopItemCategory.Document
+    };
+    var folderItem = new DesktopFileItem
+    {
+        FullPath = @"C:\Users\Test\Desktop\Projects",
+        DisplayName = "Projects",
+        IsDirectory = true,
+        Category = DesktopItemCategory.Folder
+    };
+
+    Check("DesktopItemsService.CanUninstallItemStatic allows app shortcuts/UWP and excludes docs/folders",
+        DesktopItemsService.CanUninstallItemStatic(lnkExeItem) &&
+        DesktopItemsService.CanUninstallItemStatic(lnkUwpItem) &&
+        !DesktopItemsService.CanUninstallItemStatic(docLnkItem) &&
+        !DesktopItemsService.CanUninstallItemStatic(txtItem) &&
+        !DesktopItemsService.CanUninstallItemStatic(folderItem));
+
+    var (qFile, qArgs) = DesktopItemsService.ParseUninstallCommand("\"C:\\Program Files\\Demo\\unins000.exe\" /SILENT");
+    var (uFile, uArgs) = DesktopItemsService.ParseUninstallCommand("C:\\Program Files\\Demo\\uninstall.exe /S");
+    var (msiFile, msiArgs) = DesktopItemsService.ParseUninstallCommand("MsiExec.exe /I{12345678-1234-1234-1234-1234567890AB}");
+    Check("DesktopItemsService.ParseUninstallCommand parses quoted, unquoted-with-spaces & converts MsiExec /I -> /X",
+        qFile == @"C:\Program Files\Demo\unins000.exe" && qArgs == "/SILENT" &&
+        uFile == @"C:\Program Files\Demo\uninstall.exe" && uArgs == "/S" &&
+        msiFile == "MsiExec.exe" && msiArgs == "/X{12345678-1234-1234-1234-1234567890AB}");
+
+    var entries = new[]
+    {
+        new DesktopItemsService.UninstallRegistryEntry("DemoApp", @"C:\Other\Wrong", null, "\"C:\\Other\\Wrong\\u.exe\"", IsSystemComponent: true),
+        new DesktopItemsService.UninstallRegistryEntry("DemoApp Helper", @"C:\Helper", null, "\"C:\\Helper\\u.exe\"", IsSystemComponent: false),
+        new DesktopItemsService.UninstallRegistryEntry("Demo Studio Suite", @"C:\Program Files\DemoApp\", @"C:\Program Files\DemoApp\bin\DemoApp.exe,0", "\"C:\\Program Files\\DemoApp\\unins000.exe\"", IsSystemComponent: false)
+    };
+    var bestMatch = DesktopItemsService.SelectBestUninstallEntry(entries, @"C:\Program Files\DemoApp\bin\DemoApp.exe", DesktopItemsService.NormalizeShortcutDisplayName("DemoApp - 快捷方式"));
+    Check("DesktopItemsService.SelectBestUninstallEntry skips SystemComponent & prefers InstallLocation/DisplayIcon match",
+        bestMatch is not null && bestMatch.DisplayName == "Demo Studio Suite");
+}
+
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");
 return failed == 0 ? 0 : 1;
 
@@ -2705,6 +2870,8 @@ sealed class TestDesktopItemsService : IDesktopItemsService
     public string? CreateNewFolder(string baseName = "新建文件夹") => null;
     public string? CreateNewFile(string baseName = "新建文本文档", string extension = ".txt") => null;
     public bool ShowProperties(string fullPath) => false;
+    public bool CanUninstallItem(DesktopFileItem item) => false;
+    public bool UninstallItem(DesktopFileItem item) => false;
     public bool OpenTerminalHere() => false;
     public void ApplySortMode(DesktopSortMode sortMode) { }
     public void AutoAlignDesktopIcons() { }

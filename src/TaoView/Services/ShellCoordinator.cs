@@ -46,6 +46,11 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
     private bool _isTopBarHiddenForFullscreen;
     private bool _wallpaperPaused;
     private string? _wallpaperPauseReason;
+    private bool _isSessionLocked;
+    private bool _isSystemSuspended;
+    private bool _isWallpaperExiting;
+    private int _wallpaperLifecycleEpoch;
+    private CancellationTokenSource? _wallpaperExitCts;
     private int _exitOnce;
 
     [DllImport("user32.dll")]
@@ -101,6 +106,8 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         _services = services;
         _config.ConfigChanged += OnConfigChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
         _winEvents.WindowShown += OnSystemWindowShownOrActivated;
         _winEvents.ForegroundChanged += OnSystemWindowShownOrActivated;
         _winEvents.WindowMoveSizeEnded += OnSystemWindowMoveSizeEnded;
@@ -529,7 +536,10 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
 
         _envTimer.Change(Timeout.Infinite, Timeout.Infinite);
         _cursorTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        try { _wallpaperExitCts?.Cancel(); _wallpaperExitCts?.Dispose(); _wallpaperExitCts = null; } catch { }
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _config.ConfigChanged -= OnConfigChanged;
         _winEvents.WindowShown -= OnSystemWindowShownOrActivated;
         _winEvents.ForegroundChanged -= OnSystemWindowShownOrActivated;
@@ -540,7 +550,7 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
 
         DispatchUi(() =>
         {
-            DestroyWallpaperWindow();
+            DestroyWallpaperWindowImmediate();
             try { _settingsWindow?.Close(); } catch { }
             try { _genieWindow?.Close(); } catch { }
             try { _widgetsWindow?.Close(); } catch { }
@@ -723,14 +733,15 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
 
         // 4. Genie overlay stays tightly sized to active animation union (2x2 Hidden when idle)
 
-        // 5. Optional WebGL Wallpaper (strictly lazy create / full destroy when off!)
+        // 5. Optional WebGL Wallpaper (strictly lazy create / smooth 1s exit & full destroy when off!)
         if (cfg.Wallpaper.Enabled)
         {
+            CancelWallpaperExit();
             EnsureWallpaperWindowRunning();
         }
         else
         {
-            DestroyWallpaperWindow();
+            BeginGracefulWallpaperDestroy();
         }
     }
 
@@ -782,6 +793,7 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
             return;
         }
 
+        Interlocked.Increment(ref _wallpaperLifecycleEpoch);
         _wallpaperWindow = new WallpaperWindow(_services);
         _wallpaperWindow.Left = _primaryDisplay.BoundsDip.Left;
         _wallpaperWindow.Top = _primaryDisplay.BoundsDip.Top;
@@ -800,8 +812,54 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         BroadcastWallpaperState();
     }
 
-    private void DestroyWallpaperWindow()
+    private void CancelWallpaperExit()
     {
+        _isWallpaperExiting = false;
+        if (_wallpaperExitCts is null) return;
+        try { _wallpaperExitCts.Cancel(); } catch { }
+        try { _wallpaperExitCts.Dispose(); } catch { }
+        _wallpaperExitCts = null;
+    }
+
+    private void BeginGracefulWallpaperDestroy()
+    {
+        if (_wallpaperWindow is null)
+        {
+            CancelWallpaperExit();
+            return;
+        }
+
+        if (string.Equals(_config.Current.Wallpaper.PresetId, WallpaperPresets.OrbitWave, StringComparison.OrdinalIgnoreCase) && !_isWallpaperExiting)
+        {
+            CancelWallpaperExit();
+            _isWallpaperExiting = true;
+            var cts = new CancellationTokenSource();
+            _wallpaperExitCts = cts;
+            BroadcastWallpaperState();
+
+            _ = Task.Delay(1080, cts.Token).ContinueWith(t =>
+            {
+                if (t.IsCanceled) return;
+                DispatchUi(() =>
+                {
+                    if (cts.IsCancellationRequested || _config.Current.Wallpaper.Enabled) return;
+                    _isWallpaperExiting = false;
+                    DestroyWallpaperWindowImmediate();
+                    BroadcastStatus();
+                });
+            }, TaskScheduler.Default);
+            return;
+        }
+
+        if (!_isWallpaperExiting)
+        {
+            DestroyWallpaperWindowImmediate();
+        }
+    }
+
+    private void DestroyWallpaperWindowImmediate()
+    {
+        CancelWallpaperExit();
         if (_wallpaperWindow is null) return;
         try
         {
@@ -827,18 +885,7 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
             bool fullscreen = _windowEnumerator.IsForegroundFullscreen(primary);
             bool maximized = cfg.Wallpaper.Enabled && _windowEnumerator.IsAnyWindowMaximized(primary);
 
-            bool pauseWall = false;
-            string? reason = null;
-            if (cfg.General.PauseOnFullscreen && fullscreen)
-            {
-                pauseWall = true;
-                reason = "fullscreen";
-            }
-            else if (cfg.General.PauseOnFullscreen && maximized)
-            {
-                pauseWall = true;
-                reason = "maximized";
-            }
+            var (pauseWall, reason) = ComputeWallpaperPause(cfg, fullscreen, maximized);
 
             bool envChanged = fullscreen != _isFullscreen || maximized != _isMaximized;
             _isFullscreen = fullscreen;
@@ -931,6 +978,76 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         DispatchUi(() => WallpaperCursorMoved?.Invoke(nx, ny, down));
     }
 
+    private (bool Pause, string? Reason) ComputeWallpaperPause(TaoViewConfig cfg, bool fullscreen, bool maximized)
+    {
+        if (_isSystemSuspended) return (true, "suspend");
+        if (_isSessionLocked) return (true, "session-lock");
+        if (cfg.General.PauseOnFullscreen && fullscreen) return (true, "fullscreen");
+        if (cfg.General.PauseOnFullscreen && maximized) return (true, "maximized");
+        return (false, null);
+    }
+
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        switch (e.Reason)
+        {
+            case SessionSwitchReason.SessionLock:
+            case SessionSwitchReason.ConsoleDisconnect:
+            case SessionSwitchReason.RemoteDisconnect:
+            case SessionSwitchReason.SessionLogoff:
+                _isSessionLocked = true;
+                SyncWallpaperLifecyclePause();
+                break;
+
+            case SessionSwitchReason.SessionUnlock:
+            case SessionSwitchReason.ConsoleConnect:
+            case SessionSwitchReason.RemoteConnect:
+                _isSessionLocked = false;
+                Interlocked.Increment(ref _wallpaperLifecycleEpoch);
+                SyncWallpaperLifecyclePause(forceBroadcast: true);
+                if (_config.Current.Wallpaper.Enabled)
+                {
+                    Task.Delay(400).ContinueWith(_ => ReattachDesktopLayers());
+                }
+                break;
+        }
+    }
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        switch (e.Mode)
+        {
+            case PowerModes.Suspend:
+                _isSystemSuspended = true;
+                SyncWallpaperLifecyclePause();
+                break;
+
+            case PowerModes.Resume:
+                _isSystemSuspended = false;
+                Interlocked.Increment(ref _wallpaperLifecycleEpoch);
+                SyncWallpaperLifecyclePause(forceBroadcast: true);
+                if (_config.Current.Wallpaper.Enabled)
+                {
+                    Task.Delay(450).ContinueWith(_ => ReattachDesktopLayers());
+                }
+                break;
+        }
+    }
+
+    private void SyncWallpaperLifecyclePause(bool forceBroadcast = false)
+    {
+        var cfg = _config.Current;
+        var (pauseWall, reason) = ComputeWallpaperPause(cfg, _isFullscreen, _isMaximized);
+        bool changed = pauseWall != _wallpaperPaused || reason != _wallpaperPauseReason;
+        _wallpaperPaused = pauseWall;
+        _wallpaperPauseReason = reason;
+        if (changed || forceBroadcast)
+        {
+            UpdateCursorPollingState();
+            BroadcastWallpaperState();
+        }
+    }
+
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
     {
         // Delay slightly so Windows finishes applying 1080p <-> GameViewer 4K mode switch
@@ -939,16 +1056,26 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
 
     private void BroadcastWallpaperState()
     {
-        var w = _config.Current.Wallpaper;
+        var cfg = _config.Current;
+        var w = cfg.Wallpaper;
+        bool paused = _wallpaperPaused || _isWallpaperExiting;
+        string? reason = _isWallpaperExiting ? "disabled" : _wallpaperPauseReason;
         var state = new WallpaperRuntimeState
         {
-            IsPaused = _wallpaperPaused,
-            PauseReason = _wallpaperPauseReason,
-            PresetId = w.PresetId,
+            IsPaused = paused,
+            PauseReason = reason,
+            PresetId = WallpaperPresets.Normalize(w.PresetId),
             CustomMediaPath = w.CustomMediaPath,
             Brightness = w.Brightness,
+            Speed = w.Speed,
+            RenderScale = w.RenderScale,
             FpsLimit = w.FpsLimit,
-            Palette = w.Palette
+            InteractiveMouse = w.InteractiveMouse,
+            Visibility = paused ? 0.0 : 1.0,
+            LifecycleCommand = paused ? "exit" : "intro",
+            LifecycleEpoch = Volatile.Read(ref _wallpaperLifecycleEpoch),
+            Palette = TaoThemeTokens.NormalizePaletteKey(cfg.General.FluidOrbPalette),
+            ThemeTokens = TaoThemeTokens.Resolve(cfg)
         };
         DispatchUi(() => WallpaperStateChanged?.Invoke(state));
     }
@@ -971,6 +1098,10 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
     {
         _envTimer.Dispose();
         _cursorTimer.Dispose();
+        try { _wallpaperExitCts?.Cancel(); _wallpaperExitCts?.Dispose(); _wallpaperExitCts = null; } catch { }
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         RestoreAllNativeStateSafe();
     }
 }
