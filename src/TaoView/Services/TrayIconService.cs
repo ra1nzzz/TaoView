@@ -137,6 +137,18 @@ public sealed class TrayIconService : IDisposable
     {
         try
         {
+            var res = System.Windows.Application.GetResourceStream(
+                new Uri("pack://application:,,,/Assets/branding/taoview.ico", UriKind.Absolute));
+            if (res?.Stream != null)
+            {
+                using var s = res.Stream;
+                return new Icon(s, new Size(32, 32));
+            }
+        }
+        catch { }
+
+        try
+        {
             string icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "branding", "taoview.ico");
             if (File.Exists(icoPath))
             {

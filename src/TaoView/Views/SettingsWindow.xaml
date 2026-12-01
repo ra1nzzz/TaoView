@@ -328,9 +328,9 @@
                                             </DockPanel>
                                             <DockPanel Margin="0,8"><CheckBox x:Name="ChkDockMag" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveDock_Click" /><TextBlock Text="悬停放大动效" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
                                             <DockPanel x:Name="PanelDockMagScale" Margin="14,6,0,6">
-                                                <TextBlock x:Name="LblDockMagScale" DockPanel.Dock="Right" Text="1.45x" Width="46" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="LblDockMagScale" DockPanel.Dock="Right" Text="1.25x" Width="46" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
                                                 <TextBlock Text="最大放大倍率" Width="116" Foreground="#CCFFFFFF" VerticalAlignment="Center" />
-                                                <Slider x:Name="SldDockMagScale" Minimum="1.10" Maximum="1.70" TickFrequency="0.05" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldDock_ValueChanged" />
+                                                <Slider x:Name="SldDockMagScale" Minimum="1.10" Maximum="1.35" TickFrequency="0.05" IsSnapToTickEnabled="True" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldDock_ValueChanged" />
                                             </DockPanel>
                                             <DockPanel Margin="0,8">
                                                 <TextBlock Text="自动隐藏" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />

@@ -77,6 +77,10 @@ jobs:
             -p:FileVersion=$env:ASM_VER `
             -o publish\TaoView-Portable
 
+          @('publish\TaoView-SelfContained', 'publish\TaoView-Portable') | ForEach-Object {
+            Get-ChildItem -Path $_ -Recurse -File -Include '*.pdb', '*.xml', 'Microsoft.Web.WebView2.WinForms.dll' | Remove-Item -Force
+          }
+
           $portableZip = Join-Path (Get-Location) "release\TaoView-$($env:VERSION)-win-x64-portable.zip"
           Compress-Archive -Path publish\TaoView-Portable\* -DestinationPath $portableZip -Force
 

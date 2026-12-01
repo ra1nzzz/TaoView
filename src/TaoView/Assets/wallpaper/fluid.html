@@ -422,9 +422,10 @@ void main() {
     fetch('wave.frag', { cache: 'no-cache' })
       .then((res) => (res.ok ? res.text() : Promise.reject(new Error('HTTP ' + res.status))))
       .then((src) => {
-        waveFragSource = src && src.includes('gl_FragColor') ? src : WAVE_FRAG_EMBEDDED;
+        const hasChanged = src && src.includes('gl_FragColor') && src.trim() !== WAVE_FRAG_EMBEDDED.trim();
+        waveFragSource = (src && src.includes('gl_FragColor')) ? src : WAVE_FRAG_EMBEDDED;
         waveFragLoading = false;
-        if (!isDisposed && state.preset === 'orbit-wave' && lifecycle.mode !== 'hidden') {
+        if (hasChanged && !isDisposed && state.preset === 'orbit-wave' && lifecycle.mode !== 'hidden') {
           releaseOrbitWaveResources();
           ensureOrbitWaveResources();
         }

@@ -44,37 +44,13 @@
                 <TranslateTransform x:Name="DockSlideTranslate" Y="0" />
             </Grid.RenderTransform>
 
-            <!-- Floating Hover Tooltip Capsule (CornerRadius=8, #EB161618) -->
-            <Border x:Name="HoverTooltipBorder"
-                    HorizontalAlignment="Left"
-                    VerticalAlignment="Bottom"
-                    Margin="0,0,0,86"
-                    Background="#EB161618"
-                    BorderBrush="#38FFFFFF"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Padding="10,4"
-                    Opacity="0"
-                    IsHitTestVisible="False">
-                <Border.RenderTransform>
-                    <TranslateTransform x:Name="HoverTooltipTranslate" X="0" Y="0" />
-                </Border.RenderTransform>
-                <TextBlock x:Name="HoverTooltipText"
-                           Text=""
-                           FontSize="12"
-                           FontWeight="Medium"
-                           Foreground="#FFFFFFFF"
-                           MaxWidth="220"
-                           TextTrimming="CharacterEllipsis" />
-            </Border>
-
             <!-- L2 Neutral Smoked Charcoal Dock Capsule (72 DIP height, CornerRadius=18, NO window Acrylic!) -->
             <Border x:Name="DockPillBorder"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Bottom"
                     MinHeight="72"
-                    CornerRadius="18"
-                    Padding="12,8,12,7"
+                    CornerRadius="24"
+                    Padding="20,8,20,8"
                     Background="{StaticResource TaoDockSurfaceGradient}"
                     BorderBrush="#33FFFFFF"
                     BorderThickness="1"
@@ -85,8 +61,8 @@
                 <Grid>
                     <!-- Subtle 64x64 monochrome noise layer clipped to capsule -->
                     <Border x:Name="DockNoiseLayer"
-                            CornerRadius="17"
-                            Margin="-12,-8,-12,-7"
+                            CornerRadius="23"
+                            Margin="-20,-8,-20,-8"
                             IsHitTestVisible="False" />
 
                     <!-- Parabolic Specular Top-Edge Highlight -->

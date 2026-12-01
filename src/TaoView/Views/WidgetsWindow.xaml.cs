@@ -1935,11 +1935,6 @@ public partial class WidgetsWindow : Window
         // L1 Material: #B8141416 -> #C4121214, 1px #33FFFFFF inner rim, parabolic specular top highlight, ZERO DropShadowEffect!
         var grid = new Grid();
         var bodyHost = new Border { Padding = padding, Child = child };
-        if (_currentGridU < 16.8)
-        {
-            double innerScale = Math.Clamp(_currentGridU / 17.35, 0.72, 1.0);
-            bodyHost.LayoutTransform = new ScaleTransform(innerScale, innerScale);
-        }
 
         var topSpecular = new Border
         {
@@ -2446,25 +2441,12 @@ public partial class WidgetsWindow : Window
 
         _ramActionText = new TextBlock
         {
-            Text = _isOptimizingRam ? "加速中…" : "立即加速 ↗",
-            FontSize = 10.5,
-            Foreground = _isOptimizingRam ? SecondaryText : AccentBlue,
+            Text = _isOptimizingRam ? "加速中…" : "右键加速",
+            FontSize = 11,
+            Foreground = SecondaryText,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
-        var ramActionHit = new Border
-        {
-            Background = Brushes.Transparent,
-            Padding = new Thickness(0, 2, 4, 2),
-            Cursor = Cursors.Hand,
-            ToolTip = "一键释放系统进程工作集与备用内存缓存",
-            Child = _ramActionText
-        };
-        ramActionHit.MouseLeftButtonUp += async (_, e) =>
-        {
-            e.Handled = true;
-            await RunRamOptimizeAsync();
-        };
-        ramLeft.Children.Add(ramActionHit);
+        ramLeft.Children.Add(_ramActionText);
 
         var ramRingBox = new Grid { Width = 42, Height = 42, VerticalAlignment = VerticalAlignment.Center };
         _ramRing = new RingProgressControl { Width = 42, Height = 42, StrokeThickness = 4.2, AccentBrush = AccentBlue };
@@ -2502,25 +2484,12 @@ public partial class WidgetsWindow : Window
 
         _ssdActionText = new TextBlock
         {
-            Text = _isCleaningDisk ? "清理中…" : "立即清理 ↗",
-            FontSize = 10.5,
-            Foreground = _isCleaningDisk ? SecondaryText : AccentBlue,
+            Text = _isCleaningDisk ? "清理中…" : "右键清理",
+            FontSize = 11,
+            Foreground = SecondaryText,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
-        var ssdActionHit = new Border
-        {
-            Background = Brushes.Transparent,
-            Padding = new Thickness(0, 2, 4, 2),
-            Cursor = Cursors.Hand,
-            ToolTip = "安全自动清理系统临时目录、崩溃转储与过期着色器缓存（不删用户文件）",
-            Child = _ssdActionText
-        };
-        ssdActionHit.MouseLeftButtonUp += async (_, e) =>
-        {
-            e.Handled = true;
-            await RunDiskCleanAsync();
-        };
-        ssdLeft.Children.Add(ssdActionHit);
+        ssdLeft.Children.Add(_ssdActionText);
 
         var ssdRingBox = new Grid { Width = 42, Height = 42, VerticalAlignment = VerticalAlignment.Center };
         _ssdRing = new RingProgressControl { Width = 42, Height = 42, StrokeThickness = 4.2, AccentBrush = AccentBlue };
@@ -2587,8 +2556,8 @@ public partial class WidgetsWindow : Window
                 _ramFeedbackResetTimer?.Stop();
                 if (_ramActionText != null && !_isOptimizingRam)
                 {
-                    _ramActionText.Text = "立即加速 ↗";
-                    _ramActionText.Foreground = AccentBlue;
+                    _ramActionText.Text = "右键加速";
+                    _ramActionText.Foreground = SecondaryText;
                 }
             };
             _ramFeedbackResetTimer.Start();
@@ -2646,8 +2615,8 @@ public partial class WidgetsWindow : Window
                 _ssdFeedbackResetTimer?.Stop();
                 if (_ssdActionText != null && !_isCleaningDisk)
                 {
-                    _ssdActionText.Text = "立即清理 ↗";
-                    _ssdActionText.Foreground = AccentBlue;
+                    _ssdActionText.Text = "右键清理";
+                    _ssdActionText.Foreground = SecondaryText;
                 }
             };
             _ssdFeedbackResetTimer.Start();
@@ -2749,6 +2718,22 @@ public partial class WidgetsWindow : Window
         return grid;
     }
 
+    internal enum FluidOrbClickAction
+    {
+        ApplyDirectly,
+        PromptEnableWallpaper,
+        PromptReplaceCustomMedia
+    }
+
+    internal static FluidOrbClickAction ResolveFluidOrbWallpaperAction(bool wallpaperEnabled, string? customMediaPath)
+    {
+        if (!wallpaperEnabled)
+            return FluidOrbClickAction.PromptEnableWallpaper;
+        if (!string.IsNullOrWhiteSpace(customMediaPath))
+            return FluidOrbClickAction.PromptReplaceCustomMedia;
+        return FluidOrbClickAction.ApplyDirectly;
+    }
+
     // ---------- Card 5: 8x8 (139x139 DIP) FluidOrb Ambient Companion Card (0 FPS Idle!) ----------
     private UIElement BuildFluidOrbSquareCard(string palette, string? customPaletteSpec)
     {
@@ -2756,7 +2741,7 @@ public partial class WidgetsWindow : Window
         {
             Background = Brushes.Transparent,
             Cursor = Cursors.Hand,
-            ToolTip = "悬停流转 · 点击随机切换 Orbit Wave 动态壁纸与随机配色"
+            ToolTip = "悬停流转 · 点击随机配色（若未启用动态壁纸会询问确认）"
         };
         _desktopFluidOrb = new FluidOrbControl
         {
@@ -2775,15 +2760,39 @@ public partial class WidgetsWindow : Window
             e.Handled = true;
             if (_desktopFluidOrb == null) return;
             var (palKey, spec, _) = _desktopFluidOrb.RandomizePalette();
+            var wp = _services.Config.Current.Wallpaper;
+            var action = ResolveFluidOrbWallpaperAction(wp.Enabled, wp.CustomMediaPath);
+
+            bool applyWallpaper = action switch
+            {
+                FluidOrbClickAction.ApplyDirectly => true,
+                FluidOrbClickAction.PromptEnableWallpaper =>
+                    System.Windows.MessageBox.Show(
+                        "当前未启用动态壁纸，是否立即启用 Orbit Wave 动态壁纸并应用该配色？",
+                        "TaoView 动态壁纸",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Question) == MessageBoxResult.Yes,
+                FluidOrbClickAction.PromptReplaceCustomMedia =>
+                    System.Windows.MessageBox.Show(
+                        "当前正在使用自定义壁纸，是否切换为 Orbit Wave 动态壁纸并应用该配色？",
+                        "TaoView 动态壁纸",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Question) == MessageBoxResult.Yes,
+                _ => false
+            };
+
             _skipRebuildForOrbPalette = spec;
             _services.Config.Update(c =>
             {
                 c.General.FluidOrbPalette = palKey;
                 c.General.CustomPaletteSpec = spec;
-                c.Wallpaper.Palette = palKey;
-                c.Wallpaper.Enabled = true;
-                c.Wallpaper.PresetId = WallpaperPresets.OrbitWave;
-                c.Wallpaper.CustomMediaPath = null;
+                if (applyWallpaper)
+                {
+                    c.Wallpaper.Palette = palKey;
+                    c.Wallpaper.Enabled = true;
+                    c.Wallpaper.PresetId = WallpaperPresets.OrbitWave;
+                    c.Wallpaper.CustomMediaPath = null;
+                }
             });
         };
         return grid;
@@ -5845,6 +5854,20 @@ public partial class WidgetsWindow : Window
     {
         var menu = new ContextMenu { Style = (Style)FindResource("TaoContextMenuStyle") };
         var sepSt = (Style)FindResource("TaoMenuSeparatorStyle");
+
+        if (card.Type == WidgetCardType.RamSsd)
+        {
+            menu.Items.Add(CreateMagicMenuItem(
+                "释放系统内存（立即加速）",
+                "Zap",
+                async () => await RunRamOptimizeAsync(),
+                iconBrush: MenuIconAccentBrush));
+            menu.Items.Add(CreateMagicMenuItem(
+                "安全清理系统缓存（SSD）",
+                "Trash2",
+                async () => await RunDiskCleanAsync()));
+            menu.Items.Add(new Separator { Style = sepSt });
+        }
 
         if (card.Type == WidgetCardType.MagicWidget && Guid.TryParse(card.MagicWidgetId, out var magicId))
         {

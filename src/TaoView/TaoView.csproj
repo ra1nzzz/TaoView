@@ -11,12 +11,13 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>TaoView</AssemblyName>
     <RootNamespace>TaoView</RootNamespace>
-    <Version>2.3.0</Version>
-    <AssemblyVersion>2.3.0.0</AssemblyVersion>
-    <FileVersion>2.3.0.0</FileVersion>
+    <Version>2.3.1</Version>
+    <AssemblyVersion>2.3.1.0</AssemblyVersion>
+    <FileVersion>2.3.1.0</FileVersion>
     <Product>TaoView</Product>
     <Company>TaoView</Company>
     <Description>TaoView v2.3 - Lightweight native Windows 11 desktop suite</Description>
+    <StartupObject>TaoView.Program</StartupObject>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\branding\taoview.ico</ApplicationIcon>
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
@@ -30,7 +31,7 @@
   <ItemGroup>
     <Resource Include="Assets\branding\taoview-logo.png" />
     <Resource Include="Assets\branding\taoview.ico" />
-    <Content Include="Assets\**\*.*">
+    <Content Include="Assets\**\*.*" Exclude="Assets\branding\taoview-logo.png;Assets\branding\taoview.ico;Assets\branding\taoview-logo-raw.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>

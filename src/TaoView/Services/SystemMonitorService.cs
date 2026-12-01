@@ -184,5 +184,9 @@ public sealed class SystemMonitorService : ISystemMonitorService, IDisposable
         }
     }
 
-    public void Dispose() => _timer.Dispose();
+    public void Dispose()
+    {
+        _timer.Dispose();
+        (_collector as IDisposable)?.Dispose();
+    }
 }

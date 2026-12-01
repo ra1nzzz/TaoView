@@ -48,13 +48,17 @@ if [[ ! -f "$PUBLISH_DIR/TaoView.exe" ]]; then
   exit 1
 fi
 
-echo "[2/4] Packaging $PUBLISH_DIR -> $TMP_ZIP..."
+echo "[2/4] Stripping PDB/XML/unused WebView2.WinForms and packing $PUBLISH_DIR -> $TMP_ZIP..."
 python3 - "$PUBLISH_DIR" "$TMP_ZIP" << 'PYEOF'
 import os, sys, zipfile
 src, dst = sys.argv[1], sys.argv[2]
+skip_names = {"Microsoft.Web.WebView2.WinForms.dll"}
 with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zf:
     for root, _, files in os.walk(src):
         for fn in files:
+            low = fn.lower()
+            if low.endswith(".pdb") or low.endswith(".xml") or fn in skip_names:
+                continue
             full = os.path.join(root, fn)
             rel = os.path.relpath(full, src)
             zf.write(full, rel)

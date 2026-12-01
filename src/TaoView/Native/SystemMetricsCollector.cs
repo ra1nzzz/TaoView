@@ -15,7 +15,7 @@ namespace TaoView.Native;
 /// Volume (Core Audio COM), IME (GetKeyboardLayout + ImmGetDefaultIMEWnd), Network (cached 5s),
 /// and safe EmptyWorkingSet memory boost.
 /// </summary>
-public sealed class SystemMetricsCollector : ISystemMetricsCollector
+public sealed class SystemMetricsCollector : ISystemMetricsCollector, IDisposable
 {
     private ulong _prevIdle;
     private ulong _prevKernel;
@@ -24,6 +24,11 @@ public sealed class SystemMetricsCollector : ISystemMetricsCollector
 
     private readonly double _cpuClockGhz;
     private readonly string _gpuName;
+
+    private readonly object _audioLock = new();
+    private object? _audioEnumObj;
+    private IMMDevice? _audioDevice;
+    private object? _audioVolObj;
 
     private DateTime _lastDiskPoll = DateTime.MinValue;
     private IReadOnlyList<DiskMetric> _cachedDisks = Array.Empty<DiskMetric>();
@@ -428,7 +433,7 @@ public sealed class SystemMetricsCollector : ISystemMetricsCollector
         return _cachedNetwork;
     }
 
-    private static (int Percent, bool Muted) SampleVolume()
+    private (int Percent, bool Muted) SampleVolume()
     {
         int pct = 50;
         bool muted = false;
@@ -441,28 +446,65 @@ public sealed class SystemMetricsCollector : ISystemMetricsCollector
         return (Math.Clamp(pct, 0, 100), muted);
     }
 
-    private static void WithAudioVolume(Action<IAudioEndpointVolume> action)
+    private void WithAudioVolume(Action<IAudioEndpointVolume> action)
     {
-        object? enumObj = null;
-        IMMDevice? device = null;
-        object? volObj = null;
-        try
+        lock (_audioLock)
         {
-            enumObj = new MMDeviceEnumerator();
-            var enumerator = (IMMDeviceEnumerator)enumObj;
-            if (enumerator.GetDefaultAudioEndpoint(0, 1, out device) != 0 || device is null) return;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    if (_audioVolObj == null)
+                    {
+                        _audioEnumObj ??= new MMDeviceEnumerator();
+                        var enumerator = (IMMDeviceEnumerator)_audioEnumObj;
+                        if (enumerator.GetDefaultAudioEndpoint(0, 1, out _audioDevice) != 0 || _audioDevice is null)
+                        {
+                            ReleaseCachedAudioEndpoint();
+                            return;
+                        }
 
-            Guid iid = IID_IAudioEndpointVolume;
-            if (device.Activate(ref iid, 23, 0, out volObj) != 0 || volObj is null) return;
+                        Guid iid = IID_IAudioEndpointVolume;
+                        if (_audioDevice.Activate(ref iid, 23, 0, out _audioVolObj) != 0 || _audioVolObj is null)
+                        {
+                            ReleaseCachedAudioEndpoint();
+                            return;
+                        }
+                    }
 
-            action((IAudioEndpointVolume)volObj);
+                    action((IAudioEndpointVolume)_audioVolObj);
+                    return;
+                }
+                catch
+                {
+                    // Default audio endpoint changed or COM server restarted; release and retry once cleanly.
+                    ReleaseCachedAudioEndpoint();
+                }
+            }
         }
-        catch { }
-        finally
+    }
+
+    private void ReleaseCachedAudioEndpoint()
+    {
+        if (_audioVolObj is not null) { try { Marshal.ReleaseComObject(_audioVolObj); } catch { } _audioVolObj = null; }
+        if (_audioDevice is not null) { try { Marshal.ReleaseComObject(_audioDevice); } catch { } _audioDevice = null; }
+    }
+
+    public void Dispose()
+    {
+        lock (_audioLock)
         {
-            if (volObj is not null) Marshal.ReleaseComObject(volObj);
-            if (device is not null) Marshal.ReleaseComObject(device);
-            if (enumObj is not null) Marshal.ReleaseComObject(enumObj);
+            ReleaseCachedAudioEndpoint();
+            if (_audioEnumObj is not null) { try { Marshal.ReleaseComObject(_audioEnumObj); } catch { } _audioEnumObj = null; }
+        }
+        if (_gpuCounters is not null)
+        {
+            foreach (var pc in _gpuCounters)
+            {
+                try { pc.Dispose(); } catch { }
+            }
+            _gpuCounters.Clear();
+            _gpuCounters = null;
         }
     }
 

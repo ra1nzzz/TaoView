@@ -160,7 +160,7 @@ public sealed class DockSettings
     public bool Enabled { get; set; } = true;
     public int IconSize { get; set; } = 48;
     public bool EnableMagnification { get; set; } = true;
-    public double MagnificationScale { get; set; } = 1.45;
+    public double MagnificationScale { get; set; } = 1.25;
     public DockAutoHideMode AutoHideMode { get; set; } = DockAutoHideMode.OnOverlap;
     public bool ShowRunningIndicator { get; set; } = true;
     public bool ShowSystemShortcuts { get; set; } = true;

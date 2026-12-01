@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
@@ -219,7 +220,16 @@ public sealed class FluidOrbControl : ContentControl
 
     private void OnOrbMouseEnter(object sender, MouseEventArgs e)
     {
-        _hoverHalo.Opacity = 0.25;
+        if (TaoMotion.IsMotionEnabled)
+        {
+            var anim = new DoubleAnimation(0.25, TaoMotion.Duration(TaoDuration.Micro)) { EasingFunction = TaoMotion.EaseOut };
+            _hoverHalo.BeginAnimation(OpacityProperty, anim, HandoffBehavior.SnapshotAndReplace);
+        }
+        else
+        {
+            _hoverHalo.BeginAnimation(OpacityProperty, null);
+            _hoverHalo.Opacity = 0.25;
+        }
         if (AnimateOnHover)
         {
             PulseForSeconds(1.8);
@@ -228,7 +238,16 @@ public sealed class FluidOrbControl : ContentControl
 
     private void OnOrbMouseLeave(object sender, MouseEventArgs e)
     {
-        _hoverHalo.Opacity = 0.0;
+        if (TaoMotion.IsMotionEnabled)
+        {
+            var anim = new DoubleAnimation(0.0, TaoMotion.Duration(TaoDuration.Micro)) { EasingFunction = TaoMotion.EaseIn };
+            _hoverHalo.BeginAnimation(OpacityProperty, anim, HandoffBehavior.SnapshotAndReplace);
+        }
+        else
+        {
+            _hoverHalo.BeginAnimation(OpacityProperty, null);
+            _hoverHalo.Opacity = 0.0;
+        }
     }
 
     private static void OnPaletteChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -327,7 +346,17 @@ public sealed class FluidOrbControl : ContentControl
 
         double dt = Math.Clamp(now - _lastTickSec, 0.001, 0.05);
         _lastTickSec = now;
-        _simTime += dt;
+        double speedScale = 1.0;
+        if (!IsAnimating)
+        {
+            double remaining = _pulseEndSec - now;
+            if (remaining < 0.6)
+            {
+                double t = Math.Clamp(remaining / 0.6, 0.0, 1.0);
+                speedScale = t * t;
+            }
+        }
+        _simTime += dt * speedScale;
         RenderFrame(_simTime);
     }
 

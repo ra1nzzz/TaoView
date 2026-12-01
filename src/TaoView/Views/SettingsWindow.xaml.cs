@@ -279,8 +279,9 @@ public partial class SettingsWindow : Window
             SldDockIconSize.Value = Math.Clamp(cfg.Dock.IconSize, 36, 64);
             LblDockIconSize.Text = $"{cfg.Dock.IconSize} px";
             ChkDockMag.IsChecked = cfg.Dock.EnableMagnification;
-            SldDockMagScale.Value = Math.Clamp(cfg.Dock.MagnificationScale, 1.10, 1.70);
-            LblDockMagScale.Text = $"{cfg.Dock.MagnificationScale:0.00}x";
+            double clampedMag = Math.Clamp(cfg.Dock.MagnificationScale, 1.10, 1.35);
+            SldDockMagScale.Value = clampedMag;
+            LblDockMagScale.Text = $"{clampedMag:0.00}x";
             SelectComboByTag(CmbDockAutoHide, cfg.Dock.AutoHideMode.ToString());
             SldDockBottomMargin.Value = Math.Clamp(cfg.Dock.BottomMargin, 4, 24);
             LblDockBottomMargin.Text = $"{cfg.Dock.BottomMargin} px";

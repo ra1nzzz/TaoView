@@ -33,9 +33,14 @@ public partial class DockWindow : Window
     private readonly List<DockSlot> _slots = new();
     private readonly Stopwatch _animClock = Stopwatch.StartNew();
     private readonly DispatcherTimer _autoHideDelayTimer;
+    private readonly DispatcherTimer _previewOpenTimer;
+    private readonly DispatcherTimer _previewHideTimer;
+    private DockPreviewWindow? _previewWindow;
 
     private bool _isPointerOverDock;
     private double _pointerXInPanel;
+    private double _lastActivePointerXInPanel;
+    private bool _hasActivePointerX;
     private bool _isPhysicsLoopRunning;
     private double _lastTickSec;
     private bool _isAutoHidden;
@@ -43,13 +48,12 @@ public partial class DockWindow : Window
     private bool _isFullscreenPaused;
     private bool _isNativeTrayVisible;
     private DockSlot? _hoveredSlot;
+    private DockSlot? _pendingPreviewSlot;
     private string _lastDockSignature = string.Empty;
     private readonly List<(Guid WidgetId, MagicGifImage Gif)> _magicGifImages = new();
     private readonly HashSet<Guid> _userPausedMagicDockIds = new();
     private readonly HashSet<Guid> _knownMagicDockIds = new();
     private bool _hasInitializedMagicDock;
-    private double _tooltipCurrentX;
-    private bool _hasTooltipX;
 
     private Border? _startTileBorder;
     private Border? _trayTileBorder;
@@ -75,14 +79,29 @@ public partial class DockWindow : Window
         public required Border HoverGlow { get; init; }
         public required ScaleTransform Scale { get; init; }
         public required TranslateTransform Translate { get; init; }
-        public required string Label { get; init; }
+        public string Label { get; set; } = string.Empty;
         public PinnedAppItem? PinnedItem { get; init; }
-        public WindowItem? PrimaryWindow { get; init; }
-        public List<nint> MatchedHwnds { get; init; } = new();
+        public WindowItem? PrimaryWindow { get; set; }
+        public List<nint> MatchedHwnds { get; set; } = new();
         public double BaseSlotWidth { get; init; }
+        public double RestCenterX { get; set; }
         public double CurrentScale { get; set; } = 1.0;
+        public double ScaleVelocity { get; set; }
         public double TargetScale { get; set; } = 1.0;
+        public double CurrentOffsetX { get; set; }
         public double BounceStartSec { get; set; } = -10.0;
+    }
+
+    /// <summary>
+    /// Cosine wave magnification falloff covering center + +-2 neighbor slots (radius = 2.65 * slotPitch).
+    /// </summary>
+    internal static double ComputeDockWaveFactor(double distanceDip, double slotPitchDip)
+    {
+        double pitch = Math.Max(32.0, slotPitchDip);
+        double waveRadius = pitch * 2.65;
+        double d = Math.Abs(distanceDip);
+        if (d >= waveRadius) return 0.0;
+        return 0.5 * (1.0 + Math.Cos(Math.PI * d / waveRadius));
     }
 
     public DockWindow(ITaoViewServices services)
@@ -97,6 +116,26 @@ public partial class DockWindow : Window
         {
             _autoHideDelayTimer.Stop();
             UpdateAutoHideVisualState();
+        };
+
+        _previewOpenTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+        _previewOpenTimer.Tick += (_, _) =>
+        {
+            _previewOpenTimer.Stop();
+            if (_pendingPreviewSlot != null && _isPointerOverDock && !_isNativeTrayVisible && !_isSlidOut)
+            {
+                ShowWindowPreviewForSlot(_pendingPreviewSlot);
+            }
+        };
+
+        _previewHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        _previewHideTimer.Tick += (_, _) =>
+        {
+            _previewHideTimer.Stop();
+            if (!_isPointerOverDock && _previewWindow?.IsPointerInside != true)
+            {
+                HidePreviewImmediate();
+            }
         };
 
         _services.Genie.RegisterIconBoundsProvider(GetIconBoundsScreenDip);
@@ -130,6 +169,13 @@ public partial class DockWindow : Window
     {
         StopPhysicsLoop();
         _autoHideDelayTimer.Stop();
+        _previewOpenTimer.Stop();
+        _previewHideTimer.Stop();
+        if (_previewWindow != null)
+        {
+            _previewWindow.Close();
+            _previewWindow = null;
+        }
         DisposeMagicGifImages();
         _services.Config.ConfigChanged -= OnConfigChanged;
         _services.Windows.WindowsChanged -= OnWindowsChanged;
@@ -186,7 +232,7 @@ public partial class DockWindow : Window
         {
             _autoHideDelayTimer.Stop();
             _services.Shell.NotifyDockInteraction(true);
-            HideTooltip();
+            HidePreviewImmediate();
             UpdateAutoHideVisualState();
         }
         else if (!_isPointerOverDock)
@@ -245,17 +291,8 @@ public partial class DockWindow : Window
         var dock = cfg.Dock;
         Visibility = dock.Enabled ? Visibility.Visible : Visibility.Collapsed;
 
-        double iconSize = Math.Clamp(dock.IconSize, 36, 64);
-        double maxScale = dock.EnableMagnification ? Math.Clamp(dock.MagnificationScale, 1.0, 1.75) : 1.0;
         double bottomMargin = Math.Max(4, dock.BottomMargin);
-
         DockSlideContainer.Margin = new Thickness(0, 0, 0, bottomMargin);
-        double desiredTipBottom = Math.Round(iconSize * maxScale + 20);
-        if (ActualHeight > 44)
-        {
-            desiredTipBottom = Math.Min(desiredTipBottom, Math.Max(48, ActualHeight - bottomMargin - 34));
-        }
-        HoverTooltipBorder.Margin = new Thickness(0, 0, 0, desiredTipBottom);
 
         // L2 Neutral Smoked Charcoal capsule gradient
         byte alphaTop = (byte)Math.Clamp((int)(cfg.General.GlassOpacity * 240 + 48), 185, 232);
@@ -280,12 +317,33 @@ public partial class DockWindow : Window
         foreach (var p in dock.PinnedApps)
             sb.Append(p.Id).Append(':').Append((int)p.Kind).Append(':').Append(p.Name).Append(':').Append(p.AppUserModelId).Append(':').Append(p.IconPath).Append(',');
         sb.Append(';');
+        // Exclude volatile w.Title from Dock structural signature so tab/window title updates never clear & rebuild Dock visuals
         foreach (var w in running)
-            sb.Append(w.Hwnd).Append(':').Append(w.IsActive ? 1 : 0).Append(w.IsMinimized ? 1 : 0).Append(w.IsStandaloneApp ? 1 : 0).Append(w.Icon != null ? 1 : 0).Append(':').Append(w.AppGroupKey).Append(':').Append(w.AppDisplayName).Append(':').Append(w.Title).Append(',');
+            sb.Append(w.Hwnd).Append(':').Append(w.IsActive ? 1 : 0).Append(w.IsMinimized ? 1 : 0).Append(w.IsStandaloneApp ? 1 : 0).Append(w.Icon != null ? 1 : 0).Append(':').Append(w.AppGroupKey).Append(':').Append(w.AppDisplayName).Append(',');
         sb.Append(';');
         foreach (var m in magicDockItems)
             sb.Append(m.WidgetId).Append(':').Append(m.Revision).Append(':').Append(m.Order).Append(':').Append(m.Title).Append(':').Append(m.Icon).Append(':').Append((int)(m.DockSpec?.FrameStyle ?? MagicDockFrameStyle.Squircle)).Append(':').Append(m.DockSpec?.AssetFullPath).Append(':').Append(m.DockSpec?.BadgeText).Append(',');
         return sb.ToString();
+    }
+
+    private void UpdateRunningSlotMetadata(IReadOnlyList<WindowItem> running)
+    {
+        foreach (var slot in _slots)
+        {
+            if (slot.MatchedHwnds.Count == 0) continue;
+            var primary = running.FirstOrDefault(w => w.Hwnd == slot.MatchedHwnds[0]);
+            if (primary != null)
+            {
+                slot.PrimaryWindow = primary;
+                slot.Label = !string.IsNullOrWhiteSpace(primary.AppDisplayName)
+                    ? (!string.IsNullOrWhiteSpace(primary.Title) ? $"{primary.AppDisplayName} · {primary.Title}" : primary.AppDisplayName)
+                    : (string.IsNullOrWhiteSpace(primary.Title) ? primary.ProcessName : primary.Title);
+            }
+        }
+        if (_hoveredSlot != null && _previewWindow?.IsVisible == true && _hoveredSlot.MatchedHwnds.Count > 0)
+        {
+            ShowWindowPreviewForSlot(_hoveredSlot);
+        }
     }
 
     private void RebuildDockItems()
@@ -307,6 +365,7 @@ public partial class DockWindow : Window
         string sig = ComputeDockSignature(dock, running, magicDockItems);
         if (sig == _lastDockSignature && _slots.Count > 0)
         {
+            UpdateRunningSlotMetadata(running);
             return;
         }
         _lastDockSignature = sig;
@@ -318,11 +377,14 @@ public partial class DockWindow : Window
         DockItemsPanel.Children.Clear();
         _slots.Clear();
         _hoveredSlot = null;
+        if (!_isPointerOverDock && _previewWindow?.IsPointerInside != true)
+        {
+            HidePreviewImmediate();
+        }
         _startTileBorder = null;
         _trayTileBorder = null;
         _trayMorphIcon = null;
         _trayActivityDot = null;
-        if (!_isPointerOverDock) HideTooltip();
 
         // ===== 1. LEFT ANCHOR: START MENU SLOT =====
         if (dock.ShowStartButton)
@@ -457,6 +519,7 @@ public partial class DockWindow : Window
         {
             _hoveredSlot = _slots.FirstOrDefault(s => s.SlotKey == prevHoveredKey);
         }
+        Dispatcher.BeginInvoke(RefreshSlotRestCenters, DispatcherPriority.Loaded);
     }
 
     private static List<WindowItem> MatchRunningWindows(PinnedAppItem pin, IReadOnlyList<WindowItem> running, HashSet<nint> claimed)
@@ -487,18 +550,18 @@ public partial class DockWindow : Window
 
     private void AddSpecialActionSlot(string slotKey, string label, PinnedAppItem item, double iconSize, Dictionary<string, double> prevScales)
     {
-        double slotBaseWidth = Math.Max(iconSize + 14.5, 62.5);
+        double slotBaseWidth = Math.Round(iconSize) + 8;
         double initScale = prevScales.TryGetValue(slotKey, out double ps) ? ps : 1.0;
         var scale = new ScaleTransform(initScale, initScale);
-        var translate = new TranslateTransform(0.0, -(initScale - 1.0) * iconSize * 0.14);
+        var translate = new TranslateTransform(0.0, -(initScale - 1.0) * iconSize * 0.22);
         var tg = new TransformGroup();
         tg.Children.Add(scale);
         tg.Children.Add(translate);
 
         var container = new Grid
         {
-            Width = slotBaseWidth + iconSize * (initScale - 1.0) * 0.85,
-            Height = iconSize + 14,
+            Width = slotBaseWidth,
+            Height = Math.Round(iconSize) + 14,
             VerticalAlignment = VerticalAlignment.Bottom,
             Cursor = Cursors.Hand,
             Background = Brushes.Transparent
@@ -659,18 +722,18 @@ public partial class DockWindow : Window
         bool showIndicator,
         Dictionary<string, double> prevScales)
     {
-        double slotBaseWidth = Math.Max(iconSize + 14.5, 62.5);
+        double slotBaseWidth = Math.Round(iconSize) + 8;
         double initScale = prevScales.TryGetValue(slotKey, out double ps) ? ps : 1.0;
         var scale = new ScaleTransform(initScale, initScale);
-        var translate = new TranslateTransform(0.0, -(initScale - 1.0) * iconSize * 0.14);
+        var translate = new TranslateTransform(0.0, -(initScale - 1.0) * iconSize * 0.22);
         var tg = new TransformGroup();
         tg.Children.Add(scale);
         tg.Children.Add(translate);
 
         var container = new Grid
         {
-            Width = slotBaseWidth + iconSize * (initScale - 1.0) * 0.85,
-            Height = iconSize + 14,
+            Width = slotBaseWidth,
+            Height = Math.Round(iconSize) + 14,
             VerticalAlignment = VerticalAlignment.Bottom,
             Cursor = Cursors.Hand,
             Background = Brushes.Transparent
@@ -729,18 +792,18 @@ public partial class DockWindow : Window
         container.Children.Add(hoverGlow);
         container.Children.Add(tile);
 
-        // Restrained pure-white 2-state running indicator (4x4 dot / 14x4 active white pill)
+        // Restrained pure-white 2-state running indicator (4x4 dot / 12x4 active white pill)
         if (showIndicator && runningWin != null)
         {
             bool isActive = runningWin.IsActive;
             var dot = new Border
             {
-                Width = isActive ? 14 : 4,
+                Width = isActive ? 12 : 4,
                 Height = 4,
                 CornerRadius = new CornerRadius(2),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Bottom,
-                Margin = new Thickness(0, 0, 0, 1.5),
+                Margin = new Thickness(0, 0, 0, 2),
                 Background = isActive ? ActivePillBrush : RunningDotBrush
             };
             container.Children.Add(dot);
@@ -1061,7 +1124,133 @@ public partial class DockWindow : Window
                string.Equals(existing.Arguments ?? string.Empty, candidate.Arguments ?? string.Empty, StringComparison.OrdinalIgnoreCase);
     }
 
-    // ==================== Wave Magnification & Bounce Physics (0.00% CPU when idle!) ====================
+    // ==================== Wave Magnification, Preview & Bounce Physics (0.00% CPU when idle!) ====================
+
+    private void RefreshSlotRestCenters()
+    {
+        foreach (var slot in _slots)
+        {
+            if (slot.Container.ActualWidth > 0)
+            {
+                Point p = slot.Container.TranslatePoint(new Point(slot.BaseSlotWidth * 0.5, 0), DockItemsPanel);
+                slot.RestCenterX = p.X;
+            }
+        }
+    }
+
+    private void EnsurePreviewWindow()
+    {
+        if (_previewWindow != null) return;
+        _previewWindow = new DockPreviewWindow();
+        _previewWindow.ActivateRequested += hwnd =>
+        {
+            HidePreviewImmediate();
+            _services.Windows.ActivateOrToggleWindow(hwnd, GetIconBoundsScreenDip(hwnd));
+        };
+        _previewWindow.CloseRequested += hwnd =>
+        {
+            _services.Windows.CloseWindow(hwnd);
+        };
+        _previewWindow.PointerEntered += () =>
+        {
+            _previewHideTimer.Stop();
+            _autoHideDelayTimer.Stop();
+            _services.Shell.NotifyDockInteraction(true);
+        };
+        _previewWindow.PointerLeft += () =>
+        {
+            if (!_isPointerOverDock)
+            {
+                _previewHideTimer.Stop();
+                _previewHideTimer.Start();
+                if (!_isNativeTrayVisible)
+                {
+                    _services.Shell.NotifyDockInteraction(false);
+                    _autoHideDelayTimer.Stop();
+                    _autoHideDelayTimer.Start();
+                }
+            }
+        };
+    }
+
+    private void ShowWindowPreviewForSlot(DockSlot slot)
+    {
+        if (slot.MatchedHwnds.Count == 0 || _isNativeTrayVisible || _isSlidOut)
+        {
+            HidePreviewImmediate();
+            return;
+        }
+
+        var running = _services.Windows.RunningWindows;
+        var matchedWindows = slot.MatchedHwnds
+            .Select(h => running.FirstOrDefault(w => w.Hwnd == h))
+            .Where(w => w != null)
+            .Cast<WindowItem>()
+            .ToList();
+
+        if (matchedWindows.Count == 0)
+        {
+            HidePreviewImmediate();
+            return;
+        }
+
+        var iconRect = GetElementScreenDipRect(slot.IconTile);
+        if (iconRect == null) return;
+
+        var workArea = _services.Shell.PrimaryDisplay.WorkAreaDip;
+        EnsurePreviewWindow();
+        _previewWindow!.ShowForSlot(slot.SlotKey, matchedWindows, iconRect.Value, workArea);
+    }
+
+    private void HidePreviewImmediate()
+    {
+        _previewOpenTimer.Stop();
+        _previewHideTimer.Stop();
+        _pendingPreviewSlot = null;
+        _previewWindow?.HidePreview();
+    }
+
+    private void UpdateHoveredSlotPreview(DockSlot? closestSlot, double closestDist, double slotPitch)
+    {
+        if (!_isPointerOverDock || closestSlot == null || closestDist >= slotPitch * 0.55 || _isNativeTrayVisible || _isSlidOut)
+        {
+            if (_hoveredSlot != null)
+            {
+                _hoveredSlot = null;
+                _previewOpenTimer.Stop();
+                _pendingPreviewSlot = null;
+                if (_isPointerOverDock)
+                {
+                    // Pointer drifted onto divider or outside running slots -> hide immediately
+                    HidePreviewImmediate();
+                }
+            }
+            return;
+        }
+
+        if (_hoveredSlot == closestSlot) return;
+
+        _hoveredSlot = closestSlot;
+        _previewOpenTimer.Stop();
+
+        // User rule: unlaunched pinned icons / utility buttons show NOTHING on hover ("1 不弹")
+        if (closestSlot.MatchedHwnds.Count == 0)
+        {
+            _pendingPreviewSlot = null;
+            _previewWindow?.HidePreview();
+            return;
+        }
+
+        _pendingPreviewSlot = closestSlot;
+        if (_previewWindow?.IsVisible == true)
+        {
+            ShowWindowPreviewForSlot(closestSlot);
+        }
+        else
+        {
+            _previewOpenTimer.Start();
+        }
+    }
 
     private void TriggerBounce(DockSlot slot)
     {
@@ -1073,8 +1262,12 @@ public partial class DockWindow : Window
     private void DockPill_MouseEnter(object sender, MouseEventArgs e)
     {
         _autoHideDelayTimer.Stop();
+        _previewHideTimer.Stop();
         _isPointerOverDock = true;
         _pointerXInPanel = e.GetPosition(DockItemsPanel).X;
+        _lastActivePointerXInPanel = _pointerXInPanel;
+        _hasActivePointerX = true;
+        RefreshSlotRestCenters();
         _services.Shell.NotifyDockInteraction(true);
         UpdateAutoHideVisualState();
         StartPhysicsLoop();
@@ -1082,8 +1275,11 @@ public partial class DockWindow : Window
 
     private void DockPill_MouseMove(object sender, MouseEventArgs e)
     {
+        _previewHideTimer.Stop();
         _isPointerOverDock = true;
         _pointerXInPanel = e.GetPosition(DockItemsPanel).X;
+        _lastActivePointerXInPanel = _pointerXInPanel;
+        _hasActivePointerX = true;
         StartPhysicsLoop();
     }
 
@@ -1091,8 +1287,12 @@ public partial class DockWindow : Window
     {
         _isPointerOverDock = false;
         _hoveredSlot = null;
-        HideTooltip();
-        if (!_isNativeTrayVisible)
+        _previewOpenTimer.Stop();
+        _pendingPreviewSlot = null;
+        _previewHideTimer.Stop();
+        _previewHideTimer.Start();
+
+        if (!_isNativeTrayVisible && _previewWindow?.IsPointerInside != true)
         {
             _services.Shell.NotifyDockInteraction(false);
             _autoHideDelayTimer.Stop();
@@ -1132,157 +1332,134 @@ public partial class DockWindow : Window
 
         var dockCfg = _services.Config.Current.Dock;
         double iconSize = Math.Clamp(dockCfg.IconSize, 36, 64);
-        bool motionOn = TaoMotion.IsMotionEnabled;
-        double maxScale = (motionOn && dockCfg.EnableMagnification) ? Math.Clamp(dockCfg.MagnificationScale, 1.0, 1.75) : 1.0;
-        double waveRadius = iconSize * 2.45;
-        double lerpFactor = Math.Min(1.0, dt * 18.0);
+        double slotPitch = Math.Round(iconSize) + 8.0;
+        bool magEnabled = dockCfg.EnableMagnification;
+        double maxScale = magEnabled ? Math.Clamp(dockCfg.MagnificationScale, 1.0, 1.35) : 1.0;
 
         bool anyMoving = false;
         DockSlot? closestSlot = null;
         double closestDist = double.MaxValue;
 
+        // Sub-step critically damped spring (k=380, c=39, zeta=1.0) so low-FPS RDP frames remain unconditionally stable
+        int subSteps = Math.Max(1, (int)Math.Ceiling(dt / 0.01));
+        double subDt = dt / subSteps;
+
         foreach (var slot in _slots)
         {
-            double targetScale = 1.0;
-
-            if (_isPointerOverDock && slot.Container.ActualWidth > 0)
+            if (slot.RestCenterX <= 0 && slot.Container.ActualWidth > 0)
             {
-                Point posInPanel = slot.Container.TranslatePoint(new Point(slot.Container.ActualWidth * 0.5, 0), DockItemsPanel);
-                double dist = Math.Abs(_pointerXInPanel - posInPanel.X);
+                slot.RestCenterX = slot.Container.TranslatePoint(new Point(slot.BaseSlotWidth * 0.5, 0), DockItemsPanel).X;
+            }
 
+            double targetScale = 1.0;
+            if (_isPointerOverDock && slot.RestCenterX > 0)
+            {
+                double dist = Math.Abs(_pointerXInPanel - slot.RestCenterX);
                 if (dist < closestDist)
                 {
                     closestDist = dist;
                     closestSlot = slot;
                 }
 
-                if (motionOn && dockCfg.EnableMagnification && dist < waveRadius)
+                if (magEnabled && maxScale > 1.001)
                 {
-                    double wave = 0.5 * (1.0 + Math.Cos(Math.PI * dist / waveRadius));
-                    targetScale = 1.0 + (maxScale - 1.0) * wave;
+                    double wave = ComputeDockWaveFactor(dist, slotPitch);
+                    if (wave > 0.0)
+                    {
+                        targetScale = 1.0 + (maxScale - 1.0) * wave;
+                    }
                 }
             }
 
             slot.TargetScale = targetScale;
-            if (!motionOn)
+            if (!magEnabled)
             {
                 slot.CurrentScale = 1.0;
-                slot.BounceStartSec = -10.0;
+                slot.ScaleVelocity = 0.0;
             }
             else
             {
-                double diff = targetScale - slot.CurrentScale;
-                if (Math.Abs(diff) > 0.0015)
+                for (int step = 0; step < subSteps; step++)
                 {
-                    slot.CurrentScale += diff * lerpFactor;
-                    anyMoving = true;
+                    double force = 380.0 * (targetScale - slot.CurrentScale) - 39.0 * slot.ScaleVelocity;
+                    slot.ScaleVelocity += force * subDt;
+                    slot.CurrentScale += slot.ScaleVelocity * subDt;
+                }
+
+                if (slot.CurrentScale < 1.0)
+                {
+                    slot.CurrentScale = 1.0;
+                    slot.ScaleVelocity = 0.0;
+                }
+
+                if (Math.Abs(targetScale - slot.CurrentScale) < 0.0008 && Math.Abs(slot.ScaleVelocity) < 0.005)
+                {
+                    slot.CurrentScale = targetScale;
+                    slot.ScaleVelocity = 0.0;
                 }
                 else
                 {
-                    slot.CurrentScale = targetScale;
+                    anyMoving = true;
+                }
+            }
+        }
+
+        // Compute symmetric horizontal wave push-apart via pure RenderTransform (zero Container.Width layout thrash!)
+        double pivotX = _isPointerOverDock
+            ? _pointerXInPanel
+            : (_hasActivePointerX ? _lastActivePointerXInPanel : 0.0);
+
+        for (int i = 0; i < _slots.Count; i++)
+        {
+            var slot = _slots[i];
+            double targetOffsetX = 0.0;
+            if (magEnabled && _slots.Count > 1)
+            {
+                for (int j = 0; j < _slots.Count; j++)
+                {
+                    if (i == j) continue;
+                    double extraJ = (_slots[j].CurrentScale - 1.0) * iconSize * 0.42;
+                    if (extraJ <= 0.0001) continue;
+
+                    // Weight how much slot j pushes left vs right around pivotX
+                    double bias = Math.Clamp((pivotX - _slots[j].RestCenterX) / slotPitch, -1.0, 1.0);
+                    if (j < i)
+                    {
+                        // Neighbors to the left push slot i right when pivot is near/left of j
+                        targetOffsetX += extraJ * (1.0 - Math.Max(0.0, bias));
+                    }
+                    else
+                    {
+                        // Neighbors to the right push slot i left when pivot is near/right of j
+                        targetOffsetX -= extraJ * (1.0 - Math.Max(0.0, -bias));
+                    }
                 }
             }
 
             double bounceY = 0.0;
-            if (motionOn)
+            double bounceAge = now - slot.BounceStartSec;
+            if (bounceAge >= 0 && bounceAge < 0.36)
             {
-                double bounceAge = now - slot.BounceStartSec;
-                if (bounceAge >= 0 && bounceAge < 0.36)
-                {
-                    double t = bounceAge / 0.36;
-                    bounceY = -Math.Sin(t * Math.PI) * 13.0 * (1.0 - t * 0.35);
-                    anyMoving = true;
-                }
+                double t = bounceAge / 0.36;
+                bounceY = -Math.Sin(t * Math.PI) * 13.0 * (1.0 - t * 0.35);
+                anyMoving = true;
             }
 
             double s = slot.CurrentScale;
             slot.Scale.ScaleX = s;
             slot.Scale.ScaleY = s;
-
-            double extraFactor = s - 1.0;
-            double desiredW = slot.BaseSlotWidth + iconSize * extraFactor * 0.85;
-            if (Math.Abs(slot.Container.Width - desiredW) > 0.05)
-                slot.Container.Width = desiredW;
-            slot.Translate.Y = -(extraFactor * iconSize * 0.14) + bounceY;
-
-            double normGlow = maxScale > 1.01 ? Math.Clamp(extraFactor / (maxScale - 1.0), 0.0, 1.0) : 0.0;
-            slot.HoverGlow.Opacity = normGlow * 0.65;
+            slot.CurrentOffsetX = targetOffsetX;
+            slot.Translate.X = targetOffsetX;
+            slot.Translate.Y = -((s - 1.0) * iconSize * 0.22) + bounceY;
+            slot.HoverGlow.Opacity = 0.0;
         }
 
-        bool tooltipMoving = false;
-        if (_isPointerOverDock && closestSlot != null && closestDist < iconSize * 0.9 && !_isNativeTrayVisible)
-        {
-            if (_hoveredSlot != closestSlot)
-            {
-                _hoveredSlot = closestSlot;
-                HoverTooltipText.Text = closestSlot.Label;
-                HoverTooltipBorder.Opacity = 1.0;
-            }
-            tooltipMoving = PositionTooltipOver(closestSlot, dt);
-        }
-        else if ((!_isPointerOverDock || _isNativeTrayVisible) && _hoveredSlot != null)
-        {
-            _hoveredSlot = null;
-            HideTooltip();
-        }
+        UpdateHoveredSlotPreview(closestSlot, closestDist, slotPitch);
 
-        if (!motionOn || (!anyMoving && !tooltipMoving))
+        if (!anyMoving && !_isPointerOverDock)
         {
             StopPhysicsLoop();
         }
-    }
-
-    private bool PositionTooltipOver(DockSlot slot, double dt)
-    {
-        try
-        {
-            var dock = _services.Config.Current.Dock;
-            double iconSize = Math.Clamp(dock.IconSize, 36, 64);
-            double maxScale = (TaoMotion.IsMotionEnabled && dock.EnableMagnification) ? Math.Clamp(dock.MagnificationScale, 1.0, 1.75) : 1.0;
-            double bottomMargin = Math.Max(4, dock.BottomMargin);
-            double desiredBottom = Math.Round(iconSize * maxScale + 20);
-            if (ActualHeight > 44)
-            {
-                desiredBottom = Math.Min(desiredBottom, Math.Max(48, ActualHeight - bottomMargin - 34));
-            }
-            if (Math.Abs(HoverTooltipBorder.Margin.Bottom - desiredBottom) > 0.5)
-            {
-                HoverTooltipBorder.Margin = new Thickness(0, 0, 0, desiredBottom);
-            }
-
-            Point centerInSlide = slot.IconTile.TranslatePoint(new Point(slot.IconTile.ActualWidth * 0.5, 0), DockSlideContainer);
-            double tipWidth = HoverTooltipBorder.ActualWidth;
-            if (tipWidth <= 0) tipWidth = 90;
-            double targetX = centerInSlide.X - tipWidth * 0.5;
-            bool moving = false;
-            if (!_hasTooltipX || !TaoMotion.IsMotionEnabled)
-            {
-                _tooltipCurrentX = targetX;
-                _hasTooltipX = true;
-            }
-            else
-            {
-                double alpha = 1.0 - Math.Exp(-22.0 * Math.Clamp(dt, 0.001, 0.05));
-                _tooltipCurrentX += (targetX - _tooltipCurrentX) * alpha;
-                if (Math.Abs(targetX - _tooltipCurrentX) < 0.5)
-                    _tooltipCurrentX = targetX;
-                else
-                    moving = true;
-            }
-            HoverTooltipTranslate.X = _tooltipCurrentX;
-            return moving;
-        }
-        catch
-        {
-            // Layout not ready yet
-            return false;
-        }
-    }
-
-    private void HideTooltip()
-    {
-        HoverTooltipBorder.Opacity = 0;
-        _hasTooltipX = false;
     }
 
     // ==================== Smart Auto-Hide & Peek ====================
@@ -1295,13 +1472,14 @@ public partial class DockWindow : Window
         bool shouldHide = mode switch
         {
             DockAutoHideMode.Never => false,
-            DockAutoHideMode.Always => !_isPointerOverDock && !_isNativeTrayVisible,
-            DockAutoHideMode.OnOverlap => _isAutoHidden && !_isPointerOverDock && !_isNativeTrayVisible,
+            DockAutoHideMode.Always => !_isPointerOverDock && !_isNativeTrayVisible && _previewWindow?.IsPointerInside != true,
+            DockAutoHideMode.OnOverlap => _isAutoHidden && !_isPointerOverDock && !_isNativeTrayVisible && _previewWindow?.IsPointerInside != true,
             _ => false
         };
 
         if (shouldHide == _isSlidOut && !instant) return;
         _isSlidOut = shouldHide;
+        if (shouldHide) HidePreviewImmediate();
         SyncMagicGifPauseStates();
 
         int token = ++_autoHideToken;
@@ -1349,17 +1527,17 @@ public partial class DockWindow : Window
     private void AddMagicDockSlot(MagicEntry entry, int index, int totalCount, double iconSize, Dictionary<string, double> prevScales, bool playIntroBounce)
     {
         string slotKey = $"magic:{entry.WidgetId:N}";
-        double slotBaseWidth = Math.Max(iconSize + 14.5, 62.5);
+        double slotBaseWidth = Math.Round(iconSize) + 8;
         double initScale = prevScales.TryGetValue(slotKey, out double ps) ? ps : 1.0;
         var scale = new ScaleTransform(initScale, initScale);
-        var translate = new TranslateTransform(0.0, -(initScale - 1.0) * iconSize * 0.14);
+        var translate = new TranslateTransform(0.0, -(initScale - 1.0) * iconSize * 0.22);
         var tg = new TransformGroup();
         tg.Children.Add(scale);
         tg.Children.Add(translate);
 
         var container = new Grid
         {
-            Width = slotBaseWidth + iconSize * (initScale - 1.0) * 0.85,
+            Width = slotBaseWidth,
             Height = iconSize + 14,
             VerticalAlignment = VerticalAlignment.Bottom,
             Cursor = Cursors.Hand,
@@ -1594,9 +1772,9 @@ public partial class DockWindow : Window
     private static Border CreateDivider(double iconSize) => new()
     {
         Width = 1,
-        Height = Math.Round(iconSize * 0.62),
+        Height = 24,
         Background = DividerBrush,
-        Margin = new Thickness(7, 0, 7, 18),
+        Margin = new Thickness(8, 0, 8, 16),
         VerticalAlignment = VerticalAlignment.Bottom
     };
 

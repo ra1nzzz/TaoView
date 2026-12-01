@@ -34,6 +34,9 @@ if [[ ! -f "$PUBLISH_DIR/TaoView.exe" ]]; then
   exit 1
 fi
 
+echo "[1.5/3] Stripping debug symbols, XML docs & unused WinForms WebView2 wrapper..."
+find "$PUBLISH_DIR" -maxdepth 3 \( -name "*.pdb" -o -name "*.xml" -o -name "Microsoft.Web.WebView2.WinForms.dll" \) -delete
+
 echo "[2/3] Compiling NSIS setup installer -> $OUT_FILE..."
 makensis -V2 \
   -DAPP_VERSION="$APP_VERSION" \

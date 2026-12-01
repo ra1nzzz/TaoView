@@ -2808,6 +2808,34 @@ finally
         !AppVersionInfo.CurrentVersion.Contains('+'));
 }
 
+// 17. v2.3.1 P0 Fixes: Dock +-2 wave propagation, FluidOrb wallpaper confirmation, Magnification default & unused logo cleanup
+{
+    double pitch = 56.0;
+    double fCenter = TaoView.Views.DockWindow.ComputeDockWaveFactor(0.0, pitch);
+    double fOne = TaoView.Views.DockWindow.ComputeDockWaveFactor(pitch, pitch);
+    double fTwo = TaoView.Views.DockWindow.ComputeDockWaveFactor(2.0 * pitch, pitch);
+    double fThree = TaoView.Views.DockWindow.ComputeDockWaveFactor(3.0 * pitch, pitch);
+    Check("DockWindow.ComputeDockWaveFactor propagates across center + +-2 neighbors and hits 0 at +-3",
+        Math.Abs(fCenter - 1.0) < 1e-6 &&
+        fOne > 0.65 && fOne < 0.80 &&
+        fTwo > 0.10 && fTwo < 0.25 &&
+        Math.Abs(fThree) < 1e-9);
+
+    Check("WidgetsWindow.ResolveFluidOrbWallpaperAction prompts when wallpaper disabled or custom media set",
+        TaoView.Views.WidgetsWindow.ResolveFluidOrbWallpaperAction(false, null) == TaoView.Views.WidgetsWindow.FluidOrbClickAction.PromptEnableWallpaper &&
+        TaoView.Views.WidgetsWindow.ResolveFluidOrbWallpaperAction(true, @"C:\wallpapers\custom.mp4") == TaoView.Views.WidgetsWindow.FluidOrbClickAction.PromptReplaceCustomMedia &&
+        TaoView.Views.WidgetsWindow.ResolveFluidOrbWallpaperAction(true, null) == TaoView.Views.WidgetsWindow.FluidOrbClickAction.ApplyDirectly);
+
+    var defCfg = DefaultConfigFactory.CreateDefault();
+    Check("Default Dock MagnificationScale converges to 1.25 compromise baseline",
+        Math.Abs(defCfg.Dock.MagnificationScale - 1.25) < 1e-6);
+
+    string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+    string rawLogo = Path.Combine(repoRoot, "src", "TaoView", "Assets", "branding", "taoview-logo-raw.png");
+    Check("Unused 1.31 MiB taoview-logo-raw.png has been removed",
+        !File.Exists(rawLogo));
+}
+
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");
 return failed == 0 ? 0 : 1;
 

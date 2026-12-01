@@ -24,6 +24,86 @@ public static class DwmGlassHelper
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint hwnd, uint dwAttribute, ref int pvAttribute, int cbAttribute);
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmRegisterThumbnail(nint hwndDestination, nint hwndSource, out nint phThumbnailId);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmUnregisterThumbnail(nint hThumbnailId);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmQueryThumbnailSourceSize(nint hThumbnail, out NativeSize pSize);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmUpdateThumbnailProperties(nint hThumbnailId, ref DwmThumbnailProperties ptnProperties);
+
+    private const uint DWM_TNP_RECTDESTINATION = 0x00000001;
+    private const uint DWM_TNP_OPACITY = 0x00000004;
+    private const uint DWM_TNP_VISIBLE = 0x00000008;
+    private const uint DWM_TNP_SOURCECLIENTAREAONLY = 0x00000010;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NativeSize
+    {
+        public int Width;
+        public int Height;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DwmThumbnailProperties
+    {
+        public uint dwFlags;
+        public NativeRect rcDestination;
+        public NativeRect rcSource;
+        public byte opacity;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool fVisible;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool fSourceClientAreaOnly;
+    }
+
+    public static nint RegisterThumbnail(nint destinationHwnd, nint sourceHwnd)
+    {
+        if (destinationHwnd == 0 || sourceHwnd == 0) return 0;
+        return DwmRegisterThumbnail(destinationHwnd, sourceHwnd, out nint thumbId) == 0 ? thumbId : 0;
+    }
+
+    public static void UnregisterThumbnail(nint thumbnailId)
+    {
+        if (thumbnailId != 0)
+        {
+            try { DwmUnregisterThumbnail(thumbnailId); } catch { }
+        }
+    }
+
+    public static bool QueryThumbnailSourceSize(nint thumbnailId, out NativeSize size)
+    {
+        size = default;
+        return thumbnailId != 0 && DwmQueryThumbnailSourceSize(thumbnailId, out size) == 0 && size.Width > 0 && size.Height > 0;
+    }
+
+    public static bool UpdateThumbnailDestination(nint thumbnailId, NativeRect destRect, byte opacity = 255, bool sourceClientAreaOnly = false)
+    {
+        if (thumbnailId == 0) return false;
+        var props = new DwmThumbnailProperties
+        {
+            dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
+            rcDestination = destRect,
+            opacity = opacity,
+            fVisible = true,
+            fSourceClientAreaOnly = sourceClientAreaOnly
+        };
+        return DwmUpdateThumbnailProperties(thumbnailId, ref props) == 0;
+    }
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
