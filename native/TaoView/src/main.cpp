@@ -7,6 +7,8 @@
 #include "topbar_window.h"
 #include "widgets_window.h"
 #include "tray_icon.h"
+#include "taskbar_helper.h"
+#include "settings_window.h"
 #include "updater.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -23,12 +25,16 @@ struct AppContext {
     HINSTANCE hInst = nullptr;
     tao::AppConfig cfg{};
     tao::gfx::SharedGfxDevice gfx;
+    tao::taskbar::TaskbarHelper taskbar;
     tao::wallpaper::WallpaperWindow wallpaper;
     tao::dock::DockWindow dock;
     tao::topbar::TopBarWindow topbar;
     tao::widgets::WidgetsWindow widgets;
+    tao::settings::SettingsWindow settings;
     tao::tray::TrayIconHost tray;
 };
+
+AppContext* g_appCtx = nullptr;
 
 void WriteDiagnosticLog(const char* message) noexcept {
     if (!message) return;
@@ -66,11 +72,46 @@ void ReinitializeGraphicsDevice(AppContext* app) noexcept {
     app->widgets.RecreateSurface(&app->gfx);
 }
 
+void ApplyConfigEverywhere(void* ctx, const tao::AppConfig& updated) {
+    auto* app = static_cast<AppContext*>(ctx);
+    if (!app) return;
+    app->cfg = updated;
+    app->taskbar.SetHidden(app->cfg.hideNativeTaskbar);
+    app->wallpaper.ApplyConfig(app->cfg);
+    app->dock.ApplyConfig(app->cfg);
+    app->topbar.ApplyConfig(app->cfg);
+    app->widgets.ApplyConfig(app->cfg);
+}
+
+void CheckUpdatesAction(void* ctx) {
+    (void)ctx;
+    tao::updater::ReleaseInfo rel{};
+    if (tao::updater::CheckLatestUpdateWinHttp(L"ra1nzzz/TaoView", &rel) &&
+        tao::updater::CompareSemVer(rel.tagVersion, tao::tokens::kVersionA) > 0) {
+        wchar_t msg[256];
+        std::swprintf(msg, _countof(msg), L"发现新版本 %S (当前 %s)，请前往 GitHub Releases 更新。",
+                      rel.tagVersion, tao::tokens::kVersionW);
+        MessageBoxW(nullptr, msg, L"TaoView 更新检测", MB_OK | MB_ICONINFORMATION);
+    } else {
+        wchar_t msg[128];
+        std::swprintf(msg, _countof(msg), L"当前已是最新原生版 v%s。", tao::tokens::kVersionW);
+        MessageBoxW(nullptr, msg, L"TaoView 更新检测", MB_OK | MB_ICONINFORMATION);
+    }
+}
+
 void OnWallpaperChangedFromWidget(void* ctx, const tao::AppConfig& updated) {
     auto* app = static_cast<AppContext*>(ctx);
     if (!app) return;
     app->cfg = updated;
     app->wallpaper.ApplyConfig(app->cfg);
+    app->settings.SyncFromConfig(app->cfg);
+}
+
+void CALLBACK TaskbarShowEventProc(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObj, LONG, DWORD, DWORD) {
+    if (idObj == OBJID_WINDOW && g_appCtx && g_appCtx->taskbar.IsHiddenByTaoView() &&
+        tao::taskbar::TaskbarHelper::IsTaskbarWindow(hwnd)) {
+        g_appCtx->taskbar.EnsureHiddenIfEnabled();
+    }
 }
 
 void OnTrayCommand(void* ctx, UINT cmdId) {
@@ -80,42 +121,47 @@ void OnTrayCommand(void* ctx, UINT cmdId) {
     case tao::gfx::kMsgGraphicsDeviceLost:
         ReinitializeGraphicsDevice(app);
         break;
+    case tao::tray::kCmdOpenSettings:
+        app->settings.ShowOrFocus(app->hInst, app->tray.Hwnd(), app->cfg,
+                                  ApplyConfigEverywhere, CheckUpdatesAction, app);
+        break;
     case tao::tray::kCmdToggleDock:
         app->cfg.dockEnabled = !app->cfg.dockEnabled;
         tao::SaveConfig(app->cfg);
         app->dock.ApplyConfig(app->cfg);
+        app->settings.SyncFromConfig(app->cfg);
         break;
     case tao::tray::kCmdToggleTopBar:
         app->cfg.topBarEnabled = !app->cfg.topBarEnabled;
         tao::SaveConfig(app->cfg);
         app->topbar.ApplyConfig(app->cfg);
+        app->settings.SyncFromConfig(app->cfg);
         break;
     case tao::tray::kCmdToggleWidgets:
         app->cfg.widgetsEnabled = !app->cfg.widgetsEnabled;
         tao::SaveConfig(app->cfg);
         app->widgets.ApplyConfig(app->cfg);
+        app->settings.SyncFromConfig(app->cfg);
         break;
     case tao::tray::kCmdToggleWallpaper:
         app->cfg.wallpaperEnabled = !app->cfg.wallpaperEnabled;
         tao::SaveConfig(app->cfg);
         app->wallpaper.ApplyConfig(app->cfg);
         app->widgets.ApplyConfig(app->cfg);
+        app->settings.SyncFromConfig(app->cfg);
         break;
-    case tao::tray::kCmdCheckUpdate: {
-        tao::updater::ReleaseInfo rel{};
-        if (tao::updater::CheckLatestUpdateWinHttp(L"ra1nzzz/TaoView", &rel) &&
-            tao::updater::CompareSemVer(rel.tagVersion, tao::tokens::kVersionA) > 0) {
-            wchar_t msg[256];
-            std::swprintf(msg, _countof(msg), L"发现新版本 %S (当前 %s)，请前往 GitHub Releases 更新。",
-                          rel.tagVersion, tao::tokens::kVersionW);
-            MessageBoxW(nullptr, msg, L"TaoView 更新检测", MB_OK | MB_ICONINFORMATION);
-        } else {
-            wchar_t msg[128];
-            std::swprintf(msg, _countof(msg), L"当前已是最新原生版 v%s。", tao::tokens::kVersionW);
-            MessageBoxW(nullptr, msg, L"TaoView 更新检测", MB_OK | MB_ICONINFORMATION);
-        }
+    case tao::tray::kCmdToggleHideTaskbar:
+        app->cfg.hideNativeTaskbar = !app->cfg.hideNativeTaskbar;
+        tao::SaveConfig(app->cfg);
+        app->taskbar.SetHidden(app->cfg.hideNativeTaskbar);
+        app->settings.SyncFromConfig(app->cfg);
         break;
-    }
+    case tao::tray::kCmdTaskbarCreatedEvent:
+        app->taskbar.EnsureHiddenIfEnabled();
+        break;
+    case tao::tray::kCmdCheckUpdate:
+        CheckUpdatesAction(app);
+        break;
     case tao::tray::kCmdExit:
         PostQuitMessage(0);
         break;
@@ -211,6 +257,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     AppContext app{};
+    g_appCtx = &app;
     app.hInst = hInst;
     tao::LoadOrMigrateConfig(&app.cfg);
 
@@ -222,6 +269,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     if (!app.gfx.Initialize()) {
         WriteDiagnosticLog("SharedGfxDevice::Initialize failed; aborting native shell startup.");
         app.tray.Destroy();
+        g_appCtx = nullptr;
         CoUninitialize();
         if (hMutex) CloseHandle(hMutex);
         return 1;
@@ -234,18 +282,28 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         WriteDiagnosticLog("WidgetsWindow::Create failed.");
     }
 
+    // Completely hide Windows native taskbar while keeping bottom WorkingArea free (restored on exit)
+    app.taskbar.SetHidden(app.cfg.hideNativeTaskbar);
+    HWINEVENTHOOK taskbarShowHook = SetWinEventHook(
+        EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, TaskbarShowEventProc,
+        0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
 
+    if (taskbarShowHook) UnhookWinEvent(taskbarShowHook);
+    app.taskbar.RestoreOriginalState();
+    app.settings.Destroy();
     app.tray.Destroy();
     app.widgets.Destroy();
     app.topbar.Destroy();
     app.dock.Destroy();
     app.wallpaper.Destroy();
     app.gfx.Shutdown();
+    g_appCtx = nullptr;
     CoUninitialize();
     if (hMutex) CloseHandle(hMutex);
     return static_cast<int>(msg.wParam);

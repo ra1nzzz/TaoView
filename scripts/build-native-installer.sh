@@ -4,6 +4,7 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_VERSION="${1:-3.0.0}"
+APP_VERSION="${APP_VERSION//$'\r'/}"
 NATIVE_OUT="$REPO_DIR/publish/TaoView-Native"
 PKG_DIR="$REPO_DIR/publish/TaoView-Native-Package"
 RELEASE_DIR="$REPO_DIR/release"

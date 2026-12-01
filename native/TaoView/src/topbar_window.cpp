@@ -40,16 +40,47 @@ void TopBarWindow::ScheduleNextMinuteTick() noexcept {
     SetTimer(m_hwnd, kClockTimerId, ms, nullptr);
 }
 
-void TopBarWindow::UpdateForegroundTitle() noexcept {
+void TopBarWindow::SyncAppBarState() noexcept {
+    if (!m_hwnd) return;
+    if (!m_cfg.topBarEnabled) {
+        m_appBar.Unregister();
+        return;
+    }
+    HMONITOR mon = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(mon, &mi)) {
+        m_monTop = mi.rcMonitor.top;
+        m_appBar.Register(m_hwnd, m_winH, mi.rcMonitor);
+    }
+}
+
+void TopBarWindow::UpdateForegroundAndClearance() noexcept {
     HWND fg = GetForegroundWindow();
+    HMONITOR mon = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    bool hasMon = GetMonitorInfoW(mon, &mi) != FALSE;
+
+    bool full = (hasMon && fg && fg != m_hwnd && AppBarHelper::IsWindowFullscreenOnMonitor(fg, mi.rcMonitor));
+    if (full != m_fullscreenYielded) {
+        m_fullscreenYielded = full;
+        if (m_cfg.topBarEnabled) {
+            ShowWindow(m_hwnd, full ? SW_HIDE : SW_SHOWNOACTIVATE);
+        }
+    }
+
     if (fg && fg != m_hwnd) {
         wchar_t buf[128]{};
         if (GetWindowTextW(fg, buf, _countof(buf)) > 0) {
             std::wcsncpy(m_activeTitle, buf, _countof(m_activeTitle) - 1);
             m_activeTitle[_countof(m_activeTitle) - 1] = L'\0';
         }
+        if (m_cfg.topBarEnabled && !full) {
+            AppBarHelper::EnsureForegroundWindowClearsTopBar(m_hwnd, m_monTop + m_winH);
+        }
     }
-    Render();
+    if (!full) Render();
 }
 
 void TopBarWindow::SampleTelemetry() noexcept {
@@ -78,7 +109,7 @@ void TopBarWindow::SampleTelemetry() noexcept {
     if (GlobalMemoryStatusEx(&ms)) {
         m_ramPct = static_cast<int>(ms.dwMemoryLoad);
     }
-    Render();
+    if (!m_fullscreenYielded) Render();
 }
 
 void TopBarWindow::UpdatePlacementAndSurface(float dpiScale) noexcept {
@@ -89,17 +120,22 @@ void TopBarWindow::UpdatePlacementAndSurface(float dpiScale) noexcept {
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(mon, &mi);
+    m_monTop = mi.rcMonitor.top;
     m_winW = mi.rcMonitor.right - mi.rcMonitor.left;
     m_winH = static_cast<int>(tokens::kTopBarHeightDip * m_dpiScale);
-    SetWindowPos(m_hwnd, nullptr, mi.rcMonitor.left, mi.rcMonitor.top, m_winW, m_winH,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
+    if (m_cfg.topBarEnabled) {
+        m_appBar.Register(m_hwnd, m_winH, mi.rcMonitor);
+    } else {
+        SetWindowPos(m_hwnd, nullptr, mi.rcMonitor.left, mi.rcMonitor.top, m_winW, m_winH,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     ReleaseBrushes();
     m_surface.Resize(m_winW, m_winH, m_dpiScale);
     Render();
 }
 
 void TopBarWindow::Render() noexcept {
-    if (!m_cfg.topBarEnabled || !m_surface.IsValid()) return;
+    if (!m_cfg.topBarEnabled || m_fullscreenYielded || !m_surface.IsValid()) return;
     ID2D1DeviceContext* ctx = m_surface.BeginDraw();
     if (!ctx) return;
 
@@ -113,9 +149,9 @@ void TopBarWindow::Render() noexcept {
 
     if (m_font) {
         m_font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-        ctx->DrawTextW(L"TaoView", 7, m_font.Get(), D2D1::RectF(16, 4, 100, logH - 4), m_accentBrush.Get());
+        ctx->DrawTextW(L"TaoView ⚙", 9, m_font.Get(), D2D1::RectF(14, 4, 100, logH - 4), m_accentBrush.Get());
         ctx->DrawTextW(m_activeTitle, static_cast<UINT32>(std::wcslen(m_activeTitle)),
-                       m_font.Get(), D2D1::RectF(96, 4, logW * 0.55f, logH - 4), m_textBrush.Get());
+                       m_font.Get(), D2D1::RectF(104, 4, logW * 0.55f, logH - 4), m_textBrush.Get());
 
         SYSTEMTIME st{};
         GetLocalTime(&st);
@@ -161,6 +197,7 @@ bool TopBarWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, HWND no
     m_shared = shared;
     m_notifyHwnd = notifyHwnd;
     m_cfg = cfg;
+    m_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -174,6 +211,7 @@ bool TopBarWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, HWND no
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(mon, &mi);
+    m_monTop = mi.rcMonitor.top;
     m_dpiScale = static_cast<float>(GetDpiForSystem()) / 96.0f;
     m_winW = mi.rcMonitor.right - mi.rcMonitor.left;
     m_winH = static_cast<int>(tokens::kTopBarHeightDip * m_dpiScale);
@@ -199,7 +237,7 @@ bool TopBarWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, HWND no
 
     if (!RecreateSurface(shared)) return false;
 
-    m_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+    m_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, nullptr,
                              ForeEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     ApplyConfig(cfg);
     return true;
@@ -208,12 +246,13 @@ bool TopBarWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, HWND no
 void TopBarWindow::ApplyConfig(const AppConfig& cfg) noexcept {
     m_cfg = cfg;
     if (!m_hwnd) return;
-    ShowWindow(m_hwnd, cfg.topBarEnabled ? SW_SHOWNOACTIVATE : SW_HIDE);
+    SyncAppBarState();
+    ShowWindow(m_hwnd, (cfg.topBarEnabled && !m_fullscreenYielded) ? SW_SHOWNOACTIVATE : SW_HIDE);
     if (cfg.topBarEnabled) {
         SetTimer(m_hwnd, kTeleTimerId, 2000, nullptr);
         ScheduleNextMinuteTick();
         SampleTelemetry();
-        UpdateForegroundTitle();
+        UpdateForegroundAndClearance();
     } else {
         KillTimer(m_hwnd, kClockTimerId);
         KillTimer(m_hwnd, kTeleTimerId);
@@ -221,6 +260,7 @@ void TopBarWindow::ApplyConfig(const AppConfig& cfg) noexcept {
 }
 
 void TopBarWindow::Destroy() noexcept {
+    m_appBar.Unregister();
     if (m_hook) { UnhookWinEvent(m_hook); m_hook = nullptr; }
     ReleaseBrushes();
     m_font.Reset();
@@ -243,6 +283,10 @@ LRESULT CALLBACK TopBarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     auto* self = reinterpret_cast<TopBarWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
 
+    if (self->m_msgTaskbarCreated != 0 && msg == self->m_msgTaskbarCreated) {
+        self->SyncAppBarState();
+        return 0;
+    }
     if (msg == WM_DISPLAYCHANGE) {
         self->UpdatePlacementAndSurface(self->m_dpiScale);
         return 0;
@@ -252,7 +296,14 @@ LRESULT CALLBACK TopBarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return 0;
     }
     if (msg == WM_APP + 2) {
-        self->UpdateForegroundTitle();
+        self->UpdateForegroundAndClearance();
+        return 0;
+    }
+    if (msg == WM_LBUTTONUP) {
+        float dipX = static_cast<float>(static_cast<short>(LOWORD(lp))) / self->m_dpiScale;
+        if (dipX < 100.0f && self->m_notifyHwnd) {
+            PostMessageW(self->m_notifyHwnd, gfx::kMsgGraphicsDeviceLost + 1, 0, 0);
+        }
         return 0;
     }
     if (msg == WM_TIMER) {

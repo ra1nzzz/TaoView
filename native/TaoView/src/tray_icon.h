@@ -6,12 +6,15 @@ namespace tao::tray {
 
 using TrayCommandCallback = void (*)(void* ctx, UINT cmdId);
 
+inline constexpr UINT kCmdOpenSettings = 4000;
 inline constexpr UINT kCmdToggleDock = 4001;
 inline constexpr UINT kCmdToggleTopBar = 4002;
 inline constexpr UINT kCmdToggleWidgets = 4003;
 inline constexpr UINT kCmdToggleWallpaper = 4004;
 inline constexpr UINT kCmdCheckUpdate = 4005;
 inline constexpr UINT kCmdExit = 4006;
+inline constexpr UINT kCmdToggleHideTaskbar = 4007;
+inline constexpr UINT kCmdTaskbarCreatedEvent = 4008;
 
 class TrayIconHost {
 public:

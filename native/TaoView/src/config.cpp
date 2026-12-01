@@ -323,6 +323,7 @@ bool SaveConfig(const AppConfig& cfg, const wchar_t* overrideDir) noexcept {
         "  \"Dock\": {\n"
         "    \"Enabled\": %s,\n"
         "    \"AutoHide\": %s,\n"
+        "    \"HideNativeTaskbar\": %s,\n"
         "    \"EnableMagnification\": %s,\n"
         "    \"MagnificationScale\": %.2f\n"
         "  },\n"
@@ -352,6 +353,7 @@ bool SaveConfig(const AppConfig& cfg, const wchar_t* overrideDir) noexcept {
         cfg.schemaVersion,
         cfg.dockEnabled ? "true" : "false",
         cfg.dockAutoHide ? "true" : "false",
+        cfg.hideNativeTaskbar ? "true" : "false",
         cfg.dockEnableMagnification ? "true" : "false",
         cfg.dockMagnificationScale,
         cfg.topBarEnabled ? "true" : "false",
@@ -404,6 +406,7 @@ bool MigrateLegacyJsonInDir(const wchar_t* dirPath, AppConfig* outCfg, bool* out
     if (FindJsonObjectSpan(begin, end, "Dock", &s, &e)) {
         TryReadJsonBool(s, e, "Enabled", &outCfg->dockEnabled, true);
         TryReadJsonBool(s, e, "AutoHide", &outCfg->dockAutoHide, true);
+        TryReadJsonBool(s, e, "HideNativeTaskbar", &outCfg->hideNativeTaskbar, true);
         TryReadJsonBool(s, e, "EnableMagnification", &outCfg->dockEnableMagnification, true);
         double mag = outCfg->dockMagnificationScale;
         if (TryReadJsonDouble(s, e, "MagnificationScale", &mag, true)) {
@@ -411,6 +414,9 @@ bool MigrateLegacyJsonInDir(const wchar_t* dirPath, AppConfig* outCfg, bool* out
             if (mag > 1.35) mag = 1.35;
             outCfg->dockMagnificationScale = static_cast<float>(mag);
         }
+    }
+    if (FindJsonObjectSpan(begin, end, "General", &s, &e)) {
+        TryReadJsonBool(s, e, "HideWindowsTaskbar", &outCfg->hideNativeTaskbar, true);
     }
     if (FindJsonObjectSpan(begin, end, "TopBar", &s, &e)) {
         TryReadJsonBool(s, e, "Enabled", &outCfg->topBarEnabled, true);

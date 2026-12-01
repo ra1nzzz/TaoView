@@ -3,6 +3,7 @@
 #include "../src/dock_math.h"
 #include "../src/orbit_wave_cpu.h"
 #include "../src/updater.h"
+#include "../src/appbar_helper.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -285,6 +286,55 @@ int main() {
     Check("TaoView.exe --smoke-test initializes native DComp/D3D11 stack & exits 0",
         smokeOk && smokeEc == 0 && std::strstr(smokeOut, "SMOKE_OK") != nullptr &&
         std::strstr(smokeOut, verNeedle) != nullptr);
+
+    // 7. Win32 AppBar ComputeTopBarClearance & HideNativeTaskbar config behavior
+    {
+        RECT mon{ 0, 0, 1920, 1080 };
+        RECT work{ 0, 32, 1920, 1080 };
+        RECT adj{};
+
+        // Normal y=0 window shifted below 32px TopBar while preserving 600px height
+        RECT w1{ 100, 0, 900, 600 };
+        bool r1 = tao::topbar::ComputeTopBarClearance(w1, mon, work, 32, false, false, &adj);
+
+        // Tall window clamped so bottom does not exceed workRect.bottom
+        RECT adjTall{};
+        RECT w2{ 100, 0, 1200, 1080 };
+        bool r2 = tao::topbar::ComputeTopBarClearance(w2, mon, work, 32, false, false, &adjTall);
+
+        // Fullscreen & secondary monitor windows left untouched
+        RECT adjFs{}, adjSec{};
+        RECT wSec{ -1200, 0, -200, 800 };
+        bool rFs = tao::topbar::ComputeTopBarClearance(w1, mon, work, 32, false, true, &adjFs);
+        bool rSec = tao::topbar::ComputeTopBarClearance(wSec, mon, work, 32, false, false, &adjSec);
+
+        tao::AppConfig defCfg{};
+        wchar_t cfgTestDir[MAX_PATH];
+        GetTempPathW(_countof(cfgTestDir), cfgTestDir);
+        std::wcscat(cfgTestDir, L"TaoViewNativeTaskbarCfg");
+        CreateDirectoryW(cfgTestDir, nullptr);
+        wchar_t tbCfgPath[MAX_PATH], tbBakPath[MAX_PATH];
+        std::swprintf(tbCfgPath, _countof(tbCfgPath), L"%s\\config.json", cfgTestDir);
+        std::swprintf(tbBakPath, _countof(tbBakPath), L"%s\\config.v2.bak.json", cfgTestDir);
+        DeleteFileW(tbBakPath);
+        const char* tbJson = "{\n  \"SchemaVersion\": 5,\n  \"Dock\": { \"HideNativeTaskbar\": false }\n}\n";
+        HANDLE th = CreateFileW(tbCfgPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        DWORD twr = 0;
+        WriteFile(th, tbJson, static_cast<DWORD>(std::strlen(tbJson)), &twr, nullptr);
+        CloseHandle(th);
+        tao::AppConfig parsedTbCfg{};
+        bool tbBak = false;
+        bool tbLoaded = tao::MigrateLegacyJsonInDir(cfgTestDir, &parsedTbCfg, &tbBak);
+        DeleteFileW(tbCfgPath);
+        DeleteFileW(tbBakPath);
+        RemoveDirectoryW(cfgTestDir);
+
+        Check("AppBar ComputeTopBarClearance shifts/clamps y=0 windows, yields fullscreen/2nd monitor, & HideNativeTaskbar defaults true / reads false",
+            r1 && adj.top == 32 && adj.bottom == 632 &&
+            r2 && adjTall.top == 32 && adjTall.bottom == 1080 &&
+            !rFs && !rSec &&
+            defCfg.hideNativeTaskbar && tbLoaded && !parsedTbCfg.hideNativeTaskbar);
+    }
 
     std::printf("=== Native Summary: %d passed, %d failed ===\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

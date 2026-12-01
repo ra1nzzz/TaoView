@@ -9,6 +9,7 @@ struct AppConfig {
 
     bool dockEnabled = true;
     bool dockAutoHide = false;
+    bool hideNativeTaskbar = true;
     bool dockEnableMagnification = true;
     float dockMagnificationScale = 1.25f;
 
