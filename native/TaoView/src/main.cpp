@@ -103,7 +103,7 @@ void OnTrayCommand(void* ctx, UINT cmdId) {
         break;
     case tao::tray::kCmdCheckUpdate: {
         tao::updater::ReleaseInfo rel{};
-        if (tao::updater::CheckLatestUpdateWinHttp(L"HX-YT/MagicView", &rel) &&
+        if (tao::updater::CheckLatestUpdateWinHttp(L"ra1nzzz/TaoView", &rel) &&
             tao::updater::CompareSemVer(rel.tagVersion, tao::tokens::kVersionA) > 0) {
             wchar_t msg[256];
             std::swprintf(msg, _countof(msg), L"发现新版本 %S (当前 %s)，请前往 GitHub Releases 更新。",
