@@ -26,3 +26,5 @@ data/
 promo-clips/
 Thumbs.db
 .DS_Store
+*.res
+native/TaoView/src/*_bc.h

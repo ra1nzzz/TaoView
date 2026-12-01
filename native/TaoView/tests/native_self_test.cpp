@@ -1,0 +1,240 @@
+#include "../src/tokens.h"
+#include "../src/config.h"
+#include "../src/dock_math.h"
+#include "../src/orbit_wave_cpu.h"
+#include "../src/updater.h"
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cmath>
+
+namespace {
+
+int g_passed = 0;
+int g_failed = 0;
+
+void Check(const char* name, bool cond) noexcept {
+    if (cond) {
+        ++g_passed;
+        std::printf("[PASS] %s\n", name);
+    } else {
+        ++g_failed;
+        std::printf("[FAIL] %s\n", name);
+    }
+}
+
+bool RunChildAndCapture(const wchar_t* exePath, const wchar_t* args,
+                        double* outElapsedMs, DWORD* outExitCode,
+                        char* outStdout, size_t maxStdout) noexcept {
+    SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
+    HANDLE hRead = nullptr, hWrite = nullptr;
+    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) return false;
+    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+
+    wchar_t cmd[1024];
+    std::swprintf(cmd, _countof(cmd), L"\"%s\" %s", exePath, args);
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.hStdOutput = hWrite;
+    si.hStdError = hWrite;
+    si.wShowWindow = SW_HIDE;
+
+    LARGE_INTEGER freq{}, t0{}, t1{};
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+
+    PROCESS_INFORMATION pi{};
+    BOOL ok = CreateProcessW(nullptr, cmd, nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(hWrite);
+    if (!ok) {
+        CloseHandle(hRead);
+        return false;
+    }
+
+    size_t pos = 0;
+    if (outStdout && maxStdout > 1) {
+        DWORD got = 0;
+        while (pos + 1 < maxStdout &&
+               ReadFile(hRead, outStdout + pos, static_cast<DWORD>(maxStdout - 1 - pos), &got, nullptr) &&
+               got > 0) {
+            pos += got;
+        }
+        outStdout[pos] = '\0';
+    }
+    CloseHandle(hRead);
+
+    WaitForSingleObject(pi.hProcess, 15000);
+    QueryPerformanceCounter(&t1);
+
+    DWORD ec = 999;
+    GetExitCodeProcess(pi.hProcess, &ec);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    if (outExitCode) *outExitCode = ec;
+    if (outElapsedMs) {
+        *outElapsedMs = static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
+    }
+    return true;
+}
+
+} // namespace
+
+int main() {
+    std::printf("=== TaoView v3.0.0 Native C++20 Automated Self-Tests ===\n");
+
+    // 1. Design System 2.0 Tokens
+    Check("TaoTokens concentric corner radius & 16px modular grid invariants",
+        tao::tokens::VerifyConcentricInvariants() &&
+        tao::tokens::kRadiusFloat == 16.0f &&
+        tao::tokens::kDockInnerIconScale == 0.52f &&
+        tao::tokens::kDockInnerIconScale < tao::tokens::kDesktopInnerIconScale * 0.85f);
+
+    // 2. Dock +-2 Neighbor Wave & Critically Damped Spring
+    float f0 = tao::dock::ComputeDockWaveFactor(0.0f);
+    float f1 = tao::dock::ComputeDockWaveFactor(1.0f);
+    float f2 = tao::dock::ComputeDockWaveFactor(2.0f);
+    float f3 = tao::dock::ComputeDockWaveFactor(3.0f);
+    tao::dock::SpringState spr{};
+    for (int i = 0; i < 60; ++i) spr.Step(1.25f, 1.0f / 60.0f);
+    Check("Dock +-2 wave propagates across center + +-2 neighbors and hits 0 at +-3",
+        std::fabs(f0 - 1.0f) < 1e-4f &&
+        f1 > 0.45f && f1 < f0 &&
+        f2 > 0.05f && f2 < f1 &&
+        f3 == 0.0f &&
+        std::fabs(spr.value - 1.25f) < 0.01f);
+
+    // 3. OrbitWaveCpuRenderer 4K->1080p Cap, AVX2 vs SSE2 Parity, Performance (<16.6ms) & OLED Contrast
+    int cw = 0, ch = 0;
+    tao::wallpaper::ComputeCpuSurfaceSize(3840, 2160, &cw, &ch);
+    Check("OrbitWaveCpuRenderer caps 4K surface at <= 1920x1080", cw == 1920 && ch == 1080);
+
+    const int W = 1920, H = 1080;
+    uint32_t* bufAvx = static_cast<uint32_t*>(_aligned_malloc(static_cast<size_t>(W) * H * 4, 32));
+    uint32_t* bufSse = static_cast<uint32_t*>(_aligned_malloc(static_cast<size_t>(W) * H * 4, 32));
+
+    // Warm-up scratch buffers then measure 1080p frame time
+    tao::wallpaper::RenderOrbitWaveCpuFrame(bufAvx, W, H, 2.5f, 1.0f, 1.0f, 0.5f, 0.5f, false, false);
+    LARGE_INTEGER freq{}, t0{}, t1{};
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+    tao::wallpaper::RenderOrbitWaveCpuFrame(bufAvx, W, H, 2.6f, 1.0f, 1.0f, 0.5f, 0.5f, false, false);
+    QueryPerformanceCounter(&t1);
+    double frameMs = static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
+
+    tao::wallpaper::RenderOrbitWaveCpuFrame(bufSse, W, H, 2.6f, 1.0f, 1.0f, 0.5f, 0.5f, false, true);
+
+    int maxDiff = 0;
+    uint8_t minLum = 255, maxBlue = 0;
+    for (int i = 0; i < W * H; i += 7) {
+        uint32_t a = bufAvx[i], b = bufSse[i];
+        int dr = std::abs(static_cast<int>((a >> 16) & 0xFF) - static_cast<int>((b >> 16) & 0xFF));
+        int dg = std::abs(static_cast<int>((a >> 8) & 0xFF) - static_cast<int>((b >> 8) & 0xFF));
+        int db = std::abs(static_cast<int>(a & 0xFF) - static_cast<int>(b & 0xFF));
+        if (dr > maxDiff) maxDiff = dr;
+        if (dg > maxDiff) maxDiff = dg;
+        if (db > maxDiff) maxDiff = db;
+        uint8_t cr = static_cast<uint8_t>((a >> 16) & 0xFF);
+        uint8_t cg = static_cast<uint8_t>((a >> 8) & 0xFF);
+        uint8_t cb = static_cast<uint8_t>(a & 0xFF);
+        if (cb > maxBlue) maxBlue = cb;
+        uint8_t mx = cr > cg ? (cr > cb ? cr : cb) : (cg > cb ? cg : cb);
+        if (mx < minLum) minLum = mx;
+    }
+    _aligned_free(bufAvx);
+    _aligned_free(bufSse);
+
+    std::printf("  [Info] Native 1080p OrbitWave CPU frame: %.2f ms (AVX2=%d, maxDiff=%d, minLum=%u, maxBlue=%u)\n",
+                frameMs, tao::wallpaper::IsAvx2Supported() ? 1 : 0, maxDiff, minLum, maxBlue);
+    Check("OrbitWaveCpuRenderer renders 1080p <16.6ms with AVX2/SSE2 parity & OLED contrast",
+        frameMs < 16.6 && maxDiff <= 3 && minLum <= 24 && maxBlue >= 170);
+
+    // 4. Config 17.35 -> 16.0 Migration + Backup
+    wchar_t tmpDir[MAX_PATH];
+    GetTempPathW(_countof(tmpDir), tmpDir);
+    std::wcscat(tmpDir, L"TaoViewNativeMigTest");
+    CreateDirectoryW(tmpDir, nullptr);
+    wchar_t cfgPath[MAX_PATH], bakPath[MAX_PATH];
+    std::swprintf(cfgPath, _countof(cfgPath), L"%s\\config.json", tmpDir);
+    std::swprintf(bakPath, _countof(bakPath), L"%s\\config.v2.bak.json", tmpDir);
+    DeleteFileW(bakPath);
+    {
+        const char* legacyJson =
+            "{\n"
+            "  \"SchemaVersion\": 4,\n"
+            "  \"Dock\": { \"Enabled\": true, \"MagnificationScale\": 1.25 },\n"
+            "  \"DesktopZones\": { \"MicroGridUnitDip\": 17.35, \"FluidOrbCol\": 10, \"FluidOrbRow\": 0, \"FluidOrbSpanCols\": 8, \"FluidOrbSpanRows\": 8 }\n"
+            "}\n";
+        HANDLE h = CreateFileW(cfgPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        DWORD wr = 0;
+        WriteFile(h, legacyJson, static_cast<DWORD>(std::strlen(legacyJson)), &wr, nullptr);
+        CloseHandle(h);
+    }
+    tao::AppConfig migCfg{};
+    bool bakCreated = false;
+    bool migOk = tao::MigrateLegacyJsonInDir(tmpDir, &migCfg, &bakCreated);
+    Check("Config migration creates config.v2.bak.json, converts 17.35->16.0 & maps 8->9",
+        migOk && bakCreated &&
+        GetFileAttributesW(bakPath) != INVALID_FILE_ATTRIBUTES &&
+        migCfg.schemaVersion == 5 &&
+        std::fabs(migCfg.microGridUnitDip - 16.0) < 1e-6 &&
+        migCfg.fluidOrbCol == 11 &&
+        migCfg.fluidOrbSpanCols == 9 &&
+        migCfg.fluidOrbSpanRows == 9);
+    DeleteFileW(cfgPath);
+    DeleteFileW(bakPath);
+    RemoveDirectoryW(tmpDir);
+
+    // 5. Updater SemVer, URL Allowlist & BCrypt SHA-256
+    char hex65[65]{};
+    const uint8_t abc[] = { 'a', 'b', 'c' };
+    bool shaOk = tao::updater::ComputeBufferSha256Hex(abc, 3, hex65);
+    tao::updater::ReleaseInfo rel{};
+    bool relOk = tao::updater::ParseLatestReleaseJson(
+        "{\"tag_name\":\"v3.1.0\",\"draft\":false,\"assets\":[{\"browser_download_url\":\"https://github.com/HX-YT/MagicView/releases/download/v3.1.0/TaoView-Setup-3.1.0-win-x64.exe\"}]}",
+        &rel);
+    Check("Updater SemVer, HTTPS allowlist, Release JSON parser & BCrypt SHA-256 pass",
+        tao::updater::CompareSemVer("v3.1.0", "3.0.0") > 0 &&
+        tao::updater::CompareSemVer("3.0.0-beta.1", "3.0.0") < 0 &&
+        tao::updater::IsTrustedDownloadUrl(L"https://github.com/HX-YT/MagicView/a.exe") &&
+        !tao::updater::IsTrustedDownloadUrl(L"http://github.com/a.exe") &&
+        !tao::updater::IsTrustedDownloadUrl(L"https://evil.example.com/a.exe") &&
+        shaOk && std::strcmp(hex65, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0 &&
+        relOk && std::strcmp(rel.tagVersion, "v3.1.0") == 0);
+
+    // 6. End-to-End TaoView.exe --silent-run & --smoke-test Benchmarks
+    wchar_t exeDir[MAX_PATH];
+    GetModuleFileNameW(nullptr, exeDir, _countof(exeDir));
+    wchar_t* slash = std::wcsrchr(exeDir, L'\\');
+    if (slash) *(slash + 1) = L'\0';
+    wchar_t taoExe[MAX_PATH];
+    std::swprintf(taoExe, _countof(taoExe), L"%sTaoView.exe", exeDir);
+
+    double silentMs = 0.0, smokeRunMs = 0.0;
+    DWORD silentEc = 999, smokeEc = 999;
+    char smokeOut[512]{};
+
+    bool silentOk = RunChildAndCapture(taoExe, L"--silent-run cmd.exe /c exit 0", &silentMs, &silentEc, nullptr, 0);
+    bool smokeOk = RunChildAndCapture(taoExe, L"--smoke-test", &smokeRunMs, &smokeEc, smokeOut, sizeof(smokeOut));
+
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    GetFileAttributesExW(taoExe, GetFileExInfoStandard, &fad);
+    double exeKb = static_cast<double>(fad.nFileSizeLow) / 1024.0;
+
+    std::printf("  [Info] TaoView.exe size: %.1f KB | --silent-run wall time: %.2f ms (rc=%lu)\n",
+                exeKb, silentMs, silentEc);
+    std::printf("  [Info] --smoke-test output: %s", smokeOut[0] ? smokeOut : "(empty)\n");
+
+    Check("TaoView.exe --silent-run cold path exits 0 cleanly", silentOk && silentEc == 0);
+    Check("TaoView.exe --smoke-test initializes native DComp/D3D11 stack & exits 0",
+        smokeOk && smokeEc == 0 && std::strstr(smokeOut, "SMOKE_OK") != nullptr &&
+        std::strstr(smokeOut, "Version=3.0.0") != nullptr);
+
+    std::printf("=== Native Summary: %d passed, %d failed ===\n", g_passed, g_failed);
+    return g_failed == 0 ? 0 : 1;
+}

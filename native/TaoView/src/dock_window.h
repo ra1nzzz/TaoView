@@ -1,0 +1,66 @@
+#pragma once
+#include "config.h"
+#include "glass_surface.h"
+#include "dock_math.h"
+#include "dock_preview.h"
+#include <wincodec.h>
+#include <wrl/client.h>
+
+namespace tao::dock {
+
+struct DockItem {
+    bool isStartButton = false;
+    bool isRunning = false;
+    HWND targetHwnd = nullptr;
+    wchar_t title[128] = {};
+    wchar_t exePath[260] = {};
+    SpringState scaleSpring{};
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> iconBmp;
+};
+
+class DockWindow {
+public:
+    bool Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, const AppConfig& cfg) noexcept;
+    void ApplyConfig(const AppConfig& cfg) noexcept;
+    void Destroy() noexcept;
+    HWND Hwnd() const noexcept { return m_hwnd; }
+
+private:
+    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
+
+    void RefreshItems() noexcept;
+    void Render() noexcept;
+    void UpdateAnimationTick() noexcept;
+    int HitTestSlot(float dipX, float dipY) const noexcept;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> ExtractIconBitmap(HWND hwnd, const wchar_t* exePath, ID2D1DeviceContext* ctx) noexcept;
+
+    static constexpr int kMaxItems = 24;
+
+    HINSTANCE m_hInst = nullptr;
+    gfx::SharedGfxDevice* m_shared = nullptr;
+    gfx::DCompSurfaceHost m_surface;
+    DockPreviewWindow m_preview;
+    AppConfig m_cfg{};
+
+    HWND m_hwnd = nullptr;
+    HWINEVENTHOOK m_hook = nullptr;
+    Microsoft::WRL::ComPtr<IWICImagingFactory> m_wic;
+
+    DockItem m_items[kMaxItems]{};
+    int m_itemCount = 0;
+
+    bool m_hovering = false;
+    float m_hoverDipX = -1.0f;
+    int m_hoveredSlot = -1;
+    int m_winW = 680;
+    int m_winH = 128;
+    float m_dpiScale = 1.0f;
+    bool m_animating = false;
+    LARGE_INTEGER m_qpcFreq{};
+    LARGE_INTEGER m_lastTick{};
+
+    static DockWindow* s_instance;
+};
+
+} // namespace tao::dock
