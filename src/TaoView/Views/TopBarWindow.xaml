@@ -301,7 +301,7 @@
                         <controls:FluidOrbControl x:Name="HubFluidOrb" Width="40" Height="40" Margin="0,0,12,0" IsAnimating="False" Cursor="Hand" ToolTip="点击随机切换 Orbit Wave 动态壁纸与随机配色" MouseLeftButtonUp="HubFluidOrb_Click" />
                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
                             <TextBlock x:Name="PopupBrandTitle" Text="TAOVIEW" FontSize="14.5" FontWeight="Bold" Foreground="#FFFFFFFF" />
-                            <TextBlock x:Name="PopupStatusSub" Text="v2.3" FontSize="11" Foreground="#73FFFFFF" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0" />
+                            <TextBlock x:Name="PopupStatusSub" Text="v2.4.1" FontSize="11" Foreground="#73FFFFFF" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0" />
                         </StackPanel>
                     </Grid>
                     <Border Height="1" Background="#1AFFFFFF" Margin="4,0,4,6" />
