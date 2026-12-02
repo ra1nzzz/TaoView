@@ -86,7 +86,8 @@ private:
     AppConfig m_cfg{};
 
     HWND m_hwnd = nullptr;
-    HWINEVENTHOOK m_hook = nullptr;
+    HWINEVENTHOOK m_hookSys = nullptr;
+    HWINEVENTHOOK m_hookObj = nullptr;
     Microsoft::WRL::ComPtr<IWICImagingFactory> m_wic;
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_fillBrush;

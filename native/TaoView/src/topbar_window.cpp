@@ -106,6 +106,8 @@ void TopBarWindow::UpdateForegroundAndClearance() noexcept {
         if (GetWindowTextW(fg, buf, _countof(buf)) > 0) {
             std::wcsncpy(m_activeTitle, buf, _countof(m_activeTitle) - 1);
             m_activeTitle[_countof(m_activeTitle) - 1] = L'\0';
+        } else {
+            m_activeTitle[0] = L'\0';
         }
         DWORD pid = 0;
         GetWindowThreadProcessId(fg, &pid);
@@ -263,7 +265,11 @@ void TopBarWindow::Render() noexcept {
 
     if (m_font) {
         wchar_t activeLine[200]{};
-        std::swprintf(activeLine, _countof(activeLine), L"%s · %s", m_activeAppName, m_activeTitle);
+        if (m_activeTitle[0]) {
+            std::swprintf(activeLine, _countof(activeLine), L"%s · %s", m_activeAppName, m_activeTitle);
+        } else {
+            std::wcsncpy(activeLine, m_activeAppName, _countof(activeLine) - 1);
+        }
         m_font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         ctx->DrawTextW(activeLine, static_cast<UINT32>(std::wcslen(activeLine)), m_font.Get(),
                        D2D1::RectF(16.0f + brandW, 2, logW * 0.48f, logH - 2), m_textBrush.Get());

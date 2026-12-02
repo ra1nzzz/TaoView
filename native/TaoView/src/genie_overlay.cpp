@@ -285,6 +285,7 @@ void GenieOverlayWindow::StartAnimation(HWND targetHwnd, RECT targetIconPx, bool
 
     ID2D1DeviceContext* ctx = m_surface.BeginDraw();
     if (ctx) {
+        ctx->Clear(D2D1::ColorF(0, 0, 0, 0));
         D2D1_BITMAP_PROPERTIES props{};
         props.pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
         props.dpiX = 96.0f;

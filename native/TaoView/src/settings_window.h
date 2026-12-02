@@ -38,6 +38,7 @@ private:
     void* m_ctx = nullptr;
     int m_activeTab = 0;
     bool m_populating = false;
+    float m_dpiScale = 1.0f;
 
     HFONT m_fontTitle = nullptr;
     HFONT m_fontBody = nullptr;

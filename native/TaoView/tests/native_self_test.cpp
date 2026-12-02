@@ -745,16 +745,44 @@ int main() {
         bool trip3 = msvc.FindById(instWid) && msvc.FindById(instWid)->health == tao::magic::MagicHealth::Tripped;
         bool recov = msvc.RetryTrippedWidget(instWid) && msvc.FindById(instWid)->health == tao::magic::MagicHealth::Healthy;
         int healed = msvc.SelfHealOrphanDesktopCards(magicTmp);
+
+        // Regression: RemoveWidget must prune DesktopCardConfig from config.json, and TickCountdowns must tick running timers
+        std::string timerWid;
+        auto timerOc = msvc.InstallManifest(
+            "{\"schemaVersion\":\"magic-widget-v1\",\"title\":\"番茄测试\",\"icon\":\"timer\",\"sizePreset\":\"8x8\","
+            "\"state\":{\"pomo\":{\"type\":\"timer\",\"mode\":\"countdown\",\"durationSeconds\":60}},"
+            "\"root\":{\"id\":\"btn\",\"type\":\"button\",\"label\":\"Start\",\"onClick\":[{\"op\":\"timerToggle\",\"target\":\"pomo\"}]}}",
+            &timerWid);
+        bool tickIdle = !msvc.TickCountdowns(5000);
+        bool startedTimer = msvc.DispatchWidgetClick(timerWid, "btn", 5000);
+        bool tickRunning = msvc.TickCountdowns(6000);
+        tao::magic::MagicRenderNode snapTree{};
+        std::string snapAccent;
+        tao::magic::MagicHealth snapHealth = tao::magic::MagicHealth::Tripped;
+        bool snapOkBefore = msvc.TryBuildRenderSnapshot(instWid, 6000, &snapTree, &snapAccent, &snapHealth) &&
+                            snapHealth == tao::magic::MagicHealth::Healthy;
         msvc.RemoveWidget(instWid);
+        bool snapGoneAfter = !msvc.TryBuildRenderSnapshot(instWid, 6000, &snapTree, &snapAccent, &snapHealth);
+        tao::json::JsonValue afterCfg;
+        bool cfgNf = false;
+        bool prunedCard = false;
+        if (tao::json::ReadJsonFile((std::wstring(magicTmp) + L"\\config.json").c_str(), &afterCfg, &cfgNf)) {
+            const auto* wg = afterCfg.Find("Widgets");
+            const auto* cards = wg ? wg->Find("Cards") : nullptr;
+            prunedCard = (cards && cards->IsArray() && cards->arrVal.empty());
+        }
+        msvc.RemoveWidget(timerWid);
         DeleteFileW((std::wstring(magicTmp) + L"\\config.json").c_str());
         RemoveDirectoryW((std::wstring(magicTmp) + L"\\magic-widgets").c_str());
         RemoveDirectoryW(magicTmp);
 
-        Check("M5 MagicExpressionEngine, SSRF IP guard, XXE-safe RSS, ProviderAdapters, CircuitBreaker & v2.4.2 orphan self-heal",
+        Check("M5 MagicExpressionEngine, SSRF IP guard, XXE-safe RSS, ProviderAdapters, CircuitBreaker, prune & ticking timer",
             e1 && e2 && e3 && e4 && e5 && stopped && ipGuard && xxeBlocked && rssOk &&
             decAgy.ok && decAgy.candidateJson.find("\"OK\"") != std::string::npos &&
             decFence.ok && !decUnsup.ok && decUnsup.isUnsupported &&
-            instOc == tao::magic::MagicOutcome::Ok && deg1 && trip3 && recov && healed >= 1);
+            instOc == tao::magic::MagicOutcome::Ok && deg1 && trip3 && recov && healed >= 1 &&
+            timerOc == tao::magic::MagicOutcome::Ok && tickIdle && startedTimer && tickRunning &&
+            snapOkBefore && snapGoneAfter && prunedCard);
     }
 
     // 21. M5: Loopback LocalApiServer live HTTP security gates (Origin 403, Host 403, Bearer 401, /health 200, /api/v1/surfaces 200)
@@ -769,6 +797,12 @@ int main() {
 
         tao::magic::MagicWidgetService apiMagic;
         apiMagic.Initialize(apiDir);
+        std::string apiWid;
+        apiMagic.InstallManifest(
+            "{\"schemaVersion\":\"magic-widget-v1\",\"title\":\"API测试\",\"icon\":\"coffee\",\"sizePreset\":\"8x8\","
+            "\"state\":{\"cups\":{\"type\":\"number\",\"default\":0}},"
+            "\"root\":{\"type\":\"text\",\"text\":{\"expr\":\"state.cups\"}}}",
+            &apiWid);
         tao::api::LocalApiServer srv;
         bool started = srv.Start(apiDir, 29770, &apiMagic);
         int port = srv.Status().port;
@@ -800,16 +834,27 @@ int main() {
         int stHost   = started ? httpReq(std::string("GET /api/v1/surfaces HTTP/1.1\r\nHost: evil.com:") + std::to_string(port) + "\r\nAuthorization: Bearer " + token + "\r\n\r\n") : -1;
         int stNoAuth = started ? httpReq(std::string("GET /api/v1/surfaces HTTP/1.1\r\nHost: ") + hbuf + "\r\n\r\n") : -1;
         int stAuthed = started ? httpReq(std::string("GET /api/v1/surfaces HTTP/1.1\r\nHost: ") + hbuf + "\r\nAuthorization: Bearer " + token + "\r\n\r\n") : -1;
+        int stList   = started ? httpReq(std::string("GET /api/v1/magic/widgets HTTP/1.1\r\nHost: ") + hbuf + "\r\nAuthorization: Bearer " + token + "\r\n\r\n") : -1;
+        const std::string patchBody = "{\"cups\":7}";
+        int stPatch  = (started && !apiWid.empty()) ? httpReq(
+            std::string("POST /api/v1/magic/widgets/") + apiWid + "/state HTTP/1.1\r\nHost: " + hbuf +
+            "\r\nAuthorization: Bearer " + token +
+            "\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(patchBody.size()) +
+            "\r\n\r\n" + patchBody) : -1;
+        bool stateUpdated = !apiWid.empty() && apiMagic.FindById(apiWid) &&
+                            apiMagic.FindById(apiWid)->state.values["cups"].nVal == 7.0;
 
         srv.Stop();
+        if (!apiWid.empty()) apiMagic.RemoveWidget(apiWid);
         DeleteFileW((std::wstring(apiDir) + L"\\api-token").c_str());
         DeleteFileW((std::wstring(apiDir) + L"\\api-endpoint.json").c_str());
         RemoveDirectoryW((std::wstring(apiDir) + L"\\magic-widgets").c_str());
         RemoveDirectoryW(apiDir);
         WSACleanup();
-        Check("M5 LocalApiServer enforces 127.0.0.1 bind, /health 200, Origin 403, Host 403, missing Bearer 401 & valid Bearer 200",
+        Check("M5 LocalApiServer enforces 127.0.0.1 bind, /health 200, Origin 403, Host 403, Bearer 401/200 & widget list/state POST",
             started && token.size() == 64 &&
-            stHealth == 200 && stOrigin == 403 && stHost == 403 && stNoAuth == 401 && stAuthed == 200);
+            stHealth == 200 && stOrigin == 403 && stHost == 403 && stNoAuth == 401 && stAuthed == 200 &&
+            stList == 200 && stPatch == 200 && stateUpdated);
     }
 
     // 22. M6: ConsoleOriginClassifier preserves user terminals & silences scheduled-task/service/script consoles

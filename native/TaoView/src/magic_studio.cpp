@@ -84,15 +84,30 @@ bool MagicStudioWindow::ShowOrFocus(HINSTANCE hInst, MagicWidgetService* svc, Ma
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassExW(&wc);
 
+    m_dpiScale = static_cast<float>(GetDpiForSystem()) / 96.0f;
+    if (m_dpiScale < 0.75f) m_dpiScale = 1.0f;
+    auto px = [this](int dip) noexcept { return static_cast<int>(dip * m_dpiScale + 0.5f); };
+
     m_bgBrush = CreateSolidBrush(RGB(13, 17, 30));
-    m_fontTitle = CreateFontW(-17, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    m_fontBody = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    m_fontMono = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Consolas");
+    m_fontTitle = CreateFontW(-px(17), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    m_fontBody = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    m_fontMono = CreateFontW(-px(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Consolas");
+
+    int winW = px(760);
+    int winH = px(560);
+    int winX = CW_USEDEFAULT, winY = CW_USEDEFAULT;
+    HMONITOR mon = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(mon, &mi)) {
+        winX = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - winW) / 2;
+        winY = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - winH) / 2;
+    }
 
     m_hwnd = CreateWindowExW(
         0, wc.lpszClassName, L"TaoView Magic Studio — 魔法组件工作台",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 760, 560,
+        winX, winY, winW, winH,
         nullptr, nullptr, hInst, this);
     if (!m_hwnd) return false;
 
@@ -105,8 +120,9 @@ bool MagicStudioWindow::ShowOrFocus(HINSTANCE hInst, MagicWidgetService* svc, Ma
 }
 
 void MagicStudioWindow::CreateControls() noexcept {
+    auto px = [this](int dip) noexcept { return static_cast<int>(dip * m_dpiScale + 0.5f); };
     auto mk = [&](const wchar_t* cls, const wchar_t* txt, DWORD style, int x, int y, int w, int h, int id, HFONT f) -> HWND {
-        HWND c = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | style, x, y, w, h, m_hwnd,
+        HWND c = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | style, px(x), px(y), px(w), px(h), m_hwnd,
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), m_hInst, nullptr);
         if (c && f) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(f), TRUE);
         return c;

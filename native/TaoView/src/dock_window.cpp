@@ -19,6 +19,7 @@ namespace {
 constexpr UINT_PTR kAnimTimerId = 10;
 constexpr UINT_PTR kReconcileTimerId = 11;
 constexpr UINT_PTR kPreviewHideTimerId = 12;
+constexpr UINT_PTR kDebounceRefreshTimerId = 13;
 constexpr float kBaseSlotPitchDip = 58.0f;
 constexpr float kMinSlotPitchDip = 34.0f;
 constexpr float kIconBoxDip = 48.0f;
@@ -821,10 +822,12 @@ void DockWindow::HandleDroppedFiles(HDROP hDrop) noexcept {
     }
 }
 
-void CALLBACK DockWindow::WinEventProc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
-    if (s_instance && s_instance->m_hwnd) {
-        PostMessageW(s_instance->m_hwnd, WM_APP + 1, 0, 0);
+void CALLBACK DockWindow::WinEventProc(HWINEVENTHOOK, DWORD event, HWND, LONG idObject, LONG idChild, DWORD, DWORD) {
+    if (!s_instance || !s_instance->m_hwnd) return;
+    if (event >= EVENT_OBJECT_CREATE && (idObject != OBJID_WINDOW || idChild != CHILDID_SELF)) {
+        return;
     }
+    PostMessageW(s_instance->m_hwnd, WM_APP + 1, 0, 0);
 }
 
 void DockWindow::OnPreviewPointerLeft(void* ctx) noexcept {
@@ -895,8 +898,10 @@ bool DockWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, HWND noti
     m_preview.Create(hInst, OnPreviewPointerLeft, this);
     m_genie.Create(hInst, shared);
 
-    m_hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_SYSTEM_FOREGROUND, nullptr,
-                             WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    m_hookSys = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, nullptr,
+                                WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    m_hookObj = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, nullptr,
+                                WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     SetTimer(m_hwnd, kReconcileTimerId, 4000, nullptr);
 
     RefreshItems();
@@ -914,7 +919,8 @@ void DockWindow::ApplyConfig(const AppConfig& cfg) noexcept {
 }
 
 void DockWindow::Destroy() noexcept {
-    if (m_hook) { UnhookWinEvent(m_hook); m_hook = nullptr; }
+    if (m_hookSys) { UnhookWinEvent(m_hookSys); m_hookSys = nullptr; }
+    if (m_hookObj) { UnhookWinEvent(m_hookObj); m_hookObj = nullptr; }
     m_genie.Destroy();
     m_preview.Destroy();
     ReleaseBrushes();
@@ -925,6 +931,7 @@ void DockWindow::Destroy() noexcept {
         KillTimer(m_hwnd, kAnimTimerId);
         KillTimer(m_hwnd, kReconcileTimerId);
         KillTimer(m_hwnd, kPreviewHideTimerId);
+        KillTimer(m_hwnd, kDebounceRefreshTimerId);
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
@@ -948,7 +955,7 @@ LRESULT CALLBACK DockWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         self->UpdatePlacementAndSurface(static_cast<float>(HIWORD(wp)) / 96.0f);
         return 0;
     case WM_APP + 1:
-        self->RefreshItems();
+        SetTimer(hwnd, kDebounceRefreshTimerId, 120, nullptr);
         return 0;
     case WM_DROPFILES:
         self->HandleDroppedFiles(reinterpret_cast<HDROP>(wp));
@@ -956,7 +963,10 @@ LRESULT CALLBACK DockWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     case WM_TIMER:
         if (wp == kAnimTimerId) self->UpdateAnimationTick();
         else if (wp == kReconcileTimerId) self->RefreshItems();
-        else if (wp == kPreviewHideTimerId) {
+        else if (wp == kDebounceRefreshTimerId) {
+            KillTimer(hwnd, kDebounceRefreshTimerId);
+            self->RefreshItems();
+        } else if (wp == kPreviewHideTimerId) {
             KillTimer(hwnd, kPreviewHideTimerId);
             if (!self->m_hovering && !self->m_preview.IsPointerInside()) {
                 self->m_preview.Hide();

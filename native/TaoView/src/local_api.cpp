@@ -409,11 +409,12 @@ void LocalApiServer::HandleClientSocket(uintptr_t clientSock) noexcept {
         json::JsonValue o = json::JsonValue::MakeObject();
         json::JsonValue arr = json::JsonValue::MakeArray();
         if (m_magicSvc) {
-            for (const auto& rec : m_magicSvc->Records()) {
+            auto summaries = m_magicSvc->SnapshotSummaries();
+            for (const auto& rec : summaries) {
                 json::JsonValue w = json::JsonValue::MakeObject();
-                w.Set("id", json::JsonValue::MakeString(rec.plan.widgetId));
-                w.Set("title", json::JsonValue::MakeString(rec.plan.title));
-                w.Set("enabled", json::JsonValue::MakeBool(rec.meta.enabled));
+                w.Set("id", json::JsonValue::MakeString(rec.id));
+                w.Set("title", json::JsonValue::MakeString(rec.title));
+                w.Set("enabled", json::JsonValue::MakeBool(rec.enabled));
                 w.Set("health", json::JsonValue::MakeInt(static_cast<int>(rec.health)));
                 arr.arrVal.push_back(std::move(w));
             }

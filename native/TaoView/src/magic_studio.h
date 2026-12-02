@@ -25,6 +25,7 @@ private:
     MagicWidgetService* m_svc = nullptr;
     MagicInstalledCallback m_onChanged = nullptr;
     void* m_ctx = nullptr;
+    float m_dpiScale = 1.0f;
 
     HFONT m_fontTitle = nullptr;
     HFONT m_fontBody = nullptr;

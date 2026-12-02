@@ -411,13 +411,23 @@ GridSlot FindBestMagicSlot(const json::JsonValue& configDoc, MagicSize size) noe
     return slot;
 }
 
+MagicWidgetService::MagicWidgetService() noexcept {
+    InitializeCriticalSection(&m_cs);
+}
+
+MagicWidgetService::~MagicWidgetService() noexcept {
+    DeleteCriticalSection(&m_cs);
+}
+
 bool MagicWidgetService::Initialize(const wchar_t* dataDir) noexcept {
     if (!dataDir || !*dataDir) return false;
+    EnterCriticalSection(&m_cs);
     m_dataDir = dataDir;
     m_widgetsDir = m_dataDir + L"\\magic-widgets";
     CreateDirectoryW(m_dataDir.c_str(), nullptr);
     CreateDirectoryW(m_widgetsDir.c_str(), nullptr);
     LoadAllBundles();
+    LeaveCriticalSection(&m_cs);
     return true;
 }
 
@@ -506,13 +516,16 @@ void MagicWidgetService::LoadAllBundles() noexcept {
 }
 
 MagicOutcome MagicWidgetService::InstallManifest(const std::string& rawManifestJson, std::string* outWidgetId, std::string* outErr) noexcept {
+    EnterCriticalSection(&m_cs);
     if (m_records.size() >= 16) {
+        LeaveCriticalSection(&m_cs);
         if (outErr) *outErr = "Maximum installed Magic Widgets reached";
         return MagicOutcome::LimitReached;
     }
     std::string wid = GenerateWidgetIdHex();
     auto comp = ValidateAndCompileManifest(rawManifestJson, wid);
     if (comp.outcome != MagicOutcome::Ok) {
+        LeaveCriticalSection(&m_cs);
         if (outErr) *outErr = comp.errorMessage;
         return comp.outcome;
     }
@@ -531,10 +544,39 @@ MagicOutcome MagicWidgetService::InstallManifest(const std::string& rawManifestJ
     SaveWidgetBundle(rec);
     if (outWidgetId) *outWidgetId = rec.plan.widgetId;
     m_records.push_back(std::move(rec));
+    LeaveCriticalSection(&m_cs);
     return MagicOutcome::Ok;
 }
 
+void MagicWidgetService::PruneCardFromConfig(const std::string& widgetId) noexcept {
+    if (m_dataDir.empty() || widgetId.empty()) return;
+    wchar_t cfgPath[MAX_PATH]{};
+    std::swprintf(cfgPath, _countof(cfgPath), L"%s\\config.json", m_dataDir.c_str());
+    json::JsonValue doc;
+    bool nf = false;
+    if (!json::ReadJsonFile(cfgPath, &doc, &nf) || !doc.IsObject()) return;
+    auto* wg = doc.Find("Widgets");
+    auto* cards = wg ? wg->Find("Cards") : nullptr;
+    if (!cards || !cards->IsArray()) return;
+    bool removed = false;
+    auto& arr = cards->arrVal;
+    for (auto it = arr.begin(); it != arr.end();) {
+        std::string mid;
+        if (it->IsObject() && it->Find("MagicWidgetId") && it->Find("MagicWidgetId")->TryGetUtf8(&mid) &&
+            _stricmp(mid.c_str(), widgetId.c_str()) == 0) {
+            it = arr.erase(it);
+            removed = true;
+        } else {
+            ++it;
+        }
+    }
+    if (removed) {
+        json::WriteJsonFileAtomic(cfgPath, doc, 2);
+    }
+}
+
 MagicOutcome MagicWidgetService::RemoveWidget(const std::string& widgetId) noexcept {
+    EnterCriticalSection(&m_cs);
     for (auto it = m_records.begin(); it != m_records.end(); ++it) {
         if (_stricmp(it->plan.widgetId.c_str(), widgetId.c_str()) == 0) {
             wchar_t idW[64]{};
@@ -545,9 +587,12 @@ MagicOutcome MagicWidgetService::RemoveWidget(const std::string& widgetId) noexc
             DeleteFileW((dir + L"\\state.json").c_str());
             RemoveDirectoryW(dir.c_str());
             m_records.erase(it);
+            PruneCardFromConfig(widgetId);
+            LeaveCriticalSection(&m_cs);
             return MagicOutcome::Ok;
         }
     }
+    LeaveCriticalSection(&m_cs);
     return MagicOutcome::NotFound;
 }
 
@@ -630,8 +675,9 @@ const InstalledWidgetRecord* MagicWidgetService::FindById(const std::string& wid
 }
 
 void MagicWidgetService::ReportRenderFault(const std::string& widgetId, const std::string& reason, int64_t nowMs) noexcept {
+    EnterCriticalSection(&m_cs);
     auto* r = FindById(widgetId);
-    if (!r) return;
+    if (!r) { LeaveCriticalSection(&m_cs); return; }
     if (r->firstFaultTickMs == 0 || (nowMs - r->firstFaultTickMs) > 60000) {
         r->firstFaultTickMs = nowMs;
         r->faultCountInWindow = 1;
@@ -646,42 +692,89 @@ void MagicWidgetService::ReportRenderFault(const std::string& widgetId, const st
     } else {
         r->health = MagicHealth::Degraded;
     }
+    LeaveCriticalSection(&m_cs);
 }
 
 bool MagicWidgetService::RetryTrippedWidget(const std::string& widgetId) noexcept {
+    EnterCriticalSection(&m_cs);
     auto* r = FindById(widgetId);
-    if (!r) return false;
+    if (!r) { LeaveCriticalSection(&m_cs); return false; }
     r->health = MagicHealth::Healthy;
     r->faultCountInWindow = 0;
     r->firstFaultTickMs = 0;
     r->meta.trippedDigest.clear();
     r->meta.trippedReason.clear();
     SaveWidgetBundle(*r);
+    LeaveCriticalSection(&m_cs);
     return true;
 }
 
 bool MagicWidgetService::DispatchWidgetClick(const std::string& widgetId, const std::string& nodeId, int64_t nowUtcUnixMs) noexcept {
+    EnterCriticalSection(&m_cs);
     auto* r = FindById(widgetId);
-    if (!r || r->health == MagicHealth::Tripped) return false;
-    return DispatchClickByNodeId(r->plan, &r->state, nodeId, nowUtcUnixMs);
+    bool ok = false;
+    if (r && r->health != MagicHealth::Tripped) {
+        ok = DispatchClickByNodeId(r->plan, &r->state, nodeId, nowUtcUnixMs);
+    }
+    LeaveCriticalSection(&m_cs);
+    return ok;
 }
 
 bool MagicWidgetService::PatchWidgetState(const std::string& widgetId, const json::JsonValue& patchObj) noexcept {
+    if (!patchObj.IsObject()) return false;
+    EnterCriticalSection(&m_cs);
     auto* r = FindById(widgetId);
-    if (!r || !patchObj.IsObject()) return false;
+    if (!r) { LeaveCriticalSection(&m_cs); return false; }
     for (const auto& kv : patchObj.objVal) {
         if (kv.second.IsNumber()) r->state.values[kv.first] = MagicValue::MakeNumber(kv.second.numVal);
         else if (kv.second.IsBool()) r->state.values[kv.first] = MagicValue::MakeBool(kv.second.boolVal);
         else if (kv.second.IsString()) r->state.values[kv.first] = MagicValue::MakeString(kv.second.strVal);
     }
+    LeaveCriticalSection(&m_cs);
+    return true;
+}
+
+std::vector<WidgetApiSummary> MagicWidgetService::SnapshotSummaries() const noexcept {
+    std::vector<WidgetApiSummary> out;
+    EnterCriticalSection(&m_cs);
+    out.reserve(m_records.size());
+    for (const auto& rec : m_records) {
+        out.push_back(WidgetApiSummary{ rec.plan.widgetId, rec.plan.title, rec.meta.enabled, rec.health });
+    }
+    LeaveCriticalSection(&m_cs);
+    return out;
+}
+
+bool MagicWidgetService::TryBuildRenderSnapshot(const std::string& widgetId, int64_t nowUtcUnixMs,
+                                                MagicRenderNode* outTree, std::string* outAccentHex,
+                                                MagicHealth* outHealth) const noexcept {
+    EnterCriticalSection(&m_cs);
+    const auto* r = FindById(widgetId);
+    if (!r) {
+        LeaveCriticalSection(&m_cs);
+        return false;
+    }
+    if (outHealth) *outHealth = r->health;
+    if (outAccentHex) *outAccentHex = r->plan.accentColor;
+    if (outTree && r->health != MagicHealth::Tripped) {
+        *outTree = BuildRenderTree(r->plan, r->state, nowUtcUnixMs);
+    }
+    LeaveCriticalSection(&m_cs);
     return true;
 }
 
 bool MagicWidgetService::TickCountdowns(int64_t nowUtcUnixMs) noexcept {
     bool any = false;
+    EnterCriticalSection(&m_cs);
     for (auto& r : m_records) {
         if (AdvanceCountdownCompletions(&r.state, nowUtcUnixMs)) any = true;
+        for (const auto& kv : r.state.values) {
+            if (kv.second.kind == MagicValKind::Timer && kv.second.timerVal.isRunning) {
+                any = true;
+            }
+        }
     }
+    LeaveCriticalSection(&m_cs);
     return any;
 }
 

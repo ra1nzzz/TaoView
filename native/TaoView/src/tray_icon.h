@@ -16,6 +16,7 @@ inline constexpr UINT kCmdExit = 4006;
 inline constexpr UINT kCmdToggleHideTaskbar = 4007;
 inline constexpr UINT kCmdTaskbarCreatedEvent = 4008;
 inline constexpr UINT kCmdOpenMagicStudio = 4009;
+inline constexpr UINT kCmdMagicChanged = 4010;
 
 class TrayIconHost {
 public:

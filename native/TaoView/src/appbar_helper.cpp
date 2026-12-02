@@ -67,7 +67,7 @@ bool AppBarHelper::UpdatePosition(int heightPx, const RECT& monitorRect) noexcep
     if (!m_isRegistered || !m_hwnd) return false;
     int clampedH = heightPx;
     if (clampedH < 24) clampedH = 24;
-    if (clampedH > 64) clampedH = 64;
+    if (clampedH > 144) clampedH = 144;
 
     APPBARDATA abd{};
     abd.cbSize = sizeof(abd);

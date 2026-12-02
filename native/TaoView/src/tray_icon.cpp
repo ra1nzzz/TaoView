@@ -90,6 +90,10 @@ LRESULT CALLBACK TrayIconHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (self->m_onCmd) self->m_onCmd(self->m_ctx, kCmdOpenSettings);
         return 0;
     }
+    if (msg == tao::gfx::kMsgGraphicsDeviceLost + 2) {
+        if (self->m_onCmd) self->m_onCmd(self->m_ctx, kCmdMagicChanged);
+        return 0;
+    }
     if (msg == WM_TIMER && wp == kRetryTrayTimerId) {
         if (self->AddTrayIcon() || ++self->m_retryCount >= 5) {
             KillTimer(hwnd, kRetryTrayTimerId);

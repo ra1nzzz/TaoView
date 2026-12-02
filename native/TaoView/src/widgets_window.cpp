@@ -198,7 +198,7 @@ void WidgetsWindow::LayoutCardsAndIcons() noexcept {
     const float marginX = 16.0f;
     const float marginY = 16.0f;
     int totalCols = static_cast<int>((m_logW - marginX * 2.0f) / u);
-    if (totalCols < 24) totalCols = 24;
+    if (totalCols < 19) totalCols = 19;
 
     for (auto& c : m_cards) {
         int effCol = (c.col < 0) ? (totalCols + c.col) : c.col;
@@ -339,7 +339,10 @@ void WidgetsWindow::UpdatePlacementAndSurface(float dpiScale) noexcept {
     GetMonitorInfoW(mon, &mi);
 
     bool fullCanvas = (m_cfgPtr && m_cfgPtr->desktopZonesEnabled && m_cfgPtr->hideNativeDesktopIcons);
-    int topOffset = static_cast<int>((tokens::kTopBarHeightDip) * m_dpiScale);
+    float topBarDip = (m_cfgPtr && m_cfgPtr->topBarEnabled)
+        ? static_cast<float>(m_cfgPtr->topBarHeight >= 24 && m_cfgPtr->topBarHeight <= 48 ? m_cfgPtr->topBarHeight : 32)
+        : 0.0f;
+    int topOffset = static_cast<int>(topBarDip * m_dpiScale);
     if (fullCanvas) {
         m_winW = mi.rcMonitor.right - mi.rcMonitor.left;
         m_winH = (mi.rcMonitor.bottom - mi.rcMonitor.top) - topOffset;
@@ -347,8 +350,9 @@ void WidgetsWindow::UpdatePlacementAndSurface(float dpiScale) noexcept {
         m_logH = static_cast<float>(m_winH) / m_dpiScale;
         SetWindowPos(m_hwnd, HWND_BOTTOM, mi.rcMonitor.left, mi.rcMonitor.top + topOffset, m_winW, m_winH, SWP_NOACTIVATE);
     } else {
-        // Lean right-column footprint when native desktop icons stay visible (keeps GPU/WS minimal!)
-        m_logW = 352.0f;
+        // Lean right-column footprint when native desktop icons stay visible:
+        // 16px left + 19*16px cards + 16px right = 336 DIP (exact unclipped fit)
+        m_logW = 336.0f;
         m_logH = static_cast<float>((mi.rcMonitor.bottom - mi.rcMonitor.top) - topOffset - 96) / m_dpiScale;
         if (m_logH < 480.0f) m_logH = 480.0f;
         m_winW = static_cast<int>(m_logW * m_dpiScale);
@@ -533,20 +537,23 @@ void WidgetsWindow::RenderCard(ID2D1DeviceContext* ctx, const DesktopCardSlot& c
         break;
     case CardKind::MagicWidget:
         if (m_magicSvc && !card.magicWidgetId.empty()) {
-            const auto* rec = m_magicSvc->FindById(card.magicWidgetId);
-            if (rec && rec->health != magic::MagicHealth::Tripped) {
-                auto tree = magic::BuildRenderTree(rec->plan, rec->state, NowUtcMs());
-                std::vector<magic::MagicHitTarget> localHits;
-                D2D1_RECT_F inner = D2D1::RectF(r.left + 12, r.top + 12, r.right - 12, r.bottom - 12);
-                magic::RenderMagicNodeTreeD2D(
-                    ctx, m_fontTitle.Get(), m_fontBody.Get(), m_fontSmall.Get(),
-                    tree, inner, magic::ParseHexColorArgb(rec->plan.accentColor), &localHits);
-                for (auto& h : localHits) {
-                    m_magicHits.push_back(MagicClickZone{ rec->plan.widgetId, std::move(h.nodeId), h.rectDip });
+            magic::MagicRenderNode tree{};
+            std::string accentHex;
+            magic::MagicHealth health = magic::MagicHealth::Healthy;
+            if (m_magicSvc->TryBuildRenderSnapshot(card.magicWidgetId, NowUtcMs(), &tree, &accentHex, &health)) {
+                if (health != magic::MagicHealth::Tripped) {
+                    std::vector<magic::MagicHitTarget> localHits;
+                    D2D1_RECT_F inner = D2D1::RectF(r.left + 12, r.top + 12, r.right - 12, r.bottom - 12);
+                    magic::RenderMagicNodeTreeD2D(
+                        ctx, m_fontTitle.Get(), m_fontBody.Get(), m_fontSmall.Get(),
+                        tree, inner, magic::ParseHexColorArgb(accentHex), &localHits);
+                    for (auto& h : localHits) {
+                        m_magicHits.push_back(MagicClickZone{ card.magicWidgetId, std::move(h.nodeId), h.rectDip });
+                    }
+                } else {
+                    drawTxt(m_fontBody.Get(), L"Magic 组件已隔离 · 点击重试",
+                            D2D1::RectF(r.left + pad, r.top + 40, r.right - pad, r.bottom - 14), m_textSec.Get());
                 }
-            } else {
-                drawTxt(m_fontBody.Get(), L"Magic 组件已隔离 · 点击重试",
-                        D2D1::RectF(r.left + pad, r.top + 40, r.right - pad, r.bottom - 14), m_textSec.Get());
             }
         }
         break;

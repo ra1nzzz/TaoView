@@ -100,7 +100,10 @@ void ReinitializeGraphicsDevice(AppContext* app) noexcept {
 void OnMagicChanged(void* ctx) {
     auto* app = static_cast<AppContext*>(ctx);
     if (!app) return;
-    app->widgets.ReloadCardsAndIcons();
+    // Marshal onto UI thread so LocalApiServer background thread never invokes D2D/DComp directly
+    if (app->tray.Hwnd() && IsWindow(app->tray.Hwnd())) {
+        PostMessageW(app->tray.Hwnd(), tao::gfx::kMsgGraphicsDeviceLost + 2, 0, 0);
+    }
 }
 
 void OpenMagicStudioAction(void* ctx) {
@@ -113,7 +116,7 @@ void ApplyConfigEverywhere(void* ctx, const tao::AppConfig& updated) {
     auto* app = static_cast<AppContext*>(ctx);
     if (!app) return;
     app->cfg = updated;
-    app->taskbar.SetHidden(app->cfg.hideNativeTaskbar);
+    app->taskbar.SetHidden(app->cfg.hideNativeTaskbar, app->backupPath);
     app->desktopIcons.SetNativeDesktopIconsVisible(!app->cfg.hideNativeDesktopIcons, app->backupPath);
     app->silentConsole.SetEnabled(app->cfg.silentConsoleEnabled);
     if (app->cfg.localApiEnabled) {
@@ -174,6 +177,9 @@ void OnTrayCommand(void* ctx, UINT cmdId) {
     case tao::tray::kCmdOpenMagicStudio:
         OpenMagicStudioAction(app);
         break;
+    case tao::tray::kCmdMagicChanged:
+        app->widgets.ReloadCardsAndIcons();
+        break;
     case tao::tray::kCmdToggleDock:
         app->cfg.dockEnabled = !app->cfg.dockEnabled;
         tao::SaveConfig(app->cfg);
@@ -202,7 +208,7 @@ void OnTrayCommand(void* ctx, UINT cmdId) {
     case tao::tray::kCmdToggleHideTaskbar:
         app->cfg.hideNativeTaskbar = !app->cfg.hideNativeTaskbar;
         tao::SaveConfig(app->cfg);
-        app->taskbar.SetHidden(app->cfg.hideNativeTaskbar);
+        app->taskbar.SetHidden(app->cfg.hideNativeTaskbar, app->backupPath);
         app->settings.SyncFromConfig(app->cfg);
         break;
     case tao::tray::kCmdTaskbarCreatedEvent:
@@ -347,7 +353,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         app.hotkeys.Register(notifyHwnd, kHkNextPage, L"Ctrl+Alt+Right");
     }
 
-    app.taskbar.SetHidden(app.cfg.hideNativeTaskbar);
+    app.taskbar.SetHidden(app.cfg.hideNativeTaskbar, app.backupPath);
     if (app.cfg.hideNativeDesktopIcons) {
         app.desktopIcons.SetNativeDesktopIconsVisible(false, app.backupPath);
     }
@@ -378,7 +384,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     app.localApi.Stop();
     app.silentConsole.Shutdown();
     app.desktopIcons.RestoreOriginalState(app.backupPath);
-    app.taskbar.RestoreOriginalState();
+    app.taskbar.RestoreOriginalState(app.backupPath);
     app.magicStudio.Destroy();
     app.settings.Destroy();
     app.tray.Destroy();

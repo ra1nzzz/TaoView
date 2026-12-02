@@ -66,8 +66,20 @@ struct InstalledWidgetRecord {
     int64_t firstFaultTickMs = 0;
 };
 
+struct WidgetApiSummary {
+    std::string id;
+    std::string title;
+    bool enabled = true;
+    MagicHealth health = MagicHealth::Healthy;
+};
+
 class MagicWidgetService {
 public:
+    MagicWidgetService() noexcept;
+    ~MagicWidgetService() noexcept;
+    MagicWidgetService(const MagicWidgetService&) = delete;
+    MagicWidgetService& operator=(const MagicWidgetService&) = delete;
+
     bool Initialize(const wchar_t* dataDir) noexcept;
 
     MagicOutcome InstallManifest(const std::string& rawManifestJson, std::string* outWidgetId, std::string* outErr = nullptr) noexcept;
@@ -83,6 +95,10 @@ public:
     bool DispatchWidgetClick(const std::string& widgetId, const std::string& nodeId, int64_t nowUtcUnixMs) noexcept;
     bool PatchWidgetState(const std::string& widgetId, const json::JsonValue& patchObj) noexcept;
 
+    std::vector<WidgetApiSummary> SnapshotSummaries() const noexcept;
+    bool TryBuildRenderSnapshot(const std::string& widgetId, int64_t nowUtcUnixMs,
+                                MagicRenderNode* outTree, std::string* outAccentHex, MagicHealth* outHealth) const noexcept;
+
     const std::vector<InstalledWidgetRecord>& Records() const noexcept { return m_records; }
     InstalledWidgetRecord* FindById(const std::string& widgetId) noexcept;
     const InstalledWidgetRecord* FindById(const std::string& widgetId) const noexcept;
@@ -91,7 +107,9 @@ public:
 private:
     bool SaveWidgetBundle(const InstalledWidgetRecord& rec) noexcept;
     void LoadAllBundles() noexcept;
+    void PruneCardFromConfig(const std::string& widgetId) noexcept;
 
+    mutable CRITICAL_SECTION m_cs{};
     std::wstring m_dataDir;
     std::wstring m_widgetsDir;
     std::vector<InstalledWidgetRecord> m_records;

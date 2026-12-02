@@ -1,4 +1,5 @@
 #include "taskbar_helper.h"
+#include "backup_store.h"
 #include <shellapi.h>
 #include <stdlib.h>
 
@@ -54,17 +55,31 @@ void TaskbarHelper::ShowAllTaskbarWindows() noexcept {
     }
 }
 
-void TaskbarHelper::SetHidden(bool hide) noexcept {
+void TaskbarHelper::SetHidden(bool hide, const wchar_t* backupPath) noexcept {
     if (!m_hasOrigAutoHide) {
-        m_origAutoHide = GetCurrentAutoHideState();
+        BackupState st{};
+        if (backupPath && *backupPath && LoadBackupState(backupPath, &st) && st.hasOriginalTaskbarAutoHide) {
+            m_origAutoHide = st.originalTaskbarAutoHide;
+        } else {
+            m_origAutoHide = GetCurrentAutoHideState();
+        }
         m_hasOrigAutoHide = true;
     }
     if (hide) {
+        if (backupPath && *backupPath) {
+            BackupState st{};
+            LoadBackupState(backupPath, &st);
+            if (!st.hasOriginalTaskbarAutoHide) {
+                st.hasOriginalTaskbarAutoHide = true;
+                st.originalTaskbarAutoHide = m_origAutoHide;
+                SaveBackupState(backupPath, st);
+            }
+        }
         ApplyAutoHideState(true);
         m_isHidden = true;
         HideAllTaskbarWindows();
     } else {
-        RestoreOriginalState();
+        RestoreOriginalState(backupPath);
     }
 }
 
@@ -73,10 +88,25 @@ void TaskbarHelper::EnsureHiddenIfEnabled() noexcept {
     HideAllTaskbarWindows();
 }
 
-void TaskbarHelper::RestoreOriginalState() noexcept {
+void TaskbarHelper::RestoreOriginalState(const wchar_t* backupPath) noexcept {
+    bool wasHidden = m_isHidden;
     m_isHidden = false;
+    bool hasBackup = false;
+    bool backupOrigAutoHide = false;
+    if (backupPath && *backupPath) {
+        BackupState st{};
+        if (LoadBackupState(backupPath, &st) && st.hasOriginalTaskbarAutoHide) {
+            hasBackup = true;
+            backupOrigAutoHide = st.originalTaskbarAutoHide;
+        }
+    }
+    if (!wasHidden && !hasBackup) {
+        return;
+    }
     ShowAllTaskbarWindows();
-    if (m_hasOrigAutoHide) {
+    if (hasBackup) {
+        ApplyAutoHideState(backupOrigAutoHide);
+    } else if (m_hasOrigAutoHide) {
         ApplyAutoHideState(m_origAutoHide);
     }
 }

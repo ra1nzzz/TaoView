@@ -59,7 +59,10 @@ bool DesktopIconsToggle::SetNativeDesktopIconsVisible(bool visible, const wchar_
 
 void DesktopIconsToggle::RestoreOriginalState(const wchar_t* backupPath) noexcept {
     BackupState st{};
-    bool loaded = LoadBackupState(backupPath, &st);
+    bool loaded = (backupPath && *backupPath) ? LoadBackupState(backupPath, &st) : false;
+    if (!m_hiddenByTaoView && (!loaded || !st.hasOriginalDesktopIconsVisible)) {
+        return;
+    }
     bool shouldShow = (!loaded || !st.hasOriginalDesktopIconsVisible) ? true : st.originalDesktopIconsVisible;
     HWND target = FindDesktopListView();
     if (target) {

@@ -9,9 +9,9 @@ namespace tao::taskbar {
 // Always restores original visibility and AutoHide state on disable, exit, or WM_ENDSESSION.
 class TaskbarHelper {
 public:
-    void SetHidden(bool hide) noexcept;
+    void SetHidden(bool hide, const wchar_t* backupPath = nullptr) noexcept;
     void EnsureHiddenIfEnabled() noexcept;
-    void RestoreOriginalState() noexcept;
+    void RestoreOriginalState(const wchar_t* backupPath = nullptr) noexcept;
     bool IsHiddenByTaoView() const noexcept { return m_isHidden; }
     static bool IsTaskbarWindow(HWND hwnd) noexcept;
 
