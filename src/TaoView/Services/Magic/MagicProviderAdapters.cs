@@ -30,6 +30,53 @@ internal static class MagicProviderAdapters
         @"^\[mcp_servers\.(?<name>[A-Za-z0-9_\-]+)\]\s*$",
         RegexOptions.Compiled);
 
+    private static readonly Regex EffortUnsupportedRegex = new(
+        @"--effort\s+is\s+not\s+supported|(?:unknown|unrecognized)\s+option[^\r\n]*--effort|invalid\s+model\s+selection[^\r\n]*--effort",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    internal static Func<string?>? AgySettingsPathProviderForTests { get; set; }
+
+    internal static bool IsEffortUnsupportedError(string? stderr, string? stdout)
+    {
+        if (string.IsNullOrWhiteSpace(stderr) && string.IsNullOrWhiteSpace(stdout))
+            return false;
+        return EffortUnsupportedRegex.IsMatch($"{stderr}\n{stdout}");
+    }
+
+    internal static bool ShouldOmitAgyEffortFlag(string? settingsPathOverride = null)
+    {
+        try
+        {
+            string? path = settingsPathOverride
+                ?? AgySettingsPathProviderForTests?.Invoke()
+                ?? Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    @".gemini\antigravity-cli\settings.json");
+
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                return false;
+
+            var fi = new FileInfo(path);
+            if (fi.Length > 65_536)
+                return false;
+
+            using var doc = JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8));
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("model", out var modelEl) &&
+                modelEl.ValueKind == JsonValueKind.String)
+            {
+                string? model = modelEl.GetString();
+                if (!string.IsNullOrWhiteSpace(model) &&
+                    model.Contains("orchestrator", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
     internal static IReadOnlyList<string> DiscoverCodexUserMcpServers(string? configPathOverride = null)
     {
         var names = new List<string>();
@@ -68,7 +115,8 @@ internal static class MagicProviderAdapters
         MagicCliExecutable cli,
         string prompt,
         string attemptRootDir,
-        int timeoutMs = 38_000)
+        int timeoutMs = 38_000,
+        bool omitEffortFlag = false)
     {
         string workDir = Path.Combine(attemptRootDir, "work");
         string outDir = Path.Combine(attemptRootDir, "out");
@@ -85,8 +133,11 @@ internal static class MagicProviderAdapters
             case MagicProvider.Agy:
             {
                 int printTimeoutSec = Math.Clamp((timeoutMs - 6000) / 1000, 15, 32);
-                cliArgs.Add("--effort");
-                cliArgs.Add("low");
+                if (!omitEffortFlag && !ShouldOmitAgyEffortFlag())
+                {
+                    cliArgs.Add("--effort");
+                    cliArgs.Add("low");
+                }
                 cliArgs.Add("--output-format");
                 cliArgs.Add("json");
                 cliArgs.Add("--disable-slash-commands");

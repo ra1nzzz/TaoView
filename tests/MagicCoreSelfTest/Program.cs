@@ -3194,6 +3194,135 @@ finally
     Check("IconExtractor extracts PE .exe icon directly and supports ShellFolder invalidation", exeIconOk);
 }
 
+// 32. TaoLog rotation/redaction/retention, Agy --effort compatibility, and generation-history.jsonl diagnostics
+{
+    string tmpLogAndEffortDir = Path.Combine(Path.GetTempPath(), "TaoView_LogEffort_" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(tmpLogAndEffortDir);
+    try
+    {
+        // 32a. TaoLog secret redaction, rollover & retention pruning
+        string logDataDir = Path.Combine(tmpLogAndEffortDir, "log-data");
+        string logsSubDir = Path.Combine(logDataDir, "logs");
+        Directory.CreateDirectory(logsSubDir);
+        string staleLog = Path.Combine(logsSubDir, "taoview-20200101.log");
+        File.WriteAllText(staleLog, "old log entry\n");
+        File.SetLastWriteTimeUtc(staleLog, DateTime.UtcNow.AddDays(-10));
+
+        TaoLog.Initialize(logDataDir);
+        TaoLog.Info("TestCat", "hello token=sk-secret12345678 Bearer tok_abc.def");
+        TaoLog.Warn("TestCat", "warn check");
+        TaoLog.Error("TestCat", "error check", new InvalidOperationException("boom gh" + "p_1234567890abcd"));
+
+        string activeLogPath = TaoLog.GetLogFilePath();
+        string logContent = File.Exists(activeLogPath) ? File.ReadAllText(activeLogPath, Encoding.UTF8) : string.Empty;
+        bool logBasicsOk = !File.Exists(staleLog) &&
+                           File.Exists(activeLogPath) &&
+                           logContent.Contains("hello token=*** ***", StringComparison.Ordinal) &&
+                           !logContent.Contains("sk-secret12345678", StringComparison.Ordinal) &&
+                           !logContent.Contains("tok_abc.def", StringComparison.Ordinal) &&
+                           !logContent.Contains("1234567890abcd", StringComparison.Ordinal) &&
+                           logContent.Contains("[INFO] [TestCat]", StringComparison.Ordinal) &&
+                           logContent.Contains("[WARN] [TestCat]", StringComparison.Ordinal) &&
+                           logContent.Contains("[ERROR] [TestCat]", StringComparison.Ordinal);
+
+        string bigPayload = new string('X', 300);
+        TaoLog.WriteEntry("INFO", "RollTest", bigPayload, maxFileBytes: 256);
+        TaoLog.WriteEntry("INFO", "RollTest", "after-rollover", maxFileBytes: 256);
+        string prevLogPath = Path.Combine(logsSubDir, $"taoview-{DateTimeOffset.Now:yyyyMMdd}.prev.log");
+        string activeAfterRoll = File.ReadAllText(activeLogPath, Encoding.UTF8);
+        bool rolloverOk = File.Exists(prevLogPath) &&
+                          activeAfterRoll.Contains("after-rollover", StringComparison.Ordinal) &&
+                          !activeAfterRoll.Contains(bigPayload, StringComparison.Ordinal);
+
+        Check("TaoLog redacts secrets, prunes stale logs, and rolls over at size cap", logBasicsOk && rolloverOk);
+
+        // 32b. Agy --effort adapter & Orchestrator pre-flight detection
+        string orchSettings = Path.Combine(tmpLogAndEffortDir, "orch-settings.json");
+        string stdSettings = Path.Combine(tmpLogAndEffortDir, "std-settings.json");
+        string missingSettings = Path.Combine(tmpLogAndEffortDir, "does-not-exist.json");
+        File.WriteAllText(orchSettings, """{"model":"Orchestrator (Neon)"}""", Encoding.UTF8);
+        File.WriteAllText(stdSettings, """{"model":"Gemini 4 Neon (High)"}""", Encoding.UTF8);
+
+        var fakeAgyExec = new MagicCliExecutable(MagicProvider.Agy, "agy", "agy.exe", null, null, new Uri("https://example.com"), true, true);
+        string agyAttemptDir = Path.Combine(tmpLogAndEffortDir, "agy-spec");
+        var (specOmit, _) = MagicProviderAdapters.BuildProcessSpec(fakeAgyExec, "test prompt", agyAttemptDir, omitEffortFlag: true);
+
+        bool effortDetectionOk =
+            MagicProviderAdapters.ShouldOmitAgyEffortFlag(orchSettings) &&
+            !MagicProviderAdapters.ShouldOmitAgyEffortFlag(stdSettings) &&
+            !MagicProviderAdapters.ShouldOmitAgyEffortFlag(missingSettings) &&
+            !specOmit.Arguments.Contains("--effort") &&
+            MagicProviderAdapters.IsEffortUnsupportedError(
+                "error: invalid model selection (--model \"\" --effort \"low\"): --effort is not supported for the current model",
+                "") &&
+            !MagicProviderAdapters.IsEffortUnsupportedError("some unrelated network error", "");
+
+        Check("MagicProviderAdapters detects Orchestrator settings, omitEffortFlag, and --effort error", effortDetectionOk);
+
+        // 32c. Reactive Agy --effort retry + session cache + generation-history.jsonl e2e
+        await CheckAsync("MagicWidgetService retries Agy without --effort, caches flag, and appends generation-history.jsonl", async () =>
+        {
+            MagicProviderAdapters.AgySettingsPathProviderForTests = () => stdSettings;
+            string e2eDataDir = Path.Combine(tmpLogAndEffortDir, "e2e-data");
+            Directory.CreateDirectory(e2eDataDir);
+
+            var cfgSvc = new TestConfigService(e2eDataDir);
+            var shellSvc = new TestShellCoordinator();
+            var agyRetryRunner = new FakeAgyEffortRetryRunner();
+            using var agentSvc = new AgentCliService(cfgSvc, agyRetryRunner);
+            using var widgetSvc = new MagicWidgetService(cfgSvc, shellSvc, new TestDesktopItemsService(), agentSvc, agyRetryRunner);
+
+            // Generation 1: first call has --effort (fails with WIN67 error), second call omits --effort (succeeds)
+            var res1 = await widgetSvc.GenerateAsync(new MagicGenerateRequest(Guid.NewGuid(), MagicProvider.Agy, MagicSize.Square8, "简单时钟"));
+
+            // Generation 2: cached _agyEffortUnsupported skips --effort immediately; runner returns unparseable stdout -> EXTRACT_FAILED
+            agyRetryRunner.Mode = FakeAgyEffortRetryRunner.RunMode.FailExtract;
+            int callsBeforeGen2 = agyRetryRunner.GenerateCalls.Count;
+            var res2 = await widgetSvc.GenerateAsync(new MagicGenerateRequest(Guid.NewGuid(), MagicProvider.Agy, MagicSize.Square8, "简单天气"));
+
+            string magicDir = Path.Combine(e2eDataDir, "magic-widgets");
+            string lastGenPath = Path.Combine(magicDir, "last-generation.json");
+            string historyPath = Path.Combine(magicDir, "generation-history.jsonl");
+            if (!File.Exists(lastGenPath) || !File.Exists(historyPath))
+                return false;
+
+            string[] historyLines = File.ReadAllLines(historyPath, Encoding.UTF8)
+                .Where(l => !string.IsNullOrWhiteSpace(l))
+                .ToArray();
+            if (historyLines.Length != 2)
+                return false;
+
+            using var lastDoc = JsonDocument.Parse(File.ReadAllText(lastGenPath, Encoding.UTF8));
+            using var line1Doc = JsonDocument.Parse(historyLines[0]);
+            using var line2Doc = JsonDocument.Parse(historyLines[1]);
+
+            bool gen1Ok = res1.Outcome == MagicOutcome.Ok &&
+                          res1.Attempts.Length == 2 &&
+                          res1.Attempts[0].OutcomeCode == "EFFORT_UNSUPPORTED" &&
+                          res1.Attempts[1].OutcomeCode == "OK" &&
+                          line1Doc.RootElement.GetProperty("outcome").GetString() == "Ok" &&
+                          line1Doc.RootElement.GetProperty("attempts").GetArrayLength() == 2;
+
+            bool gen2CachedAndLogged =
+                agyRetryRunner.GenerateCalls.Count == callsBeforeGen2 + 1 &&
+                !agyRetryRunner.GenerateCalls[callsBeforeGen2].Contains("--effort") &&
+                res2.Outcome == MagicOutcome.Invalid &&
+                lastDoc.RootElement.GetProperty("outcome").GetString() == "Invalid" &&
+                line2Doc.RootElement.GetProperty("outcome").GetString() == "Invalid" &&
+                line2Doc.RootElement.GetProperty("attempts")[0].GetProperty("OutcomeCode").GetString() == "EXTRACT_FAILED" &&
+                !string.IsNullOrWhiteSpace(line2Doc.RootElement.GetProperty("attempts")[0].GetProperty("DetailTail").GetString());
+
+            return gen1Ok && gen2CachedAndLogged;
+        });
+    }
+    finally
+    {
+        MagicProviderAdapters.AgySettingsPathProviderForTests = null;
+        TaoLog.Initialize(ConfigService.ResolveDefaultDataDirectory());
+        try { Directory.Delete(tmpLogAndEffortDir, recursive: true); } catch { }
+    }
+}
+
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");
 return failed == 0 ? 0 : 1;
 
@@ -3294,6 +3423,37 @@ sealed class TestShellCoordinator : IShellCoordinator
     public void SaveCardLayout(string cardId, double x, double y, double? width = null, double? height = null) { }
     public void SaveCardGridPosition(string cardId, int pageId, int col, int row, int? spanCols = null, int? spanRows = null) { }
     public void ResetDesktopLayoutToDefault() { }
+}
+
+sealed class FakeAgyEffortRetryRunner : IMagicProcessRunner
+{
+    public enum RunMode { SucceedWithoutEffort, FailExtract }
+    public RunMode Mode { get; set; } = RunMode.SucceedWithoutEffort;
+    public List<IReadOnlyList<string>> GenerateCalls { get; } = new();
+
+    public Task<MagicProcessResult> RunAsync(MagicProcessSpec spec, CancellationToken ct = default)
+    {
+        if (spec.Arguments.Contains("--version"))
+        {
+            return Task.FromResult(new MagicProcessResult(true, false, false, false, 0, "1.5.21\n", "", 10, null));
+        }
+
+        GenerateCalls.Add(spec.Arguments);
+        if (Mode == RunMode.FailExtract)
+        {
+            return Task.FromResult(new MagicProcessResult(true, false, false, false, 0, "not-valid-json-payload-for-test", "", 25, null));
+        }
+
+        if (spec.Arguments.Contains("--effort"))
+        {
+            const string stderr = "error: invalid model selection (--model \"\" --effort \"low\"): --effort is not supported for the current model";
+            return Task.FromResult(new MagicProcessResult(true, false, false, false, 1, "", stderr, 40, null));
+        }
+
+        const string validManifest = """{"schemaVersion":"magic-widget-v1","title":"测试时钟","icon":"clock","sizePreset":"8x8","root":{"type":"text","text":"OK"}}""";
+        string agyEnvelope = JsonSerializer.Serialize(new { status = "SUCCESS", response = validManifest });
+        return Task.FromResult(new MagicProcessResult(true, false, false, false, 0, agyEnvelope, "", 50, null));
+    }
 }
 
 sealed class TestDesktopItemsService : IDesktopItemsService

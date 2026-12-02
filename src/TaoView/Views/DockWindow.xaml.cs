@@ -1743,7 +1743,7 @@ public partial class DockWindow : Window
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"[TaoView] Magic Dock click failed ({wid:N}): {ex.Message}");
+                TaoLog.Warn("Dock", $"Magic Dock click failed ({wid:N}): {ex.Message}");
             }
         };
 

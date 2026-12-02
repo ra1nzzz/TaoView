@@ -1314,7 +1314,7 @@ public partial class WidgetsWindow : Window
                     {
                         _skipSelfSnapConfigCount = Math.Max(0, _skipSelfSnapConfigCount - 1);
                         _skipSelfSnapItemsCount = Math.Max(0, _skipSelfSnapItemsCount - 1);
-                        System.Diagnostics.Debug.WriteLine($"[TaoView] SaveIconGridPosition failed: {ex.Message}");
+                        TaoLog.Warn("Widgets", $"SaveIconGridPosition failed: {ex.Message}");
                         TaoMotion.SnapCanvasElement(tile, Canvas.GetLeft(tile), Canvas.GetTop(tile), startLeft, startTop);
                         TaoMotion.ShakeHorizontal(tile);
                     }
@@ -1646,7 +1646,7 @@ public partial class WidgetsWindow : Window
                 catch (Exception ex)
                 {
                     _skipSelfSnapConfigCount = Math.Max(0, _skipSelfSnapConfigCount - 1);
-                    System.Diagnostics.Debug.WriteLine($"[TaoView] SaveFileCardPosition failed: {ex.Message}");
+                    TaoLog.Warn("Widgets", $"SaveFileCardPosition failed: {ex.Message}");
                     TaoMotion.SnapCanvasElement(card, Canvas.GetLeft(card), Canvas.GetTop(card), startLeft, startTop);
                     TaoMotion.ShakeHorizontal(card);
                 }
@@ -5710,7 +5710,7 @@ public partial class WidgetsWindow : Window
             catch (Exception ex)
             {
                 _skipSelfSnapConfigCount = Math.Max(0, _skipSelfSnapConfigCount - 1);
-                System.Diagnostics.Debug.WriteLine($"[TaoView] SaveCardGridPosition failed: {ex.Message}");
+                TaoLog.Warn("Widgets", $"SaveCardGridPosition failed: {ex.Message}");
                 TaoMotion.SnapCanvasElement(cardFrame, Canvas.GetLeft(cardFrame), Canvas.GetTop(cardFrame), startX, startY);
                 TaoMotion.ShakeHorizontal(cardFrame);
             }

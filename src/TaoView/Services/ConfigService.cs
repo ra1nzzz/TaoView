@@ -35,7 +35,7 @@ public sealed class ConfigService : IConfigService
         Current = LoadOrCreate();
     }
 
-    private static string ResolveDefaultDataDirectory()
+    internal static string ResolveDefaultDataDirectory()
     {
         // Support portable mode if a `portable.flag` file sits beside TaoView.exe; otherwise store in %LOCALAPPDATA%\TaoView.
         string baseDir = AppContext.BaseDirectory;

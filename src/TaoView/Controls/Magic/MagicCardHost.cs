@@ -92,7 +92,7 @@ public sealed class MagicCardHost : Grid
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[MagicCardHost] AttachInstalledAsync error: {ex}");
+            TaoLog.Error("MagicCardHost", "AttachInstalledAsync failed", ex);
             if (!_disposed) RenderRecoveryView("魔法面板", "加载组件时发生异常，请点击重试");
         }
     }
@@ -122,7 +122,7 @@ public sealed class MagicCardHost : Grid
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[MagicCardHost] AttachPreviewAsync error: {ex}");
+            TaoLog.Error("MagicCardHost", "AttachPreviewAsync failed", ex);
             if (!_disposed) RenderRecoveryView("预览失败", "创建预览时发生异常");
         }
     }
@@ -523,7 +523,7 @@ public sealed class MagicCardHost : Grid
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[MagicCardHost] ResetRecoveryWidgetAsync error: {ex}");
+            TaoLog.Error("MagicCardHost", "ResetRecoveryWidgetAsync failed", ex);
             if (!_disposed) TaoMotion.ShakeHorizontal(resetBtn);
         }
     }

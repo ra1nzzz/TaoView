@@ -47,6 +47,7 @@ public sealed class QuickNotesAiChatService
 
     private readonly IAgentCliService _agentClis;
     private readonly IMagicProcessRunner _runner;
+    private volatile bool _agyEffortUnsupported;
 
     public QuickNotesAiChatService(IAgentCliService agentClis)
         : this(agentClis, new MagicJobProcessRunner())
@@ -87,8 +88,26 @@ public sealed class QuickNotesAiChatService
 
         try
         {
-            var (spec, outFile) = MagicProviderAdapters.BuildProcessSpec(resolved, prompt, attemptDir, timeoutMs: 65_000);
+            bool omitEffort = resolved.Provider == MagicProvider.Agy && _agyEffortUnsupported;
+            var (spec, outFile) = MagicProviderAdapters.BuildProcessSpec(resolved, prompt, attemptDir, timeoutMs: 65_000, omitEffortFlag: omitEffort);
             var procRes = await _runner.RunAsync(spec, ct).ConfigureAwait(false);
+
+            if (resolved.Provider == MagicProvider.Agy &&
+                !omitEffort &&
+                procRes.Started &&
+                !procRes.Cancelled &&
+                !procRes.TimedOut &&
+                procRes.ExitCode != 0 &&
+                MagicProviderAdapters.IsEffortUnsupportedError(procRes.Stderr, procRes.Stdout))
+            {
+                _agyEffortUnsupported = true;
+                TaoLog.Warn("QuickNotesAi", $"Agy rejected --effort flag ({procRes.ElapsedMs}ms); retrying without --effort.");
+                string retryDir = Path.Combine(attemptDir, "retry");
+                var (retrySpec, retryOutFile) = MagicProviderAdapters.BuildProcessSpec(resolved, prompt, retryDir, timeoutMs: 65_000, omitEffortFlag: true);
+                outFile = retryOutFile;
+                procRes = await _runner.RunAsync(retrySpec, ct).ConfigureAwait(false);
+            }
+
             sw.Stop();
 
             if (procRes.Cancelled || ct.IsCancellationRequested)
@@ -97,11 +116,13 @@ public sealed class QuickNotesAiChatService
             }
             if (!procRes.Started)
             {
+                TaoLog.Warn("QuickNotesAi", $"Start failed ({resolved.Provider}): {procRes.StartError ?? "unknown"}");
                 return new QuickNotesAiChatResult(false, resolved.Provider, string.Empty, null, null, 0, 0, sw.ElapsedMilliseconds,
                     $"无法启动 {resolved.DisplayName}：{procRes.StartError ?? "启动失败"}");
             }
             if (procRes.TimedOut)
             {
+                TaoLog.Warn("QuickNotesAi", $"Timed out ({resolved.Provider}, {sw.ElapsedMilliseconds}ms)");
                 return new QuickNotesAiChatResult(false, resolved.Provider, string.Empty, null, null, 0, 0, sw.ElapsedMilliseconds,
                     $"{resolved.DisplayName} 响应超时（>65s），请重试或切换其他 CLI");
             }
@@ -112,6 +133,7 @@ public sealed class QuickNotesAiChatService
                 string detail = !string.IsNullOrWhiteSpace(extractErr)
                     ? extractErr
                     : (!string.IsNullOrWhiteSpace(procRes.Stderr) ? TrimShort(procRes.Stderr, 160) : $"退出码 {procRes.ExitCode}");
+                TaoLog.Warn("QuickNotesAi", $"Call failed ({resolved.Provider}, exit={procRes.ExitCode}): {detail}");
                 return new QuickNotesAiChatResult(false, resolved.Provider, string.Empty, null, null, 0, 0, sw.ElapsedMilliseconds,
                     $"{resolved.DisplayName} 调用失败：{detail}");
             }
@@ -135,6 +157,7 @@ public sealed class QuickNotesAiChatService
         catch (Exception ex)
         {
             sw.Stop();
+            TaoLog.Error("QuickNotesAi", $"SendMessageAsync error ({resolved.Provider})", ex);
             return new QuickNotesAiChatResult(false, resolved.Provider, string.Empty, null, null, 0, 0, sw.ElapsedMilliseconds, ex.Message);
         }
         finally

@@ -42,17 +42,22 @@ public partial class App : System.Windows.Application
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
         SessionEnding += OnSessionEnding;
 
+        TaoLog.Initialize(ConfigService.ResolveDefaultDataDirectory());
+        TaoLog.Info("App", $"TaoView starting (v{typeof(App).Assembly.GetName().Version}, pid={Environment.ProcessId})");
+
         _services = new TaoViewServices();
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        TaoLog.Info("App", $"TaoView exiting (code={e.ApplicationExitCode})");
         SafeRestoreAndDispose();
         base.OnExit(e);
     }
 
     private void OnSessionEnding(object? sender, SessionEndingCancelEventArgs e)
     {
+        TaoLog.Info("App", $"Windows session ending (reason={e.ReasonSessionEnding})");
         SafeRestoreAndDispose();
     }
 
@@ -77,11 +82,10 @@ public partial class App : System.Windows.Application
     private static void LogExceptionSafe(string tag, Exception? ex)
     {
         if (ex is null) return;
+        TaoLog.Error("App", tag, ex);
         try
         {
-            string dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "TaoView");
+            string dir = ConfigService.ResolveDefaultDataDirectory();
             Directory.CreateDirectory(dir);
             string logPath = Path.Combine(dir, "last-error.log");
             if (File.Exists(logPath) && new FileInfo(logPath).Length > 262_144)
@@ -96,6 +100,7 @@ public partial class App : System.Windows.Application
 
     private void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
     {
+        TaoLog.Error("App", "UnobservedTaskException", e.Exception);
         e.SetObserved();
     }
 
