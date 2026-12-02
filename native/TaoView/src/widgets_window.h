@@ -51,6 +51,7 @@ struct DesktopCardSlot {
     std::string magicWidgetId;
     std::wstring title;
     std::wstring albumImagePath;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> albumBmp;
     D2D1_RECT_F rectDip{};
 };
 
@@ -93,14 +94,16 @@ private:
     void StopTimers() noexcept;
     void TriggerOrbPulse(DWORD durationMs) noexcept;
     void SampleTelemetry() noexcept;
+    void RequestWeatherRefresh(const wchar_t* city) noexcept;
     void EnsureBrushes(ID2D1DeviceContext* ctx) noexcept;
     void ReleaseBrushes() noexcept;
     void Render() noexcept;
-    void RenderCard(ID2D1DeviceContext* ctx, const DesktopCardSlot& card) noexcept;
+    void RenderCard(ID2D1DeviceContext* ctx, DesktopCardSlot& card) noexcept;
     void RenderIconHoverExpansion(ID2D1DeviceContext* ctx, const DesktopIconSlot& slot) noexcept;
     int HitTestCardIndex(float dipX, float dipY) const noexcept;
     int HitTestIconIndex(float dipX, float dipY) const noexcept;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> ExtractShellIcon(const wchar_t* path, ID2D1DeviceContext* ctx) noexcept;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> LoadImageBitmap(const wchar_t* path, ID2D1DeviceContext* ctx) noexcept;
 
     gfx::SharedGfxDevice* m_shared = nullptr;
     gfx::DCompSurfaceHost m_surface;
@@ -161,6 +164,7 @@ private:
     ULONGLONG m_orbAnimDeadlineTick = 0;
     bool m_timersActive = false;
     bool m_deviceLostPosted = false;
+    std::wstring m_lastWeatherCity;
     desktop::DesktopSortMode m_sortMode = desktop::DesktopSortMode::Default;
 };
 

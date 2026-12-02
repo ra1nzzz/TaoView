@@ -48,7 +48,7 @@ Write-Host "[2/4] Compiling resources, native C++20 TaoView.exe & native_self_te
 $ResOut = Join-Path $ObjDir "taoview.res"
 $CmdScript = Join-Path $ObjDir "build.cmd"
 $CommonFlags = "/nologo /utf-8 /FIcwchar /std:c++20 /O1 /GL /Gy /GF /DNDEBUG /MT /W4 /EHsc- /GR- /D_HAS_EXCEPTIONS=0 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /I`"$SrcDir`""
-$Libs = "user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib shlwapi.lib dwmapi.lib dcomp.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib windowscodecs.lib winhttp.lib bcrypt.lib crypt32.lib psapi.lib advapi32.lib comctl32.lib comdlg32.lib iphlpapi.lib setupapi.lib ws2_32.lib"
+$Libs = "user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib shlwapi.lib dwmapi.lib dcomp.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib windowscodecs.lib winhttp.lib bcrypt.lib crypt32.lib psapi.lib advapi32.lib comctl32.lib comdlg32.lib uxtheme.lib iphlpapi.lib setupapi.lib ws2_32.lib"
 $AppSources = @(
     "silent_run.cpp", "json_value.cpp", "config.cpp", "backup_store.cpp",
     "desktop_icons.cpp", "autostart.cpp", "hotkey_manager.cpp", "system_metrics.cpp",

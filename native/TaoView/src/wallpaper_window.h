@@ -14,6 +14,7 @@ class WallpaperWindow {
 public:
     bool Create(HINSTANCE hInst, const AppConfig& cfg) noexcept;
     void ApplyConfig(const AppConfig& cfg) noexcept;
+    void ReattachAndRefresh() noexcept;
     void Destroy() noexcept;
     bool IsUsingCpuRenderer() const noexcept { return m_useCpu; }
     bool IsDirectCompositionActive() const noexcept {

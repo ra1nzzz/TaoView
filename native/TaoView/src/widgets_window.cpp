@@ -3,6 +3,8 @@
 #include "lunar_calendar.h"
 #include "tokens.h"
 #include <shellapi.h>
+#include <shlobj.h>
+#include <commdlg.h>
 #include <cstdio>
 #include <cmath>
 #include <cstring>
@@ -121,6 +123,8 @@ void WidgetsWindow::LoadCardsFromConfig() noexcept {
                     if (const auto* v = c.Find("SpanCols")) v->TryGetInt(&s.spanCols);
                     if (const auto* v = c.Find("SpanRows")) v->TryGetInt(&s.spanRows);
                     if (const auto* v = c.Find("MagicWidgetId")) v->TryGetUtf8(&s.magicWidgetId);
+                    wchar_t imgBuf[512]{};
+                    if (const auto* v = c.Find("AlbumImagePath"); v && v->TryGetWide(imgBuf, _countof(imgBuf))) s.albumImagePath = imgBuf;
                     if (s.spanCols <= 0) s.spanCols = 19;
                     if (s.spanRows <= 0) s.spanRows = 9;
                     m_cards.push_back(std::move(s));
@@ -154,11 +158,11 @@ void WidgetsWindow::LoadCardsFromConfig() noexcept {
     if (m_cards.empty()) {
         // Exact v2.4 default 3-row right column layout on 16px micro-grid
         m_cards = {
-            { "card-weather-clock", CardKind::WeatherClock, true, 0, -19, 0, 19, 9, "", L"", L"", {} },
-            { "card-cpugpu", CardKind::CpuGpu, true, 0, -19, 10, 9, 9, "", L"", L"", {} },
-            { "card-ramssd", CardKind::RamSsd, true, 0, -9, 10, 9, 9, "", L"", L"", {} },
-            { "card-calendar", CardKind::MonthCalendar, true, 0, -19, 20, 9, 9, "", L"", L"", {} },
-            { "card-fluidorb", CardKind::FluidOrb, true, 0, -9, 20, 9, 9, "", L"", L"", {} }
+            { "card-weather-clock", CardKind::WeatherClock, true, 0, -19, 0, 19, 9, "", L"", L"", nullptr, {} },
+            { "card-cpugpu", CardKind::CpuGpu, true, 0, -19, 10, 9, 9, "", L"", L"", nullptr, {} },
+            { "card-ramssd", CardKind::RamSsd, true, 0, -9, 10, 9, 9, "", L"", L"", nullptr, {} },
+            { "card-calendar", CardKind::MonthCalendar, true, 0, -19, 20, 9, 9, "", L"", L"", nullptr, {} },
+            { "card-fluidorb", CardKind::FluidOrb, true, 0, -9, 20, 9, 9, "", L"", L"", nullptr, {} }
         };
     }
 }
@@ -242,6 +246,21 @@ ComPtr<ID2D1Bitmap> WidgetsWindow::ExtractShellIcon(const wchar_t* path, ID2D1De
     return bmp;
 }
 
+ComPtr<ID2D1Bitmap> WidgetsWindow::LoadImageBitmap(const wchar_t* path, ID2D1DeviceContext* ctx) noexcept {
+    if (!path || !*path || !m_wic || !ctx) return nullptr;
+    ComPtr<IWICBitmapDecoder> dec;
+    if (FAILED(m_wic->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &dec))) return nullptr;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(dec->GetFrame(0, &frame))) return nullptr;
+    ComPtr<IWICFormatConverter> conv;
+    if (FAILED(m_wic->CreateFormatConverter(&conv))) return nullptr;
+    if (FAILED(conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA,
+                                WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return nullptr;
+    ComPtr<ID2D1Bitmap> bmp;
+    ctx->CreateBitmapFromWicBitmap(conv.Get(), nullptr, &bmp);
+    return bmp;
+}
+
 void WidgetsWindow::ScheduleNextMinuteTick() noexcept {
     if (!m_hwnd) return;
     SYSTEMTIME st{};
@@ -312,6 +331,19 @@ DWORD WINAPI WidgetsWindow::AsyncWeatherThread(LPVOID param) {
     return 0;
 }
 
+void WidgetsWindow::RequestWeatherRefresh(const wchar_t* city) noexcept {
+    if (!m_hwnd) return;
+    const wchar_t* effCity = (city && *city) ? city : L"auto";
+    m_lastWeatherCity = effCity;
+    auto* wReq = new (std::nothrow) WeatherReqCtx{};
+    if (!wReq) return;
+    wReq->targetHwnd = m_hwnd;
+    std::wcsncpy(wReq->city, effCity, _countof(wReq->city) - 1);
+    HANDLE hW = CreateThread(nullptr, 0, AsyncWeatherThread, wReq, 0, nullptr);
+    if (hW) CloseHandle(hW);
+    else delete wReq;
+}
+
 int WidgetsWindow::HitTestCardIndex(float dipX, float dipY) const noexcept {
     for (size_t i = 0; i < m_cards.size(); ++i) {
         if (!m_cards[i].enabled) continue;
@@ -367,7 +399,7 @@ void WidgetsWindow::UpdatePlacementAndSurface(float dpiScale) noexcept {
     Render();
 }
 
-void WidgetsWindow::RenderCard(ID2D1DeviceContext* ctx, const DesktopCardSlot& card) noexcept {
+void WidgetsWindow::RenderCard(ID2D1DeviceContext* ctx, DesktopCardSlot& card) noexcept {
     const D2D1_RECT_F& r = card.rectDip;
     const float pad = tokens::kCardPadding;
     const float rCard = tokens::kRadiusCard;
@@ -380,10 +412,15 @@ void WidgetsWindow::RenderCard(ID2D1DeviceContext* ctx, const DesktopCardSlot& c
                               (isOrb && m_orbHovered) ? 1.5f : 1.0f);
 
     auto drawTxt = [&](IDWriteTextFormat* fmt, const wchar_t* s, D2D1_RECT_F box, ID2D1Brush* br,
-                       DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING) {
+                       DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING,
+                       DWRITE_PARAGRAPH_ALIGNMENT valign = DWRITE_PARAGRAPH_ALIGNMENT_NEAR) {
         if (!fmt || !s || !*s) return;
         fmt->SetTextAlignment(align);
+        fmt->SetParagraphAlignment(valign);
         ctx->DrawTextW(s, static_cast<UINT32>(std::wcslen(s)), fmt, box, br);
+        if (valign != DWRITE_PARAGRAPH_ALIGNMENT_NEAR) {
+            fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
     };
 
     switch (card.kind) {
@@ -432,8 +469,8 @@ void WidgetsWindow::RenderCard(ID2D1DeviceContext* ctx, const DesktopCardSlot& c
         D2D1_ROUNDED_RECT b2{ D2D1::RectF(r.left + (r.right - r.left) * 0.5f + 3, r.bottom - 40, r.right - pad, r.bottom - 14), 8, 8 };
         ctx->FillRoundedRectangle(b1, m_innerBg.Get());
         ctx->FillRoundedRectangle(b2, m_innerBg.Get());
-        drawTxt(m_fontSmall.Get(), L"加速", b1.rect, m_textPrim.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
-        drawTxt(m_fontSmall.Get(), L"清理", b2.rect, m_textPrim.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
+        drawTxt(m_fontSmall.Get(), L"加速", b1.rect, m_textPrim.Get(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        drawTxt(m_fontSmall.Get(), L"清理", b2.rect, m_textPrim.Get(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         break;
     }
     case CardKind::MonthCalendar: {
@@ -457,7 +494,8 @@ void WidgetsWindow::RenderCard(ID2D1DeviceContext* ctx, const DesktopCardSlot& c
             }
             wchar_t ds[4];
             std::swprintf(ds, _countof(ds), L"%d", d);
-            drawTxt(m_fontSmall.Get(), ds, D2D1::RectF(dx, dy, dx + cw, dy + 15), m_textPrim.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            drawTxt(m_fontSmall.Get(), ds, D2D1::RectF(dx, dy, dx + cw, dy + 15), m_textPrim.Get(),
+                    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
         break;
     }
@@ -489,8 +527,16 @@ void WidgetsWindow::RenderCard(ID2D1DeviceContext* ctx, const DesktopCardSlot& c
         break;
     }
     case CardKind::PhotoAlbum:
-        drawTxt(m_fontTitle.Get(), L"相册卡片", D2D1::RectF(r.left + pad, r.top + 14, r.right - pad, r.top + 36), m_textPrim.Get());
-        drawTxt(m_fontBody.Get(), L"点击选择相册图片文件夹", D2D1::RectF(r.left + pad, r.top + 48, r.right - pad, r.bottom - 14), m_textSec.Get());
+        if (!card.albumBmp && !card.albumImagePath.empty()) {
+            card.albumBmp = LoadImageBitmap(card.albumImagePath.c_str(), ctx);
+        }
+        if (card.albumBmp) {
+            D2D1_RECT_F imgRc = D2D1::RectF(r.left + 8, r.top + 8, r.right - 8, r.bottom - 8);
+            ctx->DrawBitmap(card.albumBmp.Get(), imgRc, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        } else {
+            drawTxt(m_fontTitle.Get(), L"相册卡片", D2D1::RectF(r.left + pad, r.top + 14, r.right - pad, r.top + 36), m_textPrim.Get());
+            drawTxt(m_fontBody.Get(), L"点击选择相册图片", D2D1::RectF(r.left + pad, r.top + 48, r.right - pad, r.bottom - 14), m_textSec.Get());
+        }
         break;
     case CardKind::HerdrQuota: {
         drawTxt(m_fontTitle.Get(), L"Herdr 配额", D2D1::RectF(r.left + pad, r.top + 12, r.right - pad, r.top + 34), m_textPrim.Get());
@@ -629,7 +675,7 @@ void WidgetsWindow::Render() noexcept {
     }
 
     // Pass 2: Built-in & MagicWidget cards
-    for (const auto& card : m_cards) {
+    for (auto& card : m_cards) {
         if (!card.enabled) continue;
         if (card.pageId != m_currentPage && card.pageId != 0) continue;
         RenderCard(ctx, card);
@@ -671,6 +717,7 @@ bool WidgetsWindow::RecreateSurface(gfx::SharedGfxDevice* shared) noexcept {
     m_deviceLostPosted = false;
     ReleaseBrushes();
     for (auto& ic : m_icons) ic.iconBmp.Reset();
+    for (auto& c : m_cards) c.albumBmp.Reset();
     m_fontLarge.Reset();
     m_fontTitle.Reset();
     m_fontBody.Reset();
@@ -726,17 +773,11 @@ bool WidgetsWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, HWND n
     UINT monDpi = GetDpiForWindow(m_hwnd);
     if (monDpi >= 96) m_dpiScale = static_cast<float>(monDpi) / 96.0f;
 
+    m_metrics.Sample(); // Prime baseline GetSystemTimes sample before first render
     UpdatePlacementAndSurface(m_dpiScale);
     if (!RecreateSurface(shared)) return false;
 
-    auto* wReq = new (std::nothrow) WeatherReqCtx{};
-    if (wReq) {
-        wReq->targetHwnd = m_hwnd;
-        std::wcsncpy(wReq->city, cfg->weatherCity, _countof(wReq->city) - 1);
-        HANDLE hW = CreateThread(nullptr, 0, AsyncWeatherThread, wReq, 0, nullptr);
-        if (hW) CloseHandle(hW);
-        else delete wReq;
-    }
+    RequestWeatherRefresh(cfg->weatherCity);
 
     ApplyConfig(*cfg);
     return true;
@@ -745,6 +786,10 @@ bool WidgetsWindow::Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, HWND n
 void WidgetsWindow::ApplyConfig(const AppConfig& cfg) noexcept {
     if (!m_hwnd || !m_cfgPtr) return;
     *m_cfgPtr = cfg;
+    const wchar_t* city = cfg.weatherCity[0] ? cfg.weatherCity : L"auto";
+    if (_wcsicmp(city, m_lastWeatherCity.c_str()) != 0) {
+        RequestWeatherRefresh(city);
+    }
     UpdatePlacementAndSurface(m_dpiScale);
     ReloadCardsAndIcons();
     ShowWindow(m_hwnd, cfg.widgetsEnabled ? SW_SHOWNOACTIVATE : SW_HIDE);
@@ -760,6 +805,7 @@ void WidgetsWindow::Destroy() noexcept {
     StopTimers();
     ReleaseBrushes();
     for (auto& ic : m_icons) ic.iconBmp.Reset();
+    for (auto& c : m_cards) c.albumBmp.Reset();
     m_wic.Reset();
     m_fontLarge.Reset();
     m_fontTitle.Reset();
@@ -924,12 +970,63 @@ LRESULT CALLBACK WidgetsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                         self->SampleTelemetry();
                     }
                 }
+            } else if (card.kind == CardKind::QuickNotes) {
+                wchar_t dir[MAX_PATH]{};
+                if (GetConfigDirectory(dir, MAX_PATH)) {
+                    wchar_t notesPath[MAX_PATH]{};
+                    std::swprintf(notesPath, _countof(notesPath), L"%s\\notes.json", dir);
+                    if (GetFileAttributesW(notesPath) == INVALID_FILE_ATTRIBUTES) {
+                        services::SaveLocalNotes(dir, self->m_notes);
+                    }
+                    ShellExecuteW(nullptr, L"open", notesPath, nullptr, nullptr, SW_SHOWNORMAL);
+                }
+            } else if (card.kind == CardKind::PhotoAlbum) {
+                wchar_t imgPath[512]{};
+                OPENFILENAMEW ofn{};
+                ofn.lStructSize = sizeof(ofn);
+                ofn.hwndOwner = hwnd;
+                ofn.lpstrFilter = L"图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.webp)\0*.png;*.jpg;*.jpeg;*.bmp;*.webp\0";
+                ofn.lpstrFile = imgPath;
+                ofn.nMaxFile = _countof(imgPath);
+                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+                if (GetOpenFileNameW(&ofn) && imgPath[0] && static_cast<size_t>(ci) < self->m_cards.size()) {
+                    self->m_cards[static_cast<size_t>(ci)].albumImagePath = imgPath;
+                    self->m_cards[static_cast<size_t>(ci)].albumBmp.Reset();
+                    // Persist AlbumImagePath to config.json if card exists
+                    wchar_t dir[MAX_PATH]{};
+                    if (GetConfigDirectory(dir, MAX_PATH)) {
+                        wchar_t cfgPath[MAX_PATH]{};
+                        std::swprintf(cfgPath, _countof(cfgPath), L"%s\\config.json", dir);
+                        json::JsonValue doc;
+                        bool nf = false;
+                        if (json::ReadJsonFile(cfgPath, &doc, &nf) && doc.IsObject()) {
+                            auto* wg = doc.Find("Widgets");
+                            auto* cards = wg ? wg->Find("Cards") : nullptr;
+                            if (cards && cards->IsArray()) {
+                                for (auto& c : cards->arrVal) {
+                                    std::string cid;
+                                    if (c.IsObject() && c.Find("Id") && c.Find("Id")->TryGetUtf8(&cid) &&
+                                        cid == self->m_cards[static_cast<size_t>(ci)].id) {
+                                        c.Set("AlbumImagePath", json::JsonValue::FromWide(imgPath));
+                                        json::WriteJsonFileAtomic(cfgPath, doc, 2);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self->Render();
+                }
+            } else if (card.kind == CardKind::FileCard) {
+                PWSTR desk = nullptr;
+                if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desk)) && desk) {
+                    ShellExecuteW(nullptr, L"open", desk, nullptr, nullptr, SW_SHOWNORMAL);
+                    CoTaskMemFree(desk);
+                }
             } else if (card.kind == CardKind::MagicCreator && self->m_onOpenStudio) {
                 self->m_onOpenStudio(self->m_userCtx);
             } else if (card.kind == CardKind::MagicWidget && self->m_magicSvc) {
-                const auto* rec = self->m_magicSvc->FindById(card.magicWidgetId);
-                if (rec && rec->health == magic::MagicHealth::Tripped) {
-                    self->m_magicSvc->RetryTrippedWidget(card.magicWidgetId);
+                if (self->m_magicSvc->RetryIfTripped(card.magicWidgetId)) {
                     self->Render();
                 }
             }
@@ -950,6 +1047,7 @@ LRESULT CALLBACK WidgetsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             AppendMenuW(menu, MF_STRING, 2002, L"在资源管理器中显示");
             AppendMenuW(menu, MF_STRING, 2003, L"移至回收站");
             AppendMenuW(menu, MF_STRING, 2004, L"属性");
+            SetForegroundWindow(hwnd);
             int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
             DestroyMenu(menu);
             if (cmd == 2001) desktop::OpenDesktopItem(path.c_str());
@@ -966,6 +1064,7 @@ LRESULT CALLBACK WidgetsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             AppendMenuW(menu, MF_STRING, 1001, L"一键内存优化");
             AppendMenuW(menu, MF_STRING, 1002, L"清理系统临时文件");
             AppendMenuW(menu, MF_STRING, 1003, L"打开任务管理器");
+            SetForegroundWindow(hwnd);
             int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
             DestroyMenu(menu);
             if (cmd == 1001) { OptimizeMemoryWorkingSets(); self->SampleTelemetry(); }
@@ -973,6 +1072,26 @@ LRESULT CALLBACK WidgetsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             else if (cmd == 1003) ShellExecuteW(nullptr, L"open", L"taskmgr.exe", nullptr, nullptr, SW_SHOWNORMAL);
             return 0;
         }
+
+        // Empty canvas context menu
+        HMENU menu = CreatePopupMenu();
+        AppendMenuW(menu, MF_STRING, 3001, L"刷新桌面与组件");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, 3002, L"图标排序：按名称");
+        AppendMenuW(menu, MF_STRING, 3003, L"图标排序：按修改时间");
+        AppendMenuW(menu, MF_STRING, 3004, L"图标排序：按文件类型");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, 3005, L"打开 Magic Studio...");
+        AppendMenuW(menu, MF_STRING, 3006, L"TaoView 设置...");
+        SetForegroundWindow(hwnd);
+        int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+        DestroyMenu(menu);
+        if (cmd == 3001) self->ReloadCardsAndIcons();
+        else if (cmd == 3002) { self->m_sortMode = desktop::DesktopSortMode::Default; self->ReloadCardsAndIcons(); }
+        else if (cmd == 3003) { self->m_sortMode = desktop::DesktopSortMode::ModifiedDesc; self->ReloadCardsAndIcons(); }
+        else if (cmd == 3004) { self->m_sortMode = desktop::DesktopSortMode::Category; self->ReloadCardsAndIcons(); }
+        else if (cmd == 3005 && self->m_onOpenStudio) self->m_onOpenStudio(self->m_userCtx);
+        else if (cmd == 3006 && self->m_notifyHwnd) PostMessageW(self->m_notifyHwnd, gfx::kMsgGraphicsDeviceLost + 1, 0, 0);
         return 0;
     }
     }

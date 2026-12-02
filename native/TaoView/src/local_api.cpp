@@ -6,6 +6,7 @@
 #include <bcrypt.h>
 #include <aclapi.h>
 #include <sddl.h>
+#include <objbase.h>
 #include <cstdio>
 #include <cstring>
 
@@ -259,8 +260,10 @@ void LocalApiServer::Stop() noexcept {
 }
 
 DWORD WINAPI LocalApiServer::AcceptThreadProc(LPVOID param) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     auto* self = static_cast<LocalApiServer*>(param);
     if (self) self->AcceptLoop();
+    CoUninitialize();
     return 0;
 }
 

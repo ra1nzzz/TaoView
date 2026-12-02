@@ -20,6 +20,7 @@ constexpr UINT_PTR kAnimTimerId = 10;
 constexpr UINT_PTR kReconcileTimerId = 11;
 constexpr UINT_PTR kPreviewHideTimerId = 12;
 constexpr UINT_PTR kDebounceRefreshTimerId = 13;
+constexpr UINT_PTR kAutoHideTimerId = 14;
 constexpr float kBaseSlotPitchDip = 58.0f;
 constexpr float kMinSlotPitchDip = 34.0f;
 constexpr float kIconBoxDip = 48.0f;
@@ -296,10 +297,90 @@ void DockWindow::UpdatePlacementAndSurface(float dpiScale) noexcept {
 
     int left = mi.rcMonitor.left + ((mi.rcMonitor.right - mi.rcMonitor.left) - m_winW) / 2;
     int top = mi.rcMonitor.bottom - m_winH - static_cast<int>(m_cfg.dockBottomMargin * m_dpiScale);
+    if (m_cfg.dockAutoHide && m_autoHidden) {
+        // Tuck pill below bottom edge leaving only a 4px wake strip
+        top = mi.rcMonitor.bottom - 4;
+    }
     SetWindowPos(m_hwnd, HWND_TOPMOST, left, top, m_winW, m_winH, SWP_NOACTIVATE);
     ReleaseBrushes();
     m_surface.Resize(m_winW, m_winH, m_dpiScale);
+    UpdateHitRegion(m_hovering || m_animating);
     Render();
+}
+
+void DockWindow::UpdateHitRegion(bool expandedForHover) noexcept {
+    if (!m_hwnd) return;
+    m_regionExpanded = expandedForHover;
+    if (expandedForHover) {
+        // Clear region clip while hovering/animating so magnified icons lifting upward are never clipped
+        SetWindowRgn(m_hwnd, nullptr, TRUE);
+        return;
+    }
+    float logH = static_cast<float>(m_winH) / m_dpiScale;
+    float pitch = ComputeEffectivePitchDip();
+    float pillW = kCapsPadX * 2.0f + m_itemCount * pitch;
+    float pillX = ComputePillLeftDip(pillW);
+    float pillY = logH - kPillBottomMarginDip - kPillHeightDip;
+
+    int x1 = static_cast<int>((pillX - 4.0f) * m_dpiScale);
+    int y1 = static_cast<int>((pillY - 4.0f) * m_dpiScale);
+    int x2 = static_cast<int>((pillX + pillW + 4.0f) * m_dpiScale + 0.5f);
+    int y2 = static_cast<int>((pillY + kPillHeightDip + 4.0f) * m_dpiScale + 0.5f);
+    if (x1 < 0) x1 = 0;
+    if (y1 < 0) y1 = 0;
+    if (x2 > m_winW) x2 = m_winW;
+    if (y2 > m_winH) y2 = m_winH;
+    int rad = static_cast<int>((tokens::kRadiusCapsule + 4.0f) * m_dpiScale);
+    HRGN rgn = CreateRoundRectRgn(x1, y1, x2 + 1, y2 + 1, rad * 2, rad * 2);
+    if (rgn) {
+        if (!SetWindowRgn(m_hwnd, rgn, TRUE)) {
+            DeleteObject(rgn);
+        }
+    }
+}
+
+bool DockWindow::IsDipPointInActivePill(float dipX, float dipY) const noexcept {
+    if (m_cfg.dockAutoHide && m_autoHidden) return false;
+    float logH = static_cast<float>(m_winH) / m_dpiScale;
+    float pitch = ComputeEffectivePitchDip();
+    float totalExtra = 0.0f;
+    float maxScale = 1.0f;
+    for (int i = 0; i < m_itemCount; ++i) {
+        float s = m_items[i].scaleSpring.value;
+        totalExtra += (s - 1.0f) * pitch * 0.55f;
+        if (s > maxScale) maxScale = s;
+    }
+    float pillW = kCapsPadX * 2.0f + m_itemCount * pitch + totalExtra;
+    float pillX = ComputePillLeftDip(pillW);
+    float pillY = logH - kPillBottomMarginDip - kPillHeightDip;
+    float topReach = pillY - (maxScale > 1.02f ? ((maxScale - 1.0f) * 44.0f + 8.0f) : 4.0f);
+    float botReach = logH - kPillBottomMarginDip + 4.0f;
+    return dipX >= pillX - 4.0f && dipX <= pillX + pillW + 4.0f &&
+           dipY >= topReach && dipY <= botReach;
+}
+
+void DockWindow::UpdateAutoHidePoll() noexcept {
+    if (!m_hwnd || !m_cfg.dockEnabled || !m_cfg.dockAutoHide) return;
+    HMONITOR mon = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return;
+
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return;
+    bool nearBottomEdge = (pt.x >= mi.rcMonitor.left && pt.x <= mi.rcMonitor.right &&
+                           pt.y >= mi.rcMonitor.bottom - 6 && pt.y <= mi.rcMonitor.bottom);
+    if (m_autoHidden) {
+        if (nearBottomEdge) {
+            m_autoHidden = false;
+            UpdatePlacementAndSurface(m_dpiScale);
+        }
+    } else {
+        if (!m_hovering && !m_preview.IsVisible() && pt.y < mi.rcMonitor.bottom - static_cast<int>(84.0f * m_dpiScale)) {
+            m_autoHidden = true;
+            UpdatePlacementAndSurface(m_dpiScale);
+        }
+    }
 }
 
 void DockWindow::RefreshItems() noexcept {
@@ -502,6 +583,7 @@ void DockWindow::UpdateAnimationTick() noexcept {
     if (!anyMoving && !m_hovering) {
         m_animating = false;
         KillTimer(m_hwnd, kAnimTimerId);
+        if (m_regionExpanded) UpdateHitRegion(false);
     }
 }
 
@@ -688,7 +770,8 @@ void DockWindow::HandleSlotMiddleClick(int slotIdx) noexcept {
 
 void DockWindow::HandleSlotRightClick(int slotIdx) noexcept {
     if (slotIdx < 0 || slotIdx >= m_itemCount) return;
-    const auto& it = m_items[slotIdx];
+    // Snapshot item by value because TrackPopupMenu / MessageBoxW run modal loops where RefreshItems() may mutate m_items[]
+    const DockItem it = m_items[slotIdx];
     POINT pt{};
     GetCursorPos(&pt);
 
@@ -737,11 +820,20 @@ void DockWindow::HandleSlotRightClick(int slotIdx) noexcept {
     DestroyMenu(menu);
 
     if (cmd == kCmdOpen) {
-        HandleSlotMiddleClick(slotIdx);
+        if (!it.exePath.empty()) {
+            ShellExecuteW(nullptr, L"open", it.exePath.c_str(),
+                          it.arguments.empty() ? nullptr : it.arguments.c_str(),
+                          nullptr, SW_SHOWNORMAL);
+        }
     } else if (cmd == kCmdEmptyRecycle) {
+        auto resetRecycleIcon = [this]() noexcept {
+            for (int i = 0; i < m_itemCount; ++i) {
+                if (m_items[i].kind == DockSlotKind::RecycleBin) m_items[i].iconBmp.Reset();
+            }
+        };
         RecycleBinInfo fresh = QueryRecycleBin();
         if (fresh.available && fresh.itemCount == 0) {
-            m_items[slotIdx].iconBmp.Reset();
+            resetRecycleIcon();
             Render();
             return;
         }
@@ -749,7 +841,7 @@ void DockWindow::HandleSlotRightClick(int slotIdx) noexcept {
         int ans = MessageBoxW(m_hwnd, msg.c_str(), L"清空回收站", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
         if (ans == IDYES) {
             EmptyRecycleBinNow(false, true);
-            m_items[slotIdx].iconBmp.Reset();
+            resetRecycleIcon();
             RefreshItems();
         }
     } else if (cmd == kCmdPinToggle) {
@@ -913,9 +1005,18 @@ void DockWindow::ApplyConfig(const AppConfig& cfg) noexcept {
     m_cfg = cfg;
     if (!m_hwnd) return;
     ReleaseBrushes();
+    if (!cfg.dockAutoHide) {
+        m_autoHidden = false;
+        KillTimer(m_hwnd, kAutoHideTimerId);
+    } else if (cfg.dockEnabled) {
+        SetTimer(m_hwnd, kAutoHideTimerId, 180, nullptr);
+    }
     ShowWindow(m_hwnd, cfg.dockEnabled ? SW_SHOWNOACTIVATE : SW_HIDE);
     if (cfg.dockEnabled) RefreshItems();
-    else m_preview.Hide();
+    else {
+        KillTimer(m_hwnd, kAutoHideTimerId);
+        m_preview.Hide();
+    }
 }
 
 void DockWindow::Destroy() noexcept {
@@ -932,6 +1033,7 @@ void DockWindow::Destroy() noexcept {
         KillTimer(m_hwnd, kReconcileTimerId);
         KillTimer(m_hwnd, kPreviewHideTimerId);
         KillTimer(m_hwnd, kDebounceRefreshTimerId);
+        KillTimer(m_hwnd, kAutoHideTimerId);
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
@@ -948,6 +1050,14 @@ LRESULT CALLBACK DockWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
 
     switch (msg) {
+    case WM_NCHITTEST: {
+        // Let clicks on transparent margins & top hover-headroom pass straight through to windows underneath
+        POINT pt{ static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)) };
+        ScreenToClient(hwnd, &pt);
+        float dipX = static_cast<float>(pt.x) / self->m_dpiScale;
+        float dipY = static_cast<float>(pt.y) / self->m_dpiScale;
+        return self->IsDipPointInActivePill(dipX, dipY) ? HTCLIENT : HTTRANSPARENT;
+    }
     case WM_DISPLAYCHANGE:
         self->UpdatePlacementAndSurface(self->m_dpiScale);
         return 0;
@@ -966,6 +1076,8 @@ LRESULT CALLBACK DockWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         else if (wp == kDebounceRefreshTimerId) {
             KillTimer(hwnd, kDebounceRefreshTimerId);
             self->RefreshItems();
+        } else if (wp == kAutoHideTimerId) {
+            self->UpdateAutoHidePoll();
         } else if (wp == kPreviewHideTimerId) {
             KillTimer(hwnd, kPreviewHideTimerId);
             if (!self->m_hovering && !self->m_preview.IsPointerInside()) {
@@ -981,6 +1093,7 @@ LRESULT CALLBACK DockWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
             TrackMouseEvent(&tme);
             self->m_hovering = true;
+            if (!self->m_regionExpanded) self->UpdateHitRegion(true);
             QueryPerformanceCounter(&self->m_lastTick);
         }
         self->m_hoverDipX = dipX;

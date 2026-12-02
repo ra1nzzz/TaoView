@@ -91,6 +91,7 @@ public:
     // Circuit breaker: 3 render faults within 60s -> Tripped; Retry resets to Healthy
     void ReportRenderFault(const std::string& widgetId, const std::string& reason, int64_t nowMs) noexcept;
     bool RetryTrippedWidget(const std::string& widgetId) noexcept;
+    bool RetryIfTripped(const std::string& widgetId) noexcept;
 
     bool DispatchWidgetClick(const std::string& widgetId, const std::string& nodeId, int64_t nowUtcUnixMs) noexcept;
     bool PatchWidgetState(const std::string& widgetId, const json::JsonValue& patchObj) noexcept;

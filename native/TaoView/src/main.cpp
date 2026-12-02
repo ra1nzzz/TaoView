@@ -213,6 +213,7 @@ void OnTrayCommand(void* ctx, UINT cmdId) {
         break;
     case tao::tray::kCmdTaskbarCreatedEvent:
         app->taskbar.EnsureHiddenIfEnabled();
+        app->wallpaper.ReattachAndRefresh();
         break;
     case tao::tray::kCmdCheckUpdate:
         CheckUpdatesAction(app);

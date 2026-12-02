@@ -51,6 +51,9 @@ bool TopBarPopupWindow::RecreateSurface(gfx::SharedGfxDevice* shared) noexcept {
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"zh-CN", &m_fontBody);
         shared->dwriteFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 10.0f, L"zh-CN", &m_fontSmall);
+        if (m_fontTitle) m_fontTitle->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        if (m_fontBody) m_fontBody->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        if (m_fontSmall) m_fontSmall->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
     if (!m_hwnd) return false;
     return m_surface.Create(shared, m_hwnd, m_winW, m_winH, m_dpiScale);
@@ -433,6 +436,7 @@ void TopBarPopupWindow::HandleDrag(float dipX, float dipY) noexcept {
         m_audio.volumePercent = pct;
         hw::SetMasterVolume(pct);
         Render();
+        if (m_onAction) m_onAction(m_ctx, 2);
     } else if (m_draggingBright && m_bright.supported) {
         m_bright.percent = pct;
         hw::SetMonitorBrightnessPercent(pct);
@@ -473,6 +477,7 @@ void TopBarPopupWindow::HandleClick(float dipX, float dipY) noexcept {
                 m_audio.muted = !m_audio.muted;
                 hw::SetMasterMute(m_audio.muted);
                 Render();
+                if (m_onAction) m_onAction(m_ctx, 2);
             } else {
                 OpenSettingsUri(L"ms-settings:sound");
                 Hide();
@@ -489,6 +494,7 @@ void TopBarPopupWindow::HandleClick(float dipX, float dipY) noexcept {
                 m_notif.doNotDisturb = !m_notif.doNotDisturb;
                 hw::SetDoNotDisturb(m_notif.doNotDisturb);
                 Render();
+                if (m_onAction) m_onAction(m_ctx, 2);
             } else {
                 Hide();
                 hw::TriggerLockWorkstation();
@@ -510,6 +516,7 @@ void TopBarPopupWindow::HandleClick(float dipX, float dipY) noexcept {
             m_notif.doNotDisturb = !m_notif.doNotDisturb;
             hw::SetDoNotDisturb(m_notif.doNotDisturb);
             Render();
+            if (m_onAction) m_onAction(m_ctx, 2);
         } else if (dipY >= 94 && dipY <= 128) {
             Hide();
             hw::OpenWindowsNotificationCenter();

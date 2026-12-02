@@ -154,7 +154,8 @@ EndDrawStatus DCompSurfaceHost::EndDraw() noexcept {
     if (hr == D2DERR_RECREATE_TARGET) return EndDrawStatus::DeviceLost;
     if (FAILED(hr)) return EndDrawStatus::Error;
 
-    hr = m_swapChain->Present(1, 0);
+    // Composition swap chains are VSync-composited by DWM; Present(0, 0) avoids serializing UI-thread stalls across windows
+    hr = m_swapChain->Present(0, 0);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == D2DERR_RECREATE_TARGET) {
         return EndDrawStatus::DeviceLost;
     }

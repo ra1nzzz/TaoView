@@ -743,7 +743,8 @@ int main() {
         msvc.ReportRenderFault(instWid, "fault2", 2000);
         msvc.ReportRenderFault(instWid, "fault3", 3000);
         bool trip3 = msvc.FindById(instWid) && msvc.FindById(instWid)->health == tao::magic::MagicHealth::Tripped;
-        bool recov = msvc.RetryTrippedWidget(instWid) && msvc.FindById(instWid)->health == tao::magic::MagicHealth::Healthy;
+        bool recov = msvc.RetryIfTripped(instWid) && !msvc.RetryIfTripped(instWid) &&
+                     msvc.FindById(instWid)->health == tao::magic::MagicHealth::Healthy;
         int healed = msvc.SelfHealOrphanDesktopCards(magicTmp);
 
         // Regression: RemoveWidget must prune DesktopCardConfig from config.json, and TickCountdowns must tick running timers

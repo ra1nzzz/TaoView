@@ -68,6 +68,10 @@ void DesktopIconsToggle::RestoreOriginalState(const wchar_t* backupPath) noexcep
     if (target) {
         ShowWindow(target, shouldShow ? SW_SHOWNA : SW_HIDE);
     }
+    if (loaded && st.hasOriginalDesktopIconsVisible && backupPath && *backupPath) {
+        st.hasOriginalDesktopIconsVisible = false;
+        SaveBackupState(backupPath, st);
+    }
     m_hiddenByTaoView = false;
 }
 

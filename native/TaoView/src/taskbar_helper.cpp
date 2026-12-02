@@ -106,6 +106,12 @@ void TaskbarHelper::RestoreOriginalState(const wchar_t* backupPath) noexcept {
     ShowAllTaskbarWindows();
     if (hasBackup) {
         ApplyAutoHideState(backupOrigAutoHide);
+        // Clear restored flag so a future run with hiding disabled won't clobber user OS preferences
+        BackupState st{};
+        if (LoadBackupState(backupPath, &st)) {
+            st.hasOriginalTaskbarAutoHide = false;
+            SaveBackupState(backupPath, st);
+        }
     } else if (m_hasOrigAutoHide) {
         ApplyAutoHideState(m_origAutoHide);
     }

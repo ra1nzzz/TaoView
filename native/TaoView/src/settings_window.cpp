@@ -3,6 +3,8 @@
 #include "tokens.h"
 #include <commctrl.h>
 #include <commdlg.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
 #include <psapi.h>
 #include <cstdio>
 #include <cstring>
@@ -65,6 +67,8 @@ bool SettingsWindow::ShowOrFocus(
     wc.hInstance = hInst;
     wc.lpszClassName = L"TaoViewNativeSettings10Tab";
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(101));
+    wc.hIconSm = wc.hIcon;
     RegisterClassExW(&wc);
 
     m_dpiScale = static_cast<float>(GetDpiForSystem()) / 96.0f;
@@ -94,6 +98,9 @@ bool SettingsWindow::ShowOrFocus(
         nullptr, nullptr, hInst, this);
     if (!m_hwnd) return false;
 
+    BOOL darkMode = TRUE;
+    DwmSetWindowAttribute(m_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &darkMode, sizeof(darkMode));
+
     CreateControls();
     PopulateFromConfig();
     SwitchTab(0);
@@ -111,6 +118,10 @@ void SettingsWindow::CreateControls() noexcept {
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), m_hInst, nullptr);
         if (c) {
             SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(f ? f : m_fontBody), TRUE);
+            if (_wcsicmp(cls, L"BUTTON") == 0 && (style & BS_AUTOCHECKBOX) == BS_AUTOCHECKBOX) {
+                // Disable light-mode UxTheme text override so WM_CTLCOLORSTATIC renders crisp light text on dark navy
+                SetWindowTheme(c, L"", L"");
+            }
             if (tab >= 0 && tab < 10 && m_tabCtrlCounts[tab] < 16) {
                 m_tabCtrls[tab][m_tabCtrlCounts[tab]++] = c;
             }

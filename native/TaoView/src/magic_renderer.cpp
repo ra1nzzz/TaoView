@@ -33,12 +33,17 @@ uint32_t ToneToArgb(const std::string& tone, uint32_t accentArgb) noexcept {
 }
 
 void DrawUtf8Text(ID2D1DeviceContext* ctx, IDWriteTextFormat* fmt, const std::string& utf8,
-                  const D2D1_RECT_F& rc, ID2D1Brush* br, DWRITE_TEXT_ALIGNMENT align) noexcept {
+                  const D2D1_RECT_F& rc, ID2D1Brush* br, DWRITE_TEXT_ALIGNMENT align,
+                  DWRITE_PARAGRAPH_ALIGNMENT valign = DWRITE_PARAGRAPH_ALIGNMENT_NEAR) noexcept {
     if (!ctx || !fmt || utf8.empty() || !br) return;
     wchar_t wbuf[256]{};
     if (!json::Utf8ToWide(utf8.c_str(), utf8.size(), wbuf, _countof(wbuf))) return;
     fmt->SetTextAlignment(align);
+    fmt->SetParagraphAlignment(valign);
     ctx->DrawTextW(wbuf, static_cast<UINT32>(std::wcslen(wbuf)), fmt, rc, br);
+    if (valign != DWRITE_PARAGRAPH_ALIGNMENT_NEAR) {
+        fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    }
 }
 
 void RenderNodeRecursive(
@@ -102,7 +107,7 @@ void RenderNodeRecursive(
         ctx->CreateSolidColorBrush(tokens::ArgbToD2D(c), &br);
         D2D1_ROUNDED_RECT rr{ rc, 6.0f, 6.0f };
         ctx->FillRoundedRectangle(rr, bg.Get());
-        DrawUtf8Text(ctx, fSmall, node.text, rc, br.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
+        DrawUtf8Text(ctx, fSmall, node.text, rc, br.Get(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         return;
     }
 
@@ -112,7 +117,7 @@ void RenderNodeRecursive(
         ctx->FillRoundedRectangle(D2D1::RoundedRect(rc, 8.0f, 8.0f), br.Get());
         ComPtr<ID2D1SolidColorBrush> txtBr;
         ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kTextPrimary), &txtBr);
-        DrawUtf8Text(ctx, fSmall, node.text, rc, txtBr.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
+        DrawUtf8Text(ctx, fSmall, node.text, rc, txtBr.Get(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         if (outHits && !node.id.empty()) {
             outHits->push_back(MagicHitTarget{ node.id, rc });
         }

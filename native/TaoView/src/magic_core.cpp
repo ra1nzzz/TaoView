@@ -598,6 +598,7 @@ MagicOutcome MagicWidgetService::RemoveWidget(const std::string& widgetId) noexc
 
 int MagicWidgetService::SelfHealOrphanDesktopCards(const wchar_t* configDir) noexcept {
     if (!configDir || !*configDir) return 0;
+    EnterCriticalSection(&m_cs);
     wchar_t cfgPath[MAX_PATH]{};
     std::swprintf(cfgPath, _countof(cfgPath), L"%s\\config.json", configDir);
     json::JsonValue doc;
@@ -657,6 +658,7 @@ int MagicWidgetService::SelfHealOrphanDesktopCards(const wchar_t* configDir) noe
     if (healed > 0) {
         json::WriteJsonFileAtomic(cfgPath, doc, 2);
     }
+    LeaveCriticalSection(&m_cs);
     return healed;
 }
 
@@ -699,6 +701,20 @@ bool MagicWidgetService::RetryTrippedWidget(const std::string& widgetId) noexcep
     EnterCriticalSection(&m_cs);
     auto* r = FindById(widgetId);
     if (!r) { LeaveCriticalSection(&m_cs); return false; }
+    r->health = MagicHealth::Healthy;
+    r->faultCountInWindow = 0;
+    r->firstFaultTickMs = 0;
+    r->meta.trippedDigest.clear();
+    r->meta.trippedReason.clear();
+    SaveWidgetBundle(*r);
+    LeaveCriticalSection(&m_cs);
+    return true;
+}
+
+bool MagicWidgetService::RetryIfTripped(const std::string& widgetId) noexcept {
+    EnterCriticalSection(&m_cs);
+    auto* r = FindById(widgetId);
+    if (!r || r->health != MagicHealth::Tripped) { LeaveCriticalSection(&m_cs); return false; }
     r->health = MagicHealth::Healthy;
     r->faultCountInWindow = 0;
     r->firstFaultTickMs = 0;

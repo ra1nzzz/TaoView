@@ -269,7 +269,7 @@ bool WallpaperWindow::PresentBgraBuffer(const uint32_t* pixels, int w, int h) no
         if (SUCCEEDED(m_swap->GetBuffer(0, IID_PPV_ARGS(&back))) && back) {
             UpdateVisualScale(w, h);
             m_ctx->UpdateSubresource(back.Get(), 0, nullptr, pixels, static_cast<UINT>(w * 4), 0);
-            HRESULT hr = m_swap->Present(1, 0);
+            HRESULT hr = m_swap->Present(0, 0);
             m_dcompDev->Commit();
             if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
                 HandleDeviceLostOrFallback();
@@ -467,7 +467,7 @@ void WallpaperWindow::RenderTick() noexcept {
         ID3D11Buffer* cbs[] = { m_cb.Get() };
         m_ctx->PSSetConstantBuffers(0, 1, cbs);
         m_ctx->Draw(3, 0);
-        HRESULT hr = m_swap->Present(1, 0);
+        HRESULT hr = m_swap->Present(0, 0);
         if (m_dcompDev) m_dcompDev->Commit();
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
             HandleDeviceLostOrFallback();
@@ -486,6 +486,13 @@ void WallpaperWindow::RenderTick() noexcept {
             mx, my, m_cfg.wallpaperCursorInteractive);
         PresentBgraBuffer(m_cpuPixels, m_cpuW, m_cpuH);
     }
+}
+
+void WallpaperWindow::ReattachAndRefresh() noexcept {
+    if (!m_hwnd) return;
+    UpdatePrimaryMonitorBounds();
+    AttachBehindDesktopIcons();
+    RenderTick();
 }
 
 void WallpaperWindow::Destroy() noexcept {

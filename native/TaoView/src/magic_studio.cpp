@@ -1,6 +1,7 @@
 #include "magic_studio.h"
 #include "config.h"
 #include "json_value.h"
+#include <dwmapi.h>
 #include <cstdio>
 
 namespace tao::magic {
@@ -82,6 +83,8 @@ bool MagicStudioWindow::ShowOrFocus(HINSTANCE hInst, MagicWidgetService* svc, Ma
     wc.hInstance = hInst;
     wc.lpszClassName = L"TaoViewMagicStudio";
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(101));
+    wc.hIconSm = wc.hIcon;
     RegisterClassExW(&wc);
 
     m_dpiScale = static_cast<float>(GetDpiForSystem()) / 96.0f;
@@ -110,6 +113,9 @@ bool MagicStudioWindow::ShowOrFocus(HINSTANCE hInst, MagicWidgetService* svc, Ma
         winX, winY, winW, winH,
         nullptr, nullptr, hInst, this);
     if (!m_hwnd) return false;
+
+    BOOL darkMode = TRUE;
+    DwmSetWindowAttribute(m_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &darkMode, sizeof(darkMode));
 
     CreateControls();
     RefreshInstalledList();
@@ -152,21 +158,31 @@ void MagicStudioWindow::CreateControls() noexcept {
 void MagicStudioWindow::RefreshInstalledList() noexcept {
     if (!m_lstInstalled || !m_svc) return;
     SendMessageW(m_lstInstalled, LB_RESETCONTENT, 0, 0);
-    for (const auto& rec : m_svc->Records()) {
+    m_displayedIds.clear();
+    auto summaries = m_svc->SnapshotSummaries();
+    for (const auto& rec : summaries) {
         wchar_t titleW[128]{};
-        json::Utf8ToWide(rec.plan.title.c_str(), rec.plan.title.size(), titleW, _countof(titleW));
+        json::Utf8ToWide(rec.title.c_str(), rec.title.size(), titleW, _countof(titleW));
         const wchar_t* tag = (rec.health == MagicHealth::Tripped) ? L" [已熔断]" : L"";
         wchar_t row[160];
         std::swprintf(row, _countof(row), L"%s%s", titleW, tag);
         SendMessageW(m_lstInstalled, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row));
+        m_displayedIds.push_back(rec.id);
     }
 }
 
 void MagicStudioWindow::LoadBuiltinTemplate(int idx) noexcept {
     if (!m_edtManifest) return;
     const char* tpl = (idx == 1) ? kTemplateWater : kTemplatePomodoro;
+    // Win32 multiline EDIT controls require CRLF (\r\n) line breaks
+    std::string crlf;
+    crlf.reserve(std::strlen(tpl) + 64);
+    for (const char* p = tpl; *p; ++p) {
+        if (*p == '\n') crlf += "\r\n";
+        else if (*p != '\r') crlf.push_back(*p);
+    }
     wchar_t wbuf[8192]{};
-    if (json::Utf8ToWide(tpl, std::strlen(tpl), wbuf, _countof(wbuf))) {
+    if (json::Utf8ToWide(crlf.c_str(), crlf.size(), wbuf, _countof(wbuf))) {
         SetWindowTextW(m_edtManifest, wbuf);
     }
 }
@@ -252,8 +268,8 @@ LRESULT CALLBACK MagicStudioWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPAR
             self->InstallCurrentManifest();
         } else if (id == kIdBtnDelete && self->m_svc) {
             int sel = static_cast<int>(SendMessageW(self->m_lstInstalled, LB_GETCURSEL, 0, 0));
-            if (sel >= 0 && static_cast<size_t>(sel) < self->m_svc->Records().size()) {
-                std::string wid = self->m_svc->Records()[static_cast<size_t>(sel)].plan.widgetId;
+            if (sel >= 0 && static_cast<size_t>(sel) < self->m_displayedIds.size()) {
+                std::string wid = self->m_displayedIds[static_cast<size_t>(sel)];
                 self->m_svc->RemoveWidget(wid);
                 self->RefreshInstalledList();
                 SetWindowTextW(self->m_lblStatus, L"已移除选中的 Magic 组件。");
@@ -261,8 +277,8 @@ LRESULT CALLBACK MagicStudioWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPAR
             }
         } else if (id == kIdBtnRetry && self->m_svc) {
             int sel = static_cast<int>(SendMessageW(self->m_lstInstalled, LB_GETCURSEL, 0, 0));
-            if (sel >= 0 && static_cast<size_t>(sel) < self->m_svc->Records().size()) {
-                std::string wid = self->m_svc->Records()[static_cast<size_t>(sel)].plan.widgetId;
+            if (sel >= 0 && static_cast<size_t>(sel) < self->m_displayedIds.size()) {
+                std::string wid = self->m_displayedIds[static_cast<size_t>(sel)];
                 self->m_svc->RetryTrippedWidget(wid);
                 self->RefreshInstalledList();
                 SetWindowTextW(self->m_lblStatus, L"已重置熔断状态。");

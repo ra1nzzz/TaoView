@@ -36,6 +36,7 @@ private:
     HWND m_cmbTemplate = nullptr;
     HWND m_edtManifest = nullptr;
     HWND m_lblStatus = nullptr;
+    std::vector<std::string> m_displayedIds;
 };
 
 } // namespace tao::magic

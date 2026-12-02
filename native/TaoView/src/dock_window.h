@@ -71,6 +71,9 @@ private:
     void HandleSlotMiddleClick(int slotIdx) noexcept;
     void HandleSlotRightClick(int slotIdx) noexcept;
     void HandleDroppedFiles(HDROP hDrop) noexcept;
+    bool IsDipPointInActivePill(float dipX, float dipY) const noexcept;
+    void UpdateHitRegion(bool expandedForHover) noexcept;
+    void UpdateAutoHidePoll() noexcept;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> ExtractIconBitmap(
         const DockItem& item, ID2D1DeviceContext* ctx,
         D2D1_RECT_F* outSrcRect, bool* outHasSrcRect) noexcept;
@@ -102,6 +105,8 @@ private:
     int m_itemCount = 0;
 
     bool m_hovering = false;
+    bool m_autoHidden = false;
+    bool m_regionExpanded = false;
     float m_hoverDipX = -1.0f;
     int m_hoveredSlot = -1;
     int m_winW = 680;

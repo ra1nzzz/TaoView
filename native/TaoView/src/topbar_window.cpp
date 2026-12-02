@@ -24,6 +24,9 @@ void TopBarWindow::OnPopupAction(void* ctx, int actionId) noexcept {
     if (!self) return;
     if (actionId == 1 && self->m_notifyHwnd) {
         PostMessageW(self->m_notifyHwnd, gfx::kMsgGraphicsDeviceLost + 1, 0, 0);
+    } else if (actionId == 2) {
+        self->SampleHardwareStatus();
+        if (!self->m_fullscreenYielded) self->Render();
     }
 }
 
@@ -135,7 +138,9 @@ void TopBarWindow::UpdateForegroundAndClearance() noexcept {
         if (!imeSnap.activeBadge.empty()) m_imeBadge = imeSnap.activeBadge;
 
         if (m_cfg.topBarEnabled && m_cfg.topBarReserveWorkArea && !full) {
-            AppBarHelper::EnsureForegroundWindowClearsTopBar(m_hwnd, m_monTop + m_winH);
+            RECT wr{};
+            int clearY = (m_hwnd && GetWindowRect(m_hwnd, &wr)) ? wr.bottom : (m_monTop + m_winH);
+            AppBarHelper::EnsureForegroundWindowClearsTopBar(m_hwnd, clearY);
         }
     }
     if (!full) Render();
@@ -343,8 +348,19 @@ bool TopBarWindow::RecreateSurface(gfx::SharedGfxDevice* shared) noexcept {
         shared->dwriteFactory->CreateTextFormat(
             L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"zh-CN", &m_fontBold);
-        if (m_font) m_font->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        if (m_fontBold) m_fontBold->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        if (m_font) {
+            m_font->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            m_font->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            ComPtr<IDWriteInlineObject> ellip;
+            if (SUCCEEDED(shared->dwriteFactory->CreateEllipsisTrimmingSign(m_font.Get(), &ellip)) && ellip) {
+                DWRITE_TRIMMING tr{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
+                m_font->SetTrimming(&tr, ellip.Get());
+            }
+        }
+        if (m_fontBold) {
+            m_fontBold->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            m_fontBold->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
     }
     m_popup.RecreateSurface(shared);
     if (!m_surface.Create(shared, m_hwnd, m_winW, m_winH, m_dpiScale)) return false;
@@ -492,8 +508,15 @@ LRESULT CALLBACK TopBarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     if (msg == WM_LBUTTONUP) {
         float dipX = static_cast<float>(static_cast<short>(LOWORD(lp))) / self->m_dpiScale;
         TopBarSegment seg = self->HitTestSegment(dipX);
-        int anchorX = self->m_monLeft + static_cast<int>(self->GetSegmentCenterX(seg) * self->m_dpiScale);
-        int anchorY = self->m_monTop + self->m_winH;
+        RECT wr{};
+        int baseLeft = self->m_monLeft;
+        int baseBottom = self->m_monTop + self->m_winH;
+        if (GetWindowRect(hwnd, &wr)) {
+            baseLeft = wr.left;
+            baseBottom = wr.bottom;
+        }
+        int anchorX = baseLeft + static_cast<int>(self->GetSegmentCenterX(seg) * self->m_dpiScale);
+        int anchorY = baseBottom;
 
         switch (seg) {
         case TopBarSegment::Brand:
