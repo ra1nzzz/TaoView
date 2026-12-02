@@ -1018,8 +1018,7 @@ public partial class WidgetsWindow : Window
             BorderBrush = isSelected ? TileSelectedBorder : Brushes.Transparent,
             BorderThickness = new Thickness(1),
             Padding = new Thickness(6, 10, 6, 4),
-            Cursor = Cursors.Hand,
-            ToolTip = item.FullPath
+            Cursor = Cursors.Hand
         };
 
         var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
@@ -1858,8 +1857,7 @@ public partial class WidgetsWindow : Window
                 Margin = new Thickness(2),
                 CornerRadius = new CornerRadius(8),
                 Background = Brushes.Transparent,
-                Cursor = Cursors.Hand,
-                ToolTip = f.FullPath
+                Cursor = Cursors.Hand
             };
             var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
             var src = f.Icon ?? _services.Windows.GetIconForPath(f.FullPath, 64);
