@@ -365,8 +365,7 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
                 if (hwnd != 0)
                 {
                     _workerW.AttachWallpaperWindow(hwnd, _primaryDisplay);
-                    _wallpaperWindow.RepaintNow();
-                    _wallpaperWindow.WriteWallpaperDiag(_workerW.AttachedMode);
+                    _wallpaperWindow.OnHostAttached(_workerW.AttachedMode);
                 }
             }
 
@@ -819,8 +818,7 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         if (!_wallpaperWindow.IsUsingVideoSurface && _wallpaperWindow.NativeHostHwnd != 0)
         {
             _workerW.AttachWallpaperWindow(_wallpaperWindow.NativeHostHwnd, _primaryDisplay);
-            _wallpaperWindow.RepaintNow();
-            _wallpaperWindow.WriteWallpaperDiag(_workerW.AttachedMode);
+            _wallpaperWindow.OnHostAttached(_workerW.AttachedMode);
             BroadcastStatus();
         }
         BroadcastWallpaperState();

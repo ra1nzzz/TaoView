@@ -130,8 +130,26 @@ public partial class WallpaperWindow : Window
     public void StartNativeHost(DisplayInfo display)
     {
         if (_isDisposed) return;
+        string? mediaPath = _lastState.CustomMediaPath;
+        bool isVideo = !string.IsNullOrWhiteSpace(mediaPath) &&
+                       File.Exists(mediaPath) &&
+                       VideoExtensions.Contains(Path.GetExtension(mediaPath));
+        if (isVideo)
+        {
+            ApplyWallpaperModeAndRender();
+            return;
+        }
         _nativeHost.Create(display);
+    }
+
+    public void OnHostAttached(string attachMode)
+    {
+        _attachMode = attachMode;
+        if (_isDisposed || _isLoadedVideo) return;
+        _nativeHost.RebindCompositionTarget();
         ApplyWallpaperModeAndRender();
+        WriteWallpaperDiag(attachMode);
+        SyncRenderLoop();
     }
 
     public void UpdateNativeBounds(DisplayInfo display)
@@ -170,6 +188,9 @@ public partial class WallpaperWindow : Window
             string line =
                 $"Timestamp={DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}\r\n" +
                 $"Mode={attachMode}\r\n" +
+                $"Presenter={_nativeHost.PresenterMode}\r\n" +
+                $"DCompActive={_nativeHost.IsDirectCompositionActive}\r\n" +
+                $"DCompHr=0x{_nativeHost.LastDCompHr:X8}\r\n" +
                 $"Video={_isLoadedVideo}\r\n" +
                 $"Hwnd=0x{hwnd:X}\r\n" +
                 $"Parent=0x{parent:X}\r\n" +
@@ -383,9 +404,9 @@ public partial class WallpaperWindow : Window
             bmp.EndInit();
             bmp.Freeze();
 
-            BitmapSource bgra = bmp.Format == PixelFormats.Bgra32
+            BitmapSource bgra = bmp.Format == PixelFormats.Pbgra32
                 ? bmp
-                : new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0.0);
+                : new FormatConvertedBitmap(bmp, PixelFormats.Pbgra32, null, 0.0);
             int w = bgra.PixelWidth;
             int h = bgra.PixelHeight;
             if (w <= 0 || h <= 0) return;
