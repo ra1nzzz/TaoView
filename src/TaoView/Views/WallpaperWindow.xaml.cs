@@ -1,27 +1,26 @@
 using System.Diagnostics;
 using System.IO;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using TaoView.Controls;
 using TaoView.Models;
 using TaoView.Native;
 using TaoView.Services;
 using Color = System.Windows.Media.Color;
 using Path = System.IO.Path;
-using Point = System.Windows.Point;
 
 namespace TaoView.Views;
 
 /// <summary>
 /// Zero-WebView2 native dynamic wallpaper host attached behind desktop icons via WorkerWHelper:
-/// - Automatically detects hardware GPU vs No-GPU / VM / RDP:
-///   - Hardware GPU: one-time in-memory compiled HLSL ps_3_0 OrbitWaveGpuEffect (~0% CPU).
-///   - No-GPU / VM / RDP: dual-rate SIMD AVX2/SSE2 pure-CPU OrbitWaveCpuRenderer + locked WriteableBitmap (<0.5ms @ 1080p).
-/// - Custom image / video media: native WPF Image + MediaFoundation MediaElement (0 Chromium processes).
-/// - Strictly 0% CPU when paused, fullscreen occluded, or static image active.
+/// - Orbit Wave & static photos render directly into a pure Win32 child HWND (NativeWallpaperHost + StretchDIBits)
+///   powered by SIMD AVX2/SSE2 OrbitWaveCpuRenderer so Win11 Build 26200 Progman (WS_EX_NOREDIRECTIONBITMAP) always displays cleanly.
+/// - Custom video media (.mp4/.mkv/.webm/etc.) falls back to the WPF MediaFoundation MediaElement window.
+/// - Strictly 0% CPU when paused, fullscreen/maximized occluded, or static photo active.
 /// </summary>
 public partial class WallpaperWindow : Window
 {
@@ -33,34 +32,48 @@ public partial class WallpaperWindow : Window
     private readonly ITaoViewServices _services;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly OrbitWaveCpuRenderer _cpuRenderer = new();
-    private bool _useCpuPipeline;
-    private OrbitWaveGpuEffect? _gpuEffect;
-    private WriteableBitmap? _cpuBitmap;
+    private readonly NativeWallpaperHost _nativeHost = new();
+    private readonly DispatcherTimer _frameTimer;
+
+    private uint[]? _cpuPixels;
     private int _cpuSurfaceW;
     private int _cpuSurfaceH;
 
-    private WallpaperRuntimeState _lastState;
-    private bool _isDisposed;
-    private bool _isLoopHooked;
-    private double _simTime;
-    private double _lastTickSec;
-    private double _lastPresentSec = -10.0;
-    private float _pointerX = 0.5f;
-    private float _pointerY = 0.5f;
+    private uint[]? _photoPixels;
+    private int _photoW;
+    private int _photoH;
     private string? _loadedMediaPath;
     private bool _isLoadedVideo;
+
+    private WallpaperRuntimeState _lastState;
+    private string _attachMode = "Idle";
+    private int _lastMaxBlue;
+    private bool _diagWrittenOnce;
+    private bool _isDisposed;
+    private double _simTime;
+    private double _lastTickSec;
+    private float _pointerX = 0.5f;
+    private float _pointerY = 0.5f;
+
+    public nint NativeHostHwnd => _nativeHost.Handle;
+    public bool IsUsingVideoSurface => _isLoadedVideo;
+
+    [DllImport("user32.dll")]
+    private static extern nint GetParent(nint hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(nint hWnd, out RECT lpRect);
 
     public WallpaperWindow(ITaoViewServices services)
     {
         _services = services;
         InitializeComponent();
 
-        // Always render Orbit Wave via SIMD AVX2/SSE2 WriteableBitmap pipeline on desktop WallpaperWindow:
-        // WPF ps_3_0 ShaderEffect (SW_PS3=False) renders pure black (0,0,0) on Win11 Progman WS_EX_NOREDIRECTIONBITMAP layered children.
-        _useCpuPipeline = true;
-
-        RenderOptions.SetBitmapScalingMode(CpuBitmapSurface, BitmapScalingMode.Linear);
-        RenderOptions.SetBitmapScalingMode(CustomPhotoSurface, BitmapScalingMode.HighQuality);
+        _frameTimer = new DispatcherTimer(DispatcherPriority.Render)
+        {
+            Interval = TimeSpan.FromMilliseconds(33)
+        };
+        _frameTimer.Tick += OnFrameTick;
 
         CustomVideoSurface.MediaEnded += (_, _) =>
         {
@@ -98,59 +111,9 @@ public partial class WallpaperWindow : Window
         _services.Shell.WallpaperCursorMoved += OnWallpaperCursorMoved;
         _services.Shell.PrimaryDisplayChanged += OnPrimaryDisplayChanged;
         _services.Config.ConfigChanged += OnConfigChanged;
-
-        Loaded += (_, _) => ApplyWallpaperModeAndRender();
-        IsVisibleChanged += (_, _) => SyncRenderLoop();
-        Microsoft.Win32.SystemEvents.SessionSwitch += OnSystemSessionOrDisplayChanged;
-        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnSystemSessionOrDisplayChanged;
     }
 
-    private void OnSystemSessionOrDisplayChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(() =>
-    {
-        if (_isDisposed) return;
-        _useCpuPipeline = true;
-        ApplyWallpaperModeAndRender();
-    });
-
-    protected override void OnSourceInitialized(EventArgs e)
-    {
-        var hwnd = DwmGlassHelper.GetHwnd(this);
-        DwmGlassHelper.SetToolWindow(hwnd, noActivate: true, clickThrough: true);
-        base.OnSourceInitialized(e);
-    }
-
-    protected override void OnClosed(EventArgs e)
-    {
-        _isDisposed = true;
-        DetachRenderLoop();
-        Microsoft.Win32.SystemEvents.SessionSwitch -= OnSystemSessionOrDisplayChanged;
-        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnSystemSessionOrDisplayChanged;
-        _services.Shell.WallpaperStateChanged -= OnWallpaperStateChanged;
-        _services.Shell.WallpaperCursorMoved -= OnWallpaperCursorMoved;
-        _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
-        _services.Config.ConfigChanged -= OnConfigChanged;
-
-        try
-        {
-            CustomVideoSurface.Stop();
-            CustomVideoSurface.Source = null;
-        }
-        catch { }
-
-        GpuShaderQuad.Effect = null;
-        _gpuEffect = null;
-        CpuBitmapSurface.Source = null;
-        _cpuBitmap = null;
-        CustomPhotoSurface.Source = null;
-        base.OnClosed(e);
-    }
-
-    private void OnPrimaryDisplayChanged(DisplayInfo info)
-    {
-        // Bounds are owned by ShellCoordinator + WorkerWHelper.UpdateBounds (child coords under Progman/WorkerW).
-    }
-
-    private void ApplyDisplayBounds(DisplayInfo display)
+    public void ApplyDisplayBounds(DisplayInfo display)
     {
         var bounds = display.BoundsDip;
         if (bounds.Width <= 0 || bounds.Height <= 0)
@@ -164,8 +127,114 @@ public partial class WallpaperWindow : Window
         Height = bounds.Height;
     }
 
+    public void StartNativeHost(DisplayInfo display)
+    {
+        if (_isDisposed) return;
+        _nativeHost.Create(display);
+        ApplyWallpaperModeAndRender();
+    }
+
+    public void UpdateNativeBounds(DisplayInfo display)
+    {
+        if (_isDisposed) return;
+        if (_isLoadedVideo)
+        {
+            ApplyDisplayBounds(display);
+        }
+        else
+        {
+            _nativeHost.UpdateBounds(display);
+            _nativeHost.Repaint();
+        }
+    }
+
+    public void RepaintNow()
+    {
+        if (_isDisposed || _isLoadedVideo) return;
+        _nativeHost.Repaint();
+    }
+
+    public void WriteWallpaperDiag(string attachMode)
+    {
+        _attachMode = attachMode;
+        try
+        {
+            string dir = _services.Config.DataDirectory;
+            Directory.CreateDirectory(dir);
+            string diagPath = Path.Combine(dir, "wallpaper-diag.txt");
+            nint hwnd = _isLoadedVideo ? DwmGlassHelper.GetHwnd(this) : _nativeHost.Handle;
+            nint parent = hwnd != 0 ? GetParent(hwnd) : 0;
+            bool vis = _isLoadedVideo ? IsVisible : _nativeHost.IsVisible;
+            RECT r = default;
+            if (hwnd != 0) GetWindowRect(hwnd, out r);
+            string line =
+                $"Timestamp={DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}\r\n" +
+                $"Mode={attachMode}\r\n" +
+                $"Video={_isLoadedVideo}\r\n" +
+                $"Hwnd=0x{hwnd:X}\r\n" +
+                $"Parent=0x{parent:X}\r\n" +
+                $"Visible={vis}\r\n" +
+                $"Rect={r.Left},{r.Top},{r.Width}x{r.Height}\r\n" +
+                $"Frames={_nativeHost.PresentedFrameCount}\r\n" +
+                $"CpuSurface={_cpuSurfaceW}x{_cpuSurfaceH}\r\n" +
+                $"MaxBlue={_lastMaxBlue}\r\n" +
+                $"Paused={_lastState.IsPaused}\r\n" +
+                $"Visibility={_lastState.Visibility:F2}\r\n";
+            File.WriteAllText(diagPath, line);
+            _diagWrittenOnce = true;
+        }
+        catch { }
+    }
+
+    public void DestroyAll()
+    {
+        if (_isDisposed) return;
+        _isDisposed = true;
+        DetachRenderLoop();
+        StopCustomVideo();
+        _services.Shell.WallpaperStateChanged -= OnWallpaperStateChanged;
+        _services.Shell.WallpaperCursorMoved -= OnWallpaperCursorMoved;
+        _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
+        _services.Config.ConfigChanged -= OnConfigChanged;
+        _nativeHost.Dispose();
+        _cpuPixels = null;
+        _photoPixels = null;
+        try { Close(); } catch { }
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        var hwnd = DwmGlassHelper.GetHwnd(this);
+        DwmGlassHelper.SetToolWindow(hwnd, noActivate: true, clickThrough: true);
+        base.OnSourceInitialized(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        if (!_isDisposed)
+        {
+            _isDisposed = true;
+            DetachRenderLoop();
+            StopCustomVideo();
+            _services.Shell.WallpaperStateChanged -= OnWallpaperStateChanged;
+            _services.Shell.WallpaperCursorMoved -= OnWallpaperCursorMoved;
+            _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
+            _services.Config.ConfigChanged -= OnConfigChanged;
+            _nativeHost.Dispose();
+            _cpuPixels = null;
+            _photoPixels = null;
+        }
+        base.OnClosed(e);
+    }
+
+    private void OnPrimaryDisplayChanged(DisplayInfo info)
+    {
+        UpdateNativeBounds(info);
+    }
+
     private void OnConfigChanged(TaoViewConfig cfg) => Dispatcher.BeginInvoke(() =>
     {
+        if (_isDisposed) return;
         var wp = cfg.Wallpaper;
         _lastState = new WallpaperRuntimeState
         {
@@ -189,6 +258,7 @@ public partial class WallpaperWindow : Window
 
     private void OnWallpaperStateChanged(WallpaperRuntimeState state) => Dispatcher.BeginInvoke(() =>
     {
+        if (_isDisposed) return;
         _lastState = state;
         ApplyWallpaperModeAndRender();
     });
@@ -204,18 +274,20 @@ public partial class WallpaperWindow : Window
     {
         if (_isDisposed) return;
 
+        bool wasVideo = _isLoadedVideo;
         string? mediaPath = _lastState.CustomMediaPath;
         bool hasCustomMedia = !string.IsNullOrWhiteSpace(mediaPath) && File.Exists(mediaPath);
 
         if (hasCustomMedia)
         {
-            GpuShaderQuad.Visibility = Visibility.Collapsed;
-            CpuBitmapSurface.Visibility = Visibility.Collapsed;
-            DetachRenderLoop();
-
             bool isVideo = VideoExtensions.Contains(Path.GetExtension(mediaPath!));
             if (isVideo)
             {
+                DetachRenderLoop();
+                _nativeHost.Hide();
+
+                GpuShaderQuad.Visibility = Visibility.Collapsed;
+                CpuBitmapSurface.Visibility = Visibility.Collapsed;
                 CustomPhotoSurface.Visibility = Visibility.Collapsed;
                 CustomPhotoSurface.Source = null;
                 CustomVideoSurface.Visibility = Visibility.Visible;
@@ -231,69 +303,106 @@ public partial class WallpaperWindow : Window
                     catch { }
                 }
 
+                if (!IsVisible)
+                {
+                    ApplyDisplayBounds(_services.Shell.PrimaryDisplay);
+                    Show();
+                }
+
+                CustomVideoSurface.Opacity = Math.Clamp(_lastState.Brightness * _lastState.Visibility, 0.0, 1.0);
                 try
                 {
                     if (_lastState.IsPaused) CustomVideoSurface.Pause();
                     else CustomVideoSurface.Play();
                 }
                 catch { }
-            }
-            else
-            {
-                StopCustomVideo();
-                CustomVideoSurface.Visibility = Visibility.Collapsed;
-                CustomPhotoSurface.Visibility = Visibility.Visible;
 
-                if (!string.Equals(_loadedMediaPath, mediaPath, StringComparison.OrdinalIgnoreCase) || _isLoadedVideo)
+                if (!wasVideo)
                 {
-                    _loadedMediaPath = mediaPath;
-                    _isLoadedVideo = false;
-                    try
-                    {
-                        var bmp = new BitmapImage();
-                        bmp.BeginInit();
-                        bmp.CacheOption = BitmapCacheOption.OnLoad;
-                        bmp.UriSource = new Uri(mediaPath!);
-                        bmp.EndInit();
-                        bmp.Freeze();
-                        CustomPhotoSurface.Source = bmp;
-                    }
-                    catch
-                    {
-                        CustomPhotoSurface.Source = null;
-                    }
+                    Dispatcher.BeginInvoke(() => _services.Shell.ReattachDesktopLayers());
                 }
+                return;
             }
 
-            CustomPhotoSurface.Opacity = Math.Clamp(_lastState.Brightness * _lastState.Visibility, 0.0, 1.0);
-            CustomVideoSurface.Opacity = Math.Clamp(_lastState.Brightness * _lastState.Visibility, 0.0, 1.0);
+            // Custom static photo decoded into BGRA32 and presented via NativeWallpaperHost (0% idle CPU)
+            DetachRenderLoop();
+            StopCustomVideo();
+            if (IsVisible) Hide();
+
+            if (!string.Equals(_loadedMediaPath, mediaPath, StringComparison.OrdinalIgnoreCase) || _photoPixels is null)
+            {
+                _loadedMediaPath = mediaPath;
+                LoadCustomPhotoPixels(mediaPath!);
+            }
+
+            if (_photoPixels is not null && _photoW > 0 && _photoH > 0)
+            {
+                _nativeHost.Create(_services.Shell.PrimaryDisplay);
+                _nativeHost.Show();
+                _nativeHost.PresentBgra32(_photoPixels, _photoW, _photoH, highQualityStretch: true);
+            }
+
+            if (wasVideo)
+            {
+                Dispatcher.BeginInvoke(() => _services.Shell.ReattachDesktopLayers());
+            }
             return;
         }
 
-        // Native Shader / CPU Orbit Wave mode
+        // Orbit Wave SIMD CPU mode on pure Win32 NativeWallpaperHost
         StopCustomVideo();
-        CustomPhotoSurface.Visibility = Visibility.Collapsed;
-        CustomPhotoSurface.Source = null;
-        CustomVideoSurface.Visibility = Visibility.Collapsed;
+        _photoPixels = null;
+        _photoW = 0;
+        _photoH = 0;
         _loadedMediaPath = null;
+        if (IsVisible) Hide();
 
-        if (!_useCpuPipeline && _gpuEffect != null)
-        {
-            CpuBitmapSurface.Visibility = Visibility.Collapsed;
-            GpuShaderQuad.Effect = _gpuEffect;
-            GpuShaderQuad.Visibility = Visibility.Visible;
-            RenderGpuFrame();
-        }
-        else
-        {
-            GpuShaderQuad.Visibility = Visibility.Collapsed;
-            GpuShaderQuad.Effect = null;
-            EnsureCpuWriteableBitmap();
-            CpuBitmapSurface.Visibility = Visibility.Visible;
-            RenderCpuFrame();
-        }
-
+        _nativeHost.Create(_services.Shell.PrimaryDisplay);
+        _nativeHost.Show();
+        RenderCpuFrame();
         SyncRenderLoop();
+
+        if (wasVideo)
+        {
+            Dispatcher.BeginInvoke(() => _services.Shell.ReattachDesktopLayers());
+        }
+        else if (!_diagWrittenOnce)
+        {
+            WriteWallpaperDiag(_attachMode);
+        }
+    }
+
+    private void LoadCustomPhotoPixels(string mediaPath)
+    {
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.UriSource = new Uri(mediaPath);
+            bmp.EndInit();
+            bmp.Freeze();
+
+            BitmapSource bgra = bmp.Format == PixelFormats.Bgra32
+                ? bmp
+                : new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0.0);
+            int w = bgra.PixelWidth;
+            int h = bgra.PixelHeight;
+            if (w <= 0 || h <= 0) return;
+
+            var buf = new uint[w * h];
+            int stride = w * 4;
+            bgra.CopyPixels(buf, stride, 0);
+            _photoPixels = buf;
+            _photoW = w;
+            _photoH = h;
+        }
+        catch
+        {
+            _photoPixels = null;
+            _photoW = 0;
+            _photoH = 0;
+        }
     }
 
     private void StopCustomVideo()
@@ -310,19 +419,23 @@ public partial class WallpaperWindow : Window
 
     private void SyncRenderLoop()
     {
+        int fpsLimit = Math.Clamp(_lastState.FpsLimit, 15, 60);
+        int intervalMs = Math.Max(16, (int)Math.Round(1000.0 / fpsLimit));
+        _frameTimer.Interval = TimeSpan.FromMilliseconds(intervalMs);
+
         bool needAnim = !_isDisposed &&
-                        IsVisible &&
+                        !_isLoadedVideo &&
                         string.IsNullOrWhiteSpace(_loadedMediaPath) &&
+                        _nativeHost.IsVisible &&
                         !_lastState.IsPaused &&
                         _lastState.Visibility > 0.005;
 
-        if (needAnim && !_isLoopHooked)
+        if (needAnim && !_frameTimer.IsEnabled)
         {
-            _isLoopHooked = true;
             _lastTickSec = _clock.Elapsed.TotalSeconds;
-            CompositionTarget.Rendering += OnFrameTick;
+            _frameTimer.Start();
         }
-        else if (!needAnim && _isLoopHooked)
+        else if (!needAnim && _frameTimer.IsEnabled)
         {
             DetachRenderLoop();
         }
@@ -330,62 +443,30 @@ public partial class WallpaperWindow : Window
 
     private void DetachRenderLoop()
     {
-        if (!_isLoopHooked) return;
-        _isLoopHooked = false;
-        CompositionTarget.Rendering -= OnFrameTick;
+        if (_frameTimer.IsEnabled)
+        {
+            _frameTimer.Stop();
+        }
     }
 
     private void OnFrameTick(object? sender, EventArgs e)
     {
-        if (_isDisposed || !IsVisible || _lastState.IsPaused || _lastState.Visibility <= 0.005)
+        if (_isDisposed || _isLoadedVideo || !_nativeHost.IsVisible || _lastState.IsPaused || _lastState.Visibility <= 0.005)
         {
             DetachRenderLoop();
             return;
         }
 
         double now = _clock.Elapsed.TotalSeconds;
-        int fpsLimit = Math.Clamp(_lastState.FpsLimit, 15, 120);
-        double minFrameInterval = 1.0 / fpsLimit;
-        if (now - _lastPresentSec < minFrameInterval * 0.85)
-        {
-            return;
-        }
-
         double dt = Math.Clamp(now - _lastTickSec, 0.001, 0.15);
         _lastTickSec = now;
-        _lastPresentSec = now;
 
         double speed = Math.Clamp(_lastState.Speed, 0.1, 2.5);
         _simTime += dt * speed;
-
-        if (!_useCpuPipeline && _gpuEffect != null)
-        {
-            RenderGpuFrame();
-        }
-        else
-        {
-            RenderCpuFrame();
-        }
+        RenderCpuFrame();
     }
 
-    private void RenderGpuFrame()
-    {
-        if (_gpuEffect == null) return;
-        var tokens = _lastState.ThemeTokens;
-        float bLin = (float)Math.Clamp(_lastState.Brightness / 1.5, 0.0, 1.0);
-        float vLin = (float)Math.Clamp(_lastState.Visibility, 0.0, 1.0);
-        float pFlag = _lastState.InteractiveMouse ? 1.0f : 0.0f;
-
-        _gpuEffect.Time = _simTime;
-        // Color.FromScRgb avoids WPF sRGB->scRGB (~2.2 gamma) darkening of linear brightness/visibility scalars
-        _gpuEffect.ParamsA = Color.FromScRgb(1.0f, bLin, vLin, pFlag);
-        _gpuEffect.PrimaryColor = tokens.Primary;
-        _gpuEffect.SecondaryColor = tokens.Secondary;
-        _gpuEffect.SurfaceColor = tokens.Surface;
-        _gpuEffect.PointerState = new Point(_pointerX, _pointerY);
-    }
-
-    private void EnsureCpuWriteableBitmap()
+    private void EnsureCpuPixelBuffer()
     {
         var disp = _services.Shell.PrimaryDisplay;
         int physW = disp.BoundsPx.Width > 0 ? (int)Math.Round(disp.BoundsPx.Width) : 1920;
@@ -396,19 +477,18 @@ public partial class WallpaperWindow : Window
         int scaledH = (int)Math.Round(physH * scale);
         var (w, h) = OrbitWaveCpuRenderer.ComputeCpuSurfaceSize(scaledW, scaledH);
 
-        if (_cpuBitmap != null && _cpuSurfaceW == w && _cpuSurfaceH == h)
+        if (_cpuPixels != null && _cpuSurfaceW == w && _cpuSurfaceH == h)
             return;
 
         _cpuSurfaceW = w;
         _cpuSurfaceH = h;
-        _cpuBitmap = new WriteableBitmap(w, h, 96.0, 96.0, PixelFormats.Bgra32, null);
-        CpuBitmapSurface.Source = _cpuBitmap;
+        _cpuPixels = new uint[w * h];
     }
 
-    private unsafe void RenderCpuFrame()
+    private void RenderCpuFrame()
     {
-        EnsureCpuWriteableBitmap();
-        if (_cpuBitmap == null || _cpuSurfaceW <= 0 || _cpuSurfaceH <= 0) return;
+        EnsureCpuPixelBuffer();
+        if (_cpuPixels == null || _cpuSurfaceW <= 0 || _cpuSurfaceH <= 0) return;
 
         var tokens = _lastState.ThemeTokens;
         var p = new OrbitWaveParams(
@@ -424,17 +504,20 @@ public partial class WallpaperWindow : Window
             ErrorRgb: ToVec3(tokens.Error),
             EnableUiProtection: true);
 
-        _cpuBitmap.Lock();
-        try
+        _cpuRenderer.RenderFrame(_cpuPixels, _cpuSurfaceW, _cpuSurfaceH, p);
+
+        if (!_diagWrittenOnce)
         {
-            var span = new Span<uint>((void*)_cpuBitmap.BackBuffer, _cpuSurfaceW * _cpuSurfaceH);
-            _cpuRenderer.RenderFrame(span, _cpuSurfaceW, _cpuSurfaceH, p);
-            _cpuBitmap.AddDirtyRect(new Int32Rect(0, 0, _cpuSurfaceW, _cpuSurfaceH));
+            int maxB = 0;
+            for (int i = 0; i < _cpuPixels.Length; i += 64)
+            {
+                int b = (int)(_cpuPixels[i] & 0xFF);
+                if (b > maxB) maxB = b;
+            }
+            _lastMaxBlue = maxB;
         }
-        finally
-        {
-            _cpuBitmap.Unlock();
-        }
+
+        _nativeHost.PresentBgra32(_cpuPixels, _cpuSurfaceW, _cpuSurfaceH, highQualityStretch: false);
     }
 
     private static Vector3 ToVec3(Color c) => new(c.R / 255.0f, c.G / 255.0f, c.B / 255.0f);

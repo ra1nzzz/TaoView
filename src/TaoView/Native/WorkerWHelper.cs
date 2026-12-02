@@ -138,7 +138,7 @@ public sealed class WorkerWHelper : IWorkerWHelper
             _wallpaperHwnd,
             insertAfter,
             x, y, w, h,
-            Win32Constants.SWP_NOACTIVATE | Win32Constants.SWP_SHOWWINDOW);
+            Win32Constants.SWP_NOACTIVATE | Win32Constants.SWP_FRAMECHANGED | Win32Constants.SWP_SHOWWINDOW);
     }
 
     public void Detach()
@@ -167,6 +167,7 @@ public sealed class WorkerWHelper : IWorkerWHelper
 
     private bool AttachToParent(nint wallpaperHwnd, nint parentHwnd, nint defViewHwnd, DisplayInfo display, string mode, bool raisedDesktop)
     {
+        _ = raisedDesktop;
         DwmGlassHelper.SetToolWindow(wallpaperHwnd, noActivate: true, clickThrough: true);
 
         // Ensure WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS when reparenting under Progman/WorkerW
@@ -176,14 +177,10 @@ public sealed class WorkerWHelper : IWorkerWHelper
         SetWindowLongPtrW(wallpaperHwnd, Win32Constants.GWL_STYLE, new nint(style));
 
         long ex = GetWindowLongPtrW(wallpaperHwnd, Win32Constants.GWL_EXSTYLE).ToInt64();
-        if (raisedDesktop || (ex & Win32Constants.WS_EX_LAYERED) != 0)
-        {
-            // On Win11 Build 26200 Progman has WS_EX_NOREDIRECTIONBITMAP; keep WS_EX_LAYERED with full alpha
-            // so child surfaces remain visible beneath SHELLDLL_DefView, and never leave Classic-WorkerW at alpha=0.
-            ex |= Win32Constants.WS_EX_LAYERED;
-            SetWindowLongPtrW(wallpaperHwnd, Win32Constants.GWL_EXSTYLE, new nint(ex));
-            SetLayeredWindowAttributes(wallpaperHwnd, 0, 255, LWA_ALPHA);
-        }
+        ex |= Win32Constants.WS_EX_LAYERED | Win32Constants.WS_EX_TRANSPARENT |
+              Win32Constants.WS_EX_TOOLWINDOW | Win32Constants.WS_EX_NOACTIVATE;
+        SetWindowLongPtrW(wallpaperHwnd, Win32Constants.GWL_EXSTYLE, new nint(ex));
+        SetLayeredWindowAttributes(wallpaperHwnd, 0, 255, LWA_ALPHA);
 
         if (SetParent(wallpaperHwnd, parentHwnd) == 0 && Marshal.GetLastWin32Error() != 0)
         {

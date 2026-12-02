@@ -3069,6 +3069,31 @@ finally
     }
     Check("OrbitWaveCpuRenderer renders visible non-black frame when active/paused with Visibility=1.0",
         wpMaxB > 180);
+
+    bool hostOk = false;
+    var hostThread = new Thread(() =>
+    {
+        var disp = new DisplayInfo
+        {
+            DeviceName = "TEST",
+            IsPrimary = true,
+            BoundsPx = new System.Windows.Rect(0, 0, 320, 180),
+            WorkAreaPx = new System.Windows.Rect(0, 0, 320, 180),
+            DpiScaleX = 1.0,
+            DpiScaleY = 1.0
+        };
+        using var host = new NativeWallpaperHost();
+        bool created = host.Create(disp);
+        nint hwnd = host.Handle;
+        host.PresentBgra32(wpBuf, 320, 180);
+        long frames = host.PresentedFrameCount;
+        host.Dispose();
+        hostOk = created && hwnd != 0 && frames == 1 && !host.IsCreated;
+    });
+    hostThread.SetApartmentState(ApartmentState.STA);
+    hostThread.Start();
+    hostThread.Join(5000);
+    Check("NativeWallpaperHost creates Win32 HWND, blits OrbitWave BGRA32 frame & disposes cleanly", hostOk);
 }
 
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");

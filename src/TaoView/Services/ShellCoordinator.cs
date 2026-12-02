@@ -358,10 +358,15 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
 
             if (_wallpaperWindow is not null && cfg.Wallpaper.Enabled)
             {
-                nint hwnd = DwmGlassHelper.GetHwnd(_wallpaperWindow);
+                _wallpaperWindow.UpdateNativeBounds(_primaryDisplay);
+                nint hwnd = _wallpaperWindow.IsUsingVideoSurface
+                    ? DwmGlassHelper.GetHwnd(_wallpaperWindow)
+                    : _wallpaperWindow.NativeHostHwnd;
                 if (hwnd != 0)
                 {
                     _workerW.AttachWallpaperWindow(hwnd, _primaryDisplay);
+                    _wallpaperWindow.RepaintNow();
+                    _wallpaperWindow.WriteWallpaperDiag(_workerW.AttachedMode);
                 }
             }
 
@@ -788,27 +793,36 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         if (_services is null) return;
         if (_wallpaperWindow is not null)
         {
+            _wallpaperWindow.UpdateNativeBounds(_primaryDisplay);
             _workerW.UpdateBounds(_primaryDisplay);
+            _wallpaperWindow.RepaintNow();
             BroadcastWallpaperState();
             return;
         }
 
         Interlocked.Increment(ref _wallpaperLifecycleEpoch);
         _wallpaperWindow = new WallpaperWindow(_services);
-        _wallpaperWindow.Left = _primaryDisplay.BoundsDip.Left;
-        _wallpaperWindow.Top = _primaryDisplay.BoundsDip.Top;
-        _wallpaperWindow.Width = _primaryDisplay.BoundsDip.Width;
-        _wallpaperWindow.Height = _primaryDisplay.BoundsDip.Height;
+        _wallpaperWindow.ApplyDisplayBounds(_primaryDisplay);
         _wallpaperWindow.SourceInitialized += (_, _) =>
         {
+            if (_wallpaperWindow is null || !_wallpaperWindow.IsUsingVideoSurface) return;
             nint hwnd = DwmGlassHelper.GetHwnd(_wallpaperWindow);
             if (hwnd != 0)
             {
                 _workerW.AttachWallpaperWindow(hwnd, _primaryDisplay);
+                _wallpaperWindow.WriteWallpaperDiag(_workerW.AttachedMode);
                 BroadcastStatus();
             }
         };
-        _wallpaperWindow.Show();
+
+        _wallpaperWindow.StartNativeHost(_primaryDisplay);
+        if (!_wallpaperWindow.IsUsingVideoSurface && _wallpaperWindow.NativeHostHwnd != 0)
+        {
+            _workerW.AttachWallpaperWindow(_wallpaperWindow.NativeHostHwnd, _primaryDisplay);
+            _wallpaperWindow.RepaintNow();
+            _wallpaperWindow.WriteWallpaperDiag(_workerW.AttachedMode);
+            BroadcastStatus();
+        }
         BroadcastWallpaperState();
     }
 
@@ -864,7 +878,7 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         try
         {
             _workerW.Detach();
-            _wallpaperWindow.Close();
+            _wallpaperWindow.DestroyAll();
         }
         catch { }
         finally
