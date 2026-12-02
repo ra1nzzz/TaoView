@@ -232,6 +232,8 @@ public partial class WidgetsWindow : Window
     private static readonly Brush ShadowTextBrush = FreezeBrush(Color.FromArgb(0x8C, 0x00, 0x00, 0x00));
     private static readonly Brush TileHoverBg = FreezeBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
     private static readonly Brush TileHoverBorderBrush = FreezeBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush TileExpandedHoverBg = FreezeBrush(Color.FromArgb(0xE8, 0x16, 0x18, 0x1E));
+    private static readonly Brush TileExpandedHoverBorderBrush = FreezeBrush(Color.FromArgb(0x48, 0xFF, 0xFF, 0xFF));
     private static readonly Brush TileSelectedBg = FreezeBrush(Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF));
     private static readonly Brush TileSelectedBorder = FreezeBrush(Color.FromArgb(0x4D, 0xFF, 0xFF, 0xFF));
     private static readonly Brush NotesRowIdleBg = FreezeBrush(Color.FromArgb(0x0E, 0xFF, 0xFF, 0xFF));
@@ -1052,45 +1054,115 @@ public partial class WidgetsWindow : Window
         }
 
         // Zero-shader dual-layer frozen-shadow label (100% crisp on both light and dark wallpapers!)
+        // Default: strictly 1 line with trailing '+' if overflowing or multiline; Hover: expand full label in front.
         string labelText = string.IsNullOrWhiteSpace(item.DisplayName) ? item.Name : item.DisplayName;
-        var labelHost = new Grid { Margin = new Thickness(0, 3, 0, 0), MaxHeight = 34 };
+        var labelTypeface = new Typeface(FontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        double labelDpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        double maxLabelWidth = Math.Max(20.0, slotW - 16.0);
+        var formattedLabel = IconLabelFormatter.FormatForTextBlock(labelText, maxLabelWidth, labelTypeface, 12.0, labelDpi);
+        string singleLineLabel = formattedLabel.DisplayText;
+        bool isTruncated = formattedLabel.IsTruncated;
+
+        var labelHost = new Grid { Margin = new Thickness(0, 3, 0, 0), MaxHeight = 18 };
         var shadowTb = new TextBlock
         {
-            Text = labelText,
+            Text = singleLineLabel,
             FontSize = 12,
             Foreground = ShadowTextBrush,
             TextAlignment = TextAlignment.Center,
-            TextWrapping = TextWrapping.Wrap,
-            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.None,
             LineHeight = 16,
             LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
-            MaxHeight = 34,
+            MaxHeight = 18,
             Margin = new Thickness(0, 1.2, 0, 0),
             IsHitTestVisible = false
         };
         var mainTb = new TextBlock
         {
-            Text = labelText,
+            Text = singleLineLabel,
             FontSize = 12,
             Foreground = PrimaryText,
             TextAlignment = TextAlignment.Center,
-            TextWrapping = TextWrapping.Wrap,
-            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.None,
             LineHeight = 16,
             LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
-            MaxHeight = 34
+            MaxHeight = 18
         };
         labelHost.Children.Add(shadowTb);
         labelHost.Children.Add(mainTb);
         stack.Children.Add(labelHost);
         tile.Child = stack;
 
-        tile.MouseEnter += (_, _) =>
+        bool dragging = false;
+        Point dragOrigin = default;
+        double startLeft = 0, startTop = 0;
+        bool moved = false;
+        FileCardDropTarget? hoveredTarget = null;
+        bool isLabelExpanded = false;
+
+        bool IsCurrentTileSelected() =>
+            string.Equals(_selectedItemPath, item.FullPath, StringComparison.OrdinalIgnoreCase);
+
+        void ExpandLabelForHover()
         {
-            if (!isSelected)
+            // Elevate hovered tile above neighboring bare icons, FileCards, and right-side widgets
+            System.Windows.Controls.Panel.SetZIndex(tile, 900);
+            if (isTruncated)
+            {
+                isLabelExpanded = true;
+                shadowTb.Text = labelText;
+                mainTb.Text = labelText;
+                shadowTb.TextWrapping = TextWrapping.Wrap;
+                mainTb.TextWrapping = TextWrapping.Wrap;
+                shadowTb.MaxHeight = double.PositiveInfinity;
+                mainTb.MaxHeight = double.PositiveInfinity;
+                labelHost.MaxHeight = double.PositiveInfinity;
+                tile.MinHeight = slotH;
+                tile.Height = double.NaN;
+                tile.Padding = new Thickness(6, 10, 6, 8);
+                tile.Background = TileExpandedHoverBg;
+                tile.BorderBrush = TileExpandedHoverBorderBrush;
+            }
+            else if (!IsCurrentTileSelected())
             {
                 tile.Background = TileHoverBg;
                 tile.BorderBrush = TileHoverBorderBrush;
+            }
+        }
+
+        void CollapseLabelToSingleLine(bool resetZIndex)
+        {
+            if (isTruncated && isLabelExpanded)
+            {
+                isLabelExpanded = false;
+                shadowTb.Text = singleLineLabel;
+                mainTb.Text = singleLineLabel;
+                shadowTb.TextWrapping = TextWrapping.NoWrap;
+                mainTb.TextWrapping = TextWrapping.NoWrap;
+                shadowTb.MaxHeight = 18;
+                mainTb.MaxHeight = 18;
+                labelHost.MaxHeight = 18;
+                tile.Height = slotH;
+                tile.MinHeight = 0;
+                tile.Padding = new Thickness(6, 10, 6, 4);
+            }
+
+            bool sel = IsCurrentTileSelected();
+            tile.Background = sel ? TileSelectedBg : Brushes.Transparent;
+            tile.BorderBrush = sel ? TileSelectedBorder : Brushes.Transparent;
+            if (resetZIndex)
+            {
+                System.Windows.Controls.Panel.SetZIndex(tile, 0);
+            }
+        }
+
+        tile.MouseEnter += (_, _) =>
+        {
+            if (!dragging)
+            {
+                ExpandLabelForHover();
             }
             if (TaoMotion.IsMotionEnabled)
             {
@@ -1111,8 +1183,7 @@ public partial class WidgetsWindow : Window
         };
         tile.MouseLeave += (_, _) =>
         {
-            tile.Background = isSelected ? TileSelectedBg : Brushes.Transparent;
-            tile.BorderBrush = isSelected ? TileSelectedBorder : Brushes.Transparent;
+            CollapseLabelToSingleLine(resetZIndex: !dragging);
             if (TaoMotion.IsMotionEnabled)
             {
                 var back = new DoubleAnimation(0.0, TaoMotion.Duration(TaoDuration.Micro)) { EasingFunction = TaoMotion.EaseOut };
@@ -1136,18 +1207,15 @@ public partial class WidgetsWindow : Window
         tile.RenderTransform = tileScale;
 
         // Click select, double-click launch, top-ZIndex drag with magnetic FileCard suction animation!
-        bool dragging = false;
-        Point dragOrigin = default;
-        double startLeft = 0, startTop = 0;
-        bool moved = false;
-        FileCardDropTarget? hoveredTarget = null;
-
         tile.MouseLeftButtonDown += (_, e) =>
         {
             e.Handled = true;
             _selectedItemPath = item.FullPath;
-            tile.Background = TileSelectedBg;
-            tile.BorderBrush = TileSelectedBorder;
+            if (!isLabelExpanded)
+            {
+                tile.Background = TileSelectedBg;
+                tile.BorderBrush = TileSelectedBorder;
+            }
 
             if (e.ClickCount == 2)
             {
@@ -1176,6 +1244,7 @@ public partial class WidgetsWindow : Window
             {
                 if (Math.Abs(cur.X - dragOrigin.X) < 6 && Math.Abs(cur.Y - dragOrigin.Y) < 6) return;
                 moved = true;
+                CollapseLabelToSingleLine(resetZIndex: false);
                 // Elevate dragged icon above ALL FileCards and right-side widgets (zero occlusion!)
                 System.Windows.Controls.Panel.SetZIndex(tile, 10000);
                 AnimateScale(tileScale, 1.10, 140);
@@ -1270,7 +1339,7 @@ public partial class WidgetsWindow : Window
                 hoveredTarget = null;
             }
             AnimateScale(tileScale, 1.0, 120);
-            System.Windows.Controls.Panel.SetZIndex(tile, 0);
+            CollapseLabelToSingleLine(resetZIndex: true);
             Canvas.SetLeft(tile, startLeft);
             Canvas.SetTop(tile, startTop);
         };
@@ -1766,6 +1835,7 @@ public partial class WidgetsWindow : Window
 
     private void RenderFileCardPopupItems()
     {
+        FileCardHoverLabelPopup.IsOpen = false;
         FileCardItemsPanel.Children.Clear();
         string q = FileCardSearchBox.Text.Trim();
 
@@ -1774,6 +1844,9 @@ public partial class WidgetsWindow : Window
             (string.IsNullOrEmpty(q) ||
              i.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
              i.Name.Contains(q, StringComparison.OrdinalIgnoreCase)));
+
+        var popupTypeface = new Typeface(FontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        double popupDpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
 
         foreach (var item in filtered)
         {
@@ -1796,23 +1869,42 @@ public partial class WidgetsWindow : Window
                 RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
                 sp.Children.Add(img);
             }
+            string fullLabel = string.IsNullOrWhiteSpace(f.DisplayName) ? f.Name : f.DisplayName;
+            var formatted = IconLabelFormatter.FormatForTextBlock(fullLabel, 52.0, popupTypeface, 10.5, popupDpi);
             sp.Children.Add(new TextBlock
             {
-                Text = string.IsNullOrWhiteSpace(f.DisplayName) ? f.Name : f.DisplayName,
+                Text = formatted.DisplayText,
                 FontSize = 10.5,
                 Foreground = PrimaryText,
                 TextAlignment = TextAlignment.Center,
-                TextWrapping = TextWrapping.Wrap,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxHeight = 28,
+                TextWrapping = TextWrapping.NoWrap,
+                TextTrimming = TextTrimming.None,
+                MaxHeight = 16,
                 Margin = new Thickness(0, 4, 0, 0)
             });
             cell.Child = sp;
-            cell.MouseEnter += (_, _) => cell.Background = TileHoverBg;
-            cell.MouseLeave += (_, _) => cell.Background = Brushes.Transparent;
+            cell.MouseEnter += (_, _) =>
+            {
+                cell.Background = TileHoverBg;
+                if (formatted.IsTruncated)
+                {
+                    FileCardHoverLabelText.Text = fullLabel;
+                    FileCardHoverLabelPopup.PlacementTarget = cell;
+                    FileCardHoverLabelPopup.IsOpen = true;
+                }
+            };
+            cell.MouseLeave += (_, _) =>
+            {
+                cell.Background = Brushes.Transparent;
+                if (ReferenceEquals(FileCardHoverLabelPopup.PlacementTarget, cell))
+                {
+                    FileCardHoverLabelPopup.IsOpen = false;
+                }
+            };
             cell.MouseLeftButtonUp += (_, e) =>
             {
                 e.Handled = true;
+                FileCardHoverLabelPopup.IsOpen = false;
                 TaoMotion.ClosePopup(FileCardPopup, FileCardPopupSurface, offsetY: 0.0);
                 _services.DesktopItems.OpenItem(f.FullPath);
             };
@@ -1823,6 +1915,7 @@ public partial class WidgetsWindow : Window
             var openItem = new MenuItem { Header = "打开", Style = itemSt };
             openItem.Click += (_, _) =>
             {
+                FileCardHoverLabelPopup.IsOpen = false;
                 TaoMotion.ClosePopup(FileCardPopup, FileCardPopupSurface, offsetY: 0.0);
                 _services.DesktopItems.OpenItem(f.FullPath);
             };
@@ -1852,7 +1945,12 @@ public partial class WidgetsWindow : Window
     }
 
     private void FileCardSearchBox_TextChanged(object sender, TextChangedEventArgs e) => RenderFileCardPopupItems();
-    private void FileCardPopupClose_Click(object sender, RoutedEventArgs e) => TaoMotion.ClosePopup(FileCardPopup, FileCardPopupSurface, offsetY: 0.0);
+    private void FileCardPopupClose_Click(object sender, RoutedEventArgs e)
+    {
+        FileCardHoverLabelPopup.IsOpen = false;
+        TaoMotion.ClosePopup(FileCardPopup, FileCardPopupSurface, offsetY: 0.0);
+    }
+    private void FileCardPopup_Closed(object? sender, EventArgs e) => FileCardHoverLabelPopup.IsOpen = false;
 
     private void RenderPageIndicator()
     {

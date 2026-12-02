@@ -3106,6 +3106,56 @@ finally
     Check("NativeWallpaperHost initializes DirectComposition SwapChain, scales & presents OrbitWave frame cleanly", hostOk);
 }
 
+// 49. IconLabelFormatter single-line '+' truncation & WPF FormattedText contract
+{
+    static double MonoMeasure(string s) => s.Length * 10.0;
+
+    var empty = IconLabelFormatter.FormatSingleLine("", 60.0, MonoMeasure);
+    var fit = IconLabelFormatter.FormatSingleLine("微信", 60.0, MonoMeasure);
+    var overflow = IconLabelFormatter.FormatSingleLine("工作计划总结文档", 60.0, MonoMeasure);
+    var multilineFit = IconLabelFormatter.FormatSingleLine("第一行\n第二行", 60.0, MonoMeasure);
+    var multilineCrlfOverflow = IconLabelFormatter.FormatSingleLine("超级长第一行内容\r\n第二行", 60.0, MonoMeasure);
+    var trailingSpaceMultiline = IconLabelFormatter.FormatSingleLine("abc   \nsecond", 60.0, MonoMeasure);
+    var emoji = IconLabelFormatter.FormatSingleLine("A😀B😀C😀D", 50.0, MonoMeasure);
+    var tinyWidth = IconLabelFormatter.FormatSingleLine("abcdef", 5.0, MonoMeasure);
+
+    Check("IconLabelFormatter empty/null returns unchanged",
+        empty.DisplayText == "" && !empty.IsTruncated &&
+        IconLabelFormatter.FormatSingleLine(null, 60.0, MonoMeasure) == new SingleLineLabelResult("", false));
+    Check("IconLabelFormatter fitting single-line leaves no '+'",
+        fit.DisplayText == "微信" && !fit.IsTruncated);
+    Check("IconLabelFormatter overflowing single-line truncates with '+' within width",
+        overflow.IsTruncated && overflow.DisplayText == "工作计划总+" && MonoMeasure(overflow.DisplayText) <= 60.0);
+    Check("IconLabelFormatter multiline drops extra lines and appends '+'",
+        multilineFit.IsTruncated && multilineFit.DisplayText == "第一行+");
+    Check("IconLabelFormatter CRLF multiline with overflowing first line truncates first line and appends '+'",
+        multilineCrlfOverflow.IsTruncated && multilineCrlfOverflow.DisplayText == "超级长第一+" && MonoMeasure(multilineCrlfOverflow.DisplayText) <= 60.0);
+    Check("IconLabelFormatter trims trailing spaces before '+'",
+        trailingSpaceMultiline.IsTruncated && trailingSpaceMultiline.DisplayText == "abc+");
+    Check("IconLabelFormatter preserves surrogate pairs without splitting emoji",
+        emoji.IsTruncated && emoji.DisplayText.EndsWith("+") &&
+        !char.IsHighSurrogate(emoji.DisplayText[^2]) && !char.IsLowSurrogate(emoji.DisplayText[0]));
+    Check("IconLabelFormatter tiny width falls back to '+'",
+        tinyWidth.IsTruncated && tinyWidth.DisplayText == "+");
+
+    bool ftOk = false;
+    var ftThread = new Thread(() =>
+    {
+        var tf = new System.Windows.Media.Typeface("Segoe UI");
+        var shortRes = IconLabelFormatter.FormatForTextBlock("微信", 71.0, tf, 12.0, 1.0);
+        string longName = "2026年度核心架构升级与多智能体桌面研发规划文档.docx";
+        var longRes = IconLabelFormatter.FormatForTextBlock(longName, 71.0, tf, 12.0, 1.0);
+        var nlRes = IconLabelFormatter.FormatForTextBlock("项目A\n说明B", 71.0, tf, 12.0, 1.0);
+        ftOk = !shortRes.IsTruncated && shortRes.DisplayText == "微信" &&
+               longRes.IsTruncated && longRes.DisplayText.EndsWith("+") && !longRes.DisplayText.Contains('\n') && longRes.DisplayText.Length < longName.Length &&
+               nlRes.IsTruncated && nlRes.DisplayText == "项目A+";
+    });
+    ftThread.SetApartmentState(ApartmentState.STA);
+    ftThread.Start();
+    ftThread.Join(5000);
+    Check("IconLabelFormatter.FormatForTextBlock formats real WPF Typeface single-line '+'", ftOk);
+}
+
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");
 return failed == 0 ? 0 : 1;
 

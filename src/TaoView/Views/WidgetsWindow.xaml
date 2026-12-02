@@ -52,6 +52,7 @@
                Placement="Relative"
                StaysOpen="False"
                AllowsTransparency="True"
+               Closed="FileCardPopup_Closed"
                PopupAnimation="None">
             <Border x:Name="FileCardPopupSurface"
                     Width="304" Height="304"
@@ -133,6 +134,31 @@
                         <WrapPanel x:Name="FileCardItemsPanel" Orientation="Horizontal" />
                     </ScrollViewer>
                 </Grid>
+            </Border>
+        </Popup>
+
+        <!-- Front-most Hover Full-Label Popover for FileCard Grid Items -->
+        <Popup x:Name="FileCardHoverLabelPopup"
+               Placement="Bottom"
+               VerticalOffset="-2"
+               StaysOpen="True"
+               AllowsTransparency="True"
+               IsHitTestVisible="False"
+               PopupAnimation="None">
+            <Border MaxWidth="188"
+                    Background="#F216181E"
+                    BorderBrush="#48FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="8,5"
+                    Margin="6,2,6,6">
+                <TextBlock x:Name="FileCardHoverLabelText"
+                           FontSize="11.5"
+                           Foreground="#FFFFFFFF"
+                           TextWrapping="Wrap"
+                           TextAlignment="Center"
+                           LineHeight="15"
+                           LineStackingStrategy="BlockLineHeight" />
             </Border>
         </Popup>
 
