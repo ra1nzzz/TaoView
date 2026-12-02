@@ -48,8 +48,35 @@ Write-Host "[2/4] Compiling resources, native C++20 TaoView.exe & native_self_te
 $ResOut = Join-Path $ObjDir "taoview.res"
 $CmdScript = Join-Path $ObjDir "build.cmd"
 $CommonFlags = "/nologo /utf-8 /FIcwchar /std:c++20 /O1 /GL /Gy /GF /DNDEBUG /MT /W4 /EHsc- /GR- /D_HAS_EXCEPTIONS=0 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /I`"$SrcDir`""
-$Libs = "user32.lib gdi32.lib shell32.lib ole32.lib dwmapi.lib dcomp.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib windowscodecs.lib winhttp.lib bcrypt.lib psapi.lib advapi32.lib comctl32.lib comdlg32.lib"
-$AppObjs = "`"$ObjDir\silent_run.obj`" `"$ObjDir\json_value.obj`" `"$ObjDir\config.obj`" `"$ObjDir\backup_store.obj`" `"$ObjDir\desktop_icons.obj`" `"$ObjDir\autostart.obj`" `"$ObjDir\hotkey_manager.obj`" `"$ObjDir\system_metrics.obj`" `"$ObjDir\orbit_wave_cpu.obj`" `"$ObjDir\orbit_wave_avx2.obj`" `"$ObjDir\updater.obj`" `"$ObjDir\glass_surface.obj`" `"$ObjDir\wallpaper_window.obj`" `"$ObjDir\dock_preview.obj`" `"$ObjDir\dock_window.obj`" `"$ObjDir\appbar_helper.obj`" `"$ObjDir\taskbar_helper.obj`" `"$ObjDir\topbar_window.obj`" `"$ObjDir\widgets_window.obj`" `"$ObjDir\settings_window.obj`" `"$ObjDir\tray_icon.obj`" `"$ObjDir\main.obj`""
+$Libs = "user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib shlwapi.lib dwmapi.lib dcomp.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib windowscodecs.lib winhttp.lib bcrypt.lib crypt32.lib psapi.lib advapi32.lib comctl32.lib comdlg32.lib iphlpapi.lib setupapi.lib ws2_32.lib"
+$AppSources = @(
+    "silent_run.cpp", "json_value.cpp", "config.cpp", "backup_store.cpp",
+    "desktop_icons.cpp", "autostart.cpp", "hotkey_manager.cpp", "system_metrics.cpp",
+    "orbit_wave_cpu.cpp", "updater.cpp", "glass_surface.cpp", "wallpaper_window.cpp",
+    "window_identity.cpp", "lunar_calendar.cpp", "input_method.cpp", "topbar_hw.cpp",
+    "topbar_popups.cpp", "appbar_helper.cpp", "taskbar_helper.cpp", "topbar_window.cpp",
+    "window_enumerator.cpp", "dock_policy.cpp", "tray_bridge.cpp", "genie_overlay.cpp",
+    "dock_preview.cpp", "dock_window.cpp",
+    "icon_label_formatter.cpp", "dpapi_helper.cpp", "desktop_items.cpp", "desktop_services.cpp",
+    "magic_expr.cpp", "magic_validator.cpp", "magic_core.cpp", "magic_renderer.cpp",
+    "local_api.cpp", "magic_studio.cpp",
+    "console_classifier.cpp", "silent_console.cpp",
+    "widgets_window.cpp", "settings_window.cpp",
+    "tray_icon.cpp", "main.cpp"
+)
+$AppSrcArgs = ($AppSources | ForEach-Object { "`"$SrcDir\$_`"" }) -join " "
+$AppObjs = (@("orbit_wave_avx2.obj") + ($AppSources | ForEach-Object { ($_ -replace '\.cpp$','.obj') }) | ForEach-Object { "`"$ObjDir\$_`"" }) -join " "
+$TestExtraObjs = @(
+    "json_value.obj", "config.obj", "backup_store.obj", "desktop_icons.obj",
+    "autostart.obj", "hotkey_manager.obj", "system_metrics.obj",
+    "orbit_wave_cpu.obj", "orbit_wave_avx2.obj", "updater.obj", "appbar_helper.obj",
+    "window_identity.obj", "lunar_calendar.obj", "input_method.obj", "topbar_hw.obj",
+    "window_enumerator.obj", "dock_policy.obj", "genie_overlay.obj", "glass_surface.obj",
+    "icon_label_formatter.obj", "dpapi_helper.obj", "desktop_items.obj", "desktop_services.obj",
+    "magic_expr.obj", "magic_validator.obj", "magic_core.obj", "local_api.obj",
+    "console_classifier.obj"
+)
+$TestObjArgs = ($TestExtraObjs | ForEach-Object { "`"$ObjDir\$_`"" }) -join " "
 
 @"
 @echo off
@@ -61,13 +88,13 @@ popd
 if not "%RC_EC%"=="0" exit /b %RC_EC%
 cl.exe $CommonFlags /arch:AVX2 /c "$SrcDir\orbit_wave_avx2.cpp" /Fo"$ObjDir\orbit_wave_avx2.obj"
 if errorlevel 1 exit /b 1
-cl.exe $CommonFlags /c "$SrcDir\silent_run.cpp" "$SrcDir\json_value.cpp" "$SrcDir\config.cpp" "$SrcDir\backup_store.cpp" "$SrcDir\desktop_icons.cpp" "$SrcDir\autostart.cpp" "$SrcDir\hotkey_manager.cpp" "$SrcDir\system_metrics.cpp" "$SrcDir\orbit_wave_cpu.cpp" "$SrcDir\updater.cpp" "$SrcDir\glass_surface.cpp" "$SrcDir\wallpaper_window.cpp" "$SrcDir\dock_preview.cpp" "$SrcDir\dock_window.cpp" "$SrcDir\appbar_helper.cpp" "$SrcDir\taskbar_helper.cpp" "$SrcDir\topbar_window.cpp" "$SrcDir\widgets_window.cpp" "$SrcDir\settings_window.cpp" "$SrcDir\tray_icon.cpp" "$SrcDir\main.cpp" /Fo"$ObjDir\\"
+cl.exe $CommonFlags /c $AppSrcArgs /Fo"$ObjDir\\"
 if errorlevel 1 exit /b 1
 link.exe /nologo /LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO /SUBSYSTEM:WINDOWS /OUT:"$OutDir\TaoView.exe" $AppObjs "$ResOut" $Libs
 if errorlevel 1 exit /b 1
 cl.exe $CommonFlags /c "$TestDir\native_self_test.cpp" /Fo"$ObjDir\native_self_test.obj"
 if errorlevel 1 exit /b 1
-link.exe /nologo /LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO /SUBSYSTEM:CONSOLE /OUT:"$OutDir\native_self_test.exe" "$ObjDir\native_self_test.obj" "$ObjDir\json_value.obj" "$ObjDir\config.obj" "$ObjDir\backup_store.obj" "$ObjDir\desktop_icons.obj" "$ObjDir\autostart.obj" "$ObjDir\hotkey_manager.obj" "$ObjDir\system_metrics.obj" "$ObjDir\orbit_wave_cpu.obj" "$ObjDir\orbit_wave_avx2.obj" "$ObjDir\updater.obj" "$ObjDir\appbar_helper.obj" $Libs
+link.exe /nologo /LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO /SUBSYSTEM:CONSOLE /OUT:"$OutDir\native_self_test.exe" "$ObjDir\native_self_test.obj" $TestObjArgs $Libs
 if errorlevel 1 exit /b 1
 "@ | Set-Content -Encoding ASCII $CmdScript
 

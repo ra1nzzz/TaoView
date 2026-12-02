@@ -15,6 +15,7 @@ inline constexpr UINT kCmdCheckUpdate = 4005;
 inline constexpr UINT kCmdExit = 4006;
 inline constexpr UINT kCmdToggleHideTaskbar = 4007;
 inline constexpr UINT kCmdTaskbarCreatedEvent = 4008;
+inline constexpr UINT kCmdOpenMagicStudio = 4009;
 
 class TrayIconHost {
 public:
@@ -32,6 +33,7 @@ private:
     void* m_ctx = nullptr;
     UINT m_msgTaskbarCreated = 0;
     bool m_added = false;
+    int m_retryCount = 0;
 };
 
 } // namespace tao::tray

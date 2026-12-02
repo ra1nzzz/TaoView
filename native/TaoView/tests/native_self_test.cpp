@@ -1,3 +1,7 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include "../src/tokens.h"
 #include "../src/json_value.h"
 #include "../src/config.h"
@@ -10,9 +14,23 @@
 #include "../src/orbit_wave_cpu.h"
 #include "../src/updater.h"
 #include "../src/appbar_helper.h"
+#include "../src/window_identity.h"
+#include "../src/lunar_calendar.h"
+#include "../src/input_method.h"
+#include "../src/topbar_hw.h"
+#include "../src/window_enumerator.h"
+#include "../src/dock_policy.h"
+#include "../src/genie_overlay.h"
+#include "../src/icon_label_formatter.h"
+#include "../src/dpapi_helper.h"
+#include "../src/desktop_items.h"
+#include "../src/desktop_services.h"
+#include "../src/magic_expr.h"
+#include "../src/magic_validator.h"
+#include "../src/magic_core.h"
+#include "../src/local_api.h"
+#include "../src/console_classifier.h"
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -480,6 +498,348 @@ int main() {
             s2.cpuPercent >= 0.0 && s2.cpuPercent <= 100.0 &&
             s2.ramPercent >= 0.0 && s2.ramPercent <= 100.0 &&
             s2.ssdPercent >= 0.0 && s2.ssdPercent <= 100.0);
+    }
+
+    // 13. M2: WindowIdentityHelper standalone Edge PWA vs normal browser isolation
+    {
+        const wchar_t* edgeExe = L"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+        tao::shell::PinnedAppSpec edgePin{};
+        edgePin.id = L"pin-edge";
+        edgePin.name = L"Microsoft Edge";
+        edgePin.executablePath = edgeExe;
+        edgePin.kind = 0;
+
+        auto museId = tao::shell::ClassifyIdentity(
+            L"msedge", edgeExe, L"muse.ai-B8452CE7_e417885h3ma38!App", nullptr, nullptr, nullptr);
+        tao::shell::WindowIdentityProbe museWin{};
+        museWin.processName = L"msedge";
+        museWin.executablePath = edgeExe;
+        museWin.appUserModelId = museId.appUserModelId;
+        museWin.isStandaloneApp = museId.isStandaloneApp;
+        museWin.appGroupKey = museId.appGroupKey;
+
+        auto normId = tao::shell::ClassifyIdentity(
+            L"msedge", edgeExe, L"MSEdge", L"\"msedge.exe\" --profile-directory=Default", nullptr, L"Edge");
+        tao::shell::WindowIdentityProbe normWin{};
+        normWin.processName = L"msedge";
+        normWin.executablePath = edgeExe;
+        normWin.appUserModelId = normId.appUserModelId;
+        normWin.relaunchCommand = normId.relaunchCommand;
+        normWin.isStandaloneApp = normId.isStandaloneApp;
+        normWin.appGroupKey = normId.appGroupKey;
+
+        auto classicId = tao::shell::ClassifyIdentity(
+            L"msedge", edgeExe, L"MSEdge._crx_abcdef123456",
+            L"\"msedge_proxy.exe\" --app-id=abcdef123456", nullptr, L"MyWebApp");
+
+        Check("M2 WindowIdentity isolates MSIX & --app-id Edge PWAs while normal Edge matches pin-edge",
+            museId.isStandaloneApp &&
+            museId.appGroupKey == L"aumid:muse.ai-B8452CE7_e417885h3ma38!App" &&
+            !tao::shell::IsPinnedAppMatch(edgePin, museWin) &&
+            !normId.isStandaloneApp &&
+            tao::shell::IsPinnedAppMatch(edgePin, normWin) &&
+            classicId.isStandaloneApp &&
+            tao::shell::ExtractChromiumAppId(L"--profile=1 --app-id=\"xyz999\"") == L"xyz999");
+    }
+
+    // 14. M2: LunarCalendar accuracy & TopBar hardware virtual adapter filtering
+    {
+        auto ld2026Spring = tao::lunar::SolarToLunar(2026, 2, 17); // 2026-02-17 = 丙午马年 正月初一
+        auto fullStr = tao::lunar::GetFullLunarString(2026, 2, 17);
+        auto shortStr = tao::lunar::GetShortLunarDay(2026, 2, 17);
+        bool v1 = tao::hw::IsVirtualOrTunnelAdapterName(L"vEthernet (WSL)", L"Hyper-V Virtual Ethernet");
+        bool v2 = tao::hw::IsVirtualOrTunnelAdapterName(L"Clash", L"Wintun Userspace Tunnel");
+        bool p1 = !tao::hw::IsVirtualOrTunnelAdapterName(L"WLAN", L"Intel(R) Wi-Fi 6E AX211 160MHz");
+        auto imeSnap = tao::ime::QuerySnapshot(nullptr);
+        Check("M2 LunarCalendar (2026 Spring Festival), virtual NIC filter & live TSF/HKL IME query",
+            ld2026Spring.valid && ld2026Spring.year == 2026 && ld2026Spring.month == 1 && ld2026Spring.day == 1 &&
+            fullStr.find(L"丙午马年") != std::wstring::npos &&
+            shortStr == L"正月" &&
+            v1 && v2 && p1 && !imeSnap.activeBadge.empty());
+    }
+
+    // 15. M3: DockActivationPolicy (tray-resident guard, multi-window cycle) & v2.4.7 Recycle Bin confirm formatting
+    {
+        tao::shell::PinnedAppSpec wxPin{};
+        wxPin.name = L"微信";
+        wxPin.executablePath = L"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe";
+        wxPin.kind = 0;
+
+        bool wxTray = tao::dock::IsTrayResidentSingleInstanceApp(wxPin);
+        bool wxNoDup = !tao::dock::ShouldFallbackLaunchWhenProcessRunning(wxPin, false, false);
+        bool wxMatchAlias = tao::dock::MatchesRunningProcess(wxPin, L"wechat", nullptr);
+
+        std::vector<tao::dock::EnumeratedWindow> multi(2);
+        multi[0].hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1001));
+        multi[0].isActive = true;
+        multi[1].hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1002));
+        multi[1].isMinimized = true;
+        auto actCycle = tao::dock::ChooseMultiWindowAction(multi, multi[0].hwnd);
+
+        tao::dock::RecycleBinInfo rbSample{ true, 12, 5LL * 1024 * 1024 };
+        auto confirmMsg = tao::dock::BuildEmptyRecycleBinConfirmMessage(rbSample);
+        auto rbLive = tao::dock::QueryRecycleBin();
+
+        Check("M3 DockActivationPolicy protects Weixin/WeChat, cycles multi-windows & formats v2.4.7 Recycle Bin confirm",
+            wxTray && wxNoDup && wxMatchAlias &&
+            actCycle.kind == tao::dock::DockWindowGroupActionKind::Restore &&
+            actCycle.targetHwnd == multi[1].hwnd &&
+            confirmMsg.find(L"12 个项目") != std::wstring::npos &&
+            confirmMsg.find(L"5.0 MB") != std::wstring::npos &&
+            rbLive.itemCount >= 0);
+    }
+
+    // 16. M3: Genie tight-union bounds & Bezier funnel mesh vertices
+    {
+        tao::genie::RectF winDip{ 200, 100, 800, 600 };
+        tao::genie::RectF iconDip{ 580, 1010, 48, 48 };
+        tao::genie::RectF monDip{ 0, 0, 1920, 1080 };
+        auto tight = tao::genie::ComputeTightOverlayBounds(winDip, iconDip, monDip);
+        std::vector<tao::genie::GenieVertex> verts;
+        tao::genie::ComputeGenieMeshVertices({ 0, 0, 800, 600 }, { 380, 910, 48, 48 }, 10, 18, 0.5f, &verts);
+        Check("M3 Genie ComputeTightOverlayBounds shrinks surface & Bezier mesh emits (cols+1)*(rows+1) vertices",
+            tight.left >= 0.0f && tight.width < 1200.0f && tight.Bottom() <= 1080.0f &&
+            verts.size() == 11 * 19);
+    }
+
+    // 17. M4: v2.4.5 IconLabelFormatter single-line '+' truncation (newlines, width overflow, surrogate-safe)
+    {
+        auto monoWidth = [](const std::wstring& s, void*) noexcept -> float {
+            return static_cast<float>(s.size()) * 10.0f;
+        };
+        auto rShort = tao::desktop::FormatSingleLineLabel(L"Notes", 80.0f, monoWidth, nullptr);
+        auto rWrap = tao::desktop::FormatSingleLineLabel(L"FirstLine\nSecondLine", 120.0f, monoWidth, nullptr);
+        auto rOver = tao::desktop::FormatSingleLineLabel(L"VeryLongDesktopShortcutName", 80.0f, monoWidth, nullptr);
+        auto rZero = tao::desktop::FormatSingleLineLabel(L"Any", 0.0f, monoWidth, nullptr);
+        Check("M4 v2.4.5 IconLabelFormatter fits short text, drops extra lines with '+', truncates overflow with '+'",
+            !rShort.isTruncated && rShort.displayText == L"Notes" &&
+            rWrap.isTruncated && rWrap.displayText == L"FirstLine+" &&
+            rOver.isTruncated && rOver.displayText.back() == L'+' && monoWidth(rOver.displayText, nullptr) <= 80.0f &&
+            rZero.isTruncated && rZero.displayText == L"+");
+    }
+
+    // 18. M4: DPAPI CurrentUser protection & GitHubNotesSync SSRF/envelope round-trip
+    {
+        std::string enc = tao::sec::ProtectToBase64("ghp_test_secret_token_v3");
+        std::string dec = tao::sec::UnprotectFromBase64(enc);
+
+        std::string normOk;
+        bool blkLocal = !tao::services::TryNormalizeCustomBaseUrl("https://localhost/api", &normOk);
+        bool blkPriv = !tao::services::TryNormalizeCustomBaseUrl("https://192.168.1.10/api", &normOk);
+        bool blkHttp = !tao::services::TryNormalizeCustomBaseUrl("http://gh-proxy.example.com", &normOk);
+        bool allowPub = tao::services::TryNormalizeCustomBaseUrl("https://gh-proxy.example.com/", &normOk) &&
+                        normOk == "https://gh-proxy.example.com";
+
+        std::vector<tao::services::QuickNoteEntry> notes = {
+            { "n1", "测试便签", "round-trip", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z" }
+        };
+        std::string envJson = tao::services::SerializeNotesEnvelope(notes);
+        std::vector<tao::services::QuickNoteEntry> outNotes;
+        bool badJsonFail = !tao::services::TryDeserializeNotesEnvelope("{broken", &outNotes);
+        bool badShapeFail = !tao::services::TryDeserializeNotesEnvelope("{\"unexpected\":1}", &outNotes);
+        bool rtOk = tao::services::TryDeserializeNotesEnvelope(envJson, &outNotes) &&
+                    outNotes.size() == 1 && outNotes[0].id == "n1" && outNotes[0].content == "round-trip";
+
+        Check("M4 DPAPI token round-trip & GitHubNotesSync SSRF guard / fail-closed envelope",
+            !enc.empty() && enc != "ghp_test_secret_token_v3" && dec == "ghp_test_secret_token_v3" &&
+            blkLocal && blkPriv && blkHttp && allowPub && badJsonFail && badShapeFail && rtOk);
+    }
+
+    // 19. M5: MagicValidator (golden Pomodoro, duplicate key block, unknown field block, >16 children block, icon normalize, SSRF URL block)
+    {
+        const std::string golden =
+            "{\"schemaVersion\":\"magic-widget-v1\",\"id\":\"ignored\",\"title\":\"番茄专注\",\"icon\":\"timer\","
+            "\"sizePreset\":\"17x8\",\"state\":{\"pomo\":{\"type\":\"timer\",\"mode\":\"countdown\",\"durationSeconds\":1500},"
+            "\"done\":{\"type\":\"number\",\"default\":0}},\"root\":{\"type\":\"vstack\",\"children\":["
+            "{\"id\":\"btnToggle\",\"type\":\"button\",\"label\":{\"expr\":\"isRunning(state.pomo)?'暂停':'开始'\"},"
+            "\"onClick\":[{\"op\":\"timerToggle\",\"target\":\"pomo\"}]}]}}";
+        std::string wid = tao::magic::GenerateWidgetIdHex();
+        auto vr = tao::magic::ValidateAndCompileManifest(golden, wid);
+        bool hasClock = false;
+        for (const auto& c : vr.plan.capabilities) if (c == "clock") hasClock = true;
+
+        auto badDup = tao::magic::ValidateAndCompileManifest(
+            "{\"schemaVersion\":\"magic-widget-v1\",\"title\":\"A\",\"title\":\"B\",\"root\":{\"type\":\"text\",\"text\":\"x\"}}", wid);
+        auto badTop = tao::magic::ValidateAndCompileManifest(
+            "{\"schemaVersion\":\"magic-widget-v1\",\"title\":\"A\",\"evil\":1,\"root\":{\"type\":\"text\",\"text\":\"x\"}}", wid);
+        auto normIcon = tao::magic::ValidateAndCompileManifest(
+            "{\"schemaVersion\":\"magic-widget-v1\",\"title\":\"A\",\"icon\":\"unknown_xyz\",\"root\":{\"type\":\"text\",\"text\":\"x\"}}", wid);
+
+        std::string many = "{\"schemaVersion\":\"magic-widget-v1\",\"title\":\"Over\",\"root\":{\"type\":\"vstack\",\"children\":[";
+        for (int i = 0; i < 17; ++i) { if (i) many += ","; many += "{\"type\":\"text\",\"text\":\"n\"}"; }
+        many += "]}}";
+        auto badMany = tao::magic::ValidateAndCompileManifest(many, wid);
+
+        Check("M5 MagicValidator enforces schema, overwrites ID, derives clock, blocks dup keys/unknown fields/>16 children & normalizes icons",
+            vr.outcome == tao::magic::MagicOutcome::Ok && vr.plan.widgetId == wid && hasClock &&
+            badDup.outcome == tao::magic::MagicOutcome::Invalid &&
+            badTop.outcome == tao::magic::MagicOutcome::Invalid &&
+            badMany.outcome == tao::magic::MagicOutcome::Invalid &&
+            normIcon.outcome == tao::magic::MagicOutcome::Ok && normIcon.plan.icon == "Sparkles" &&
+            !tao::magic::TryValidatePublicHttpsUri("https://192.168.1.10/api") &&
+            !tao::magic::TryValidatePublicHttpsUri("https://localhost/api") &&
+            !tao::magic::TryValidatePublicHttpsUri("http://api.coingecko.com/ping") &&
+            !tao::magic::TryValidatePublicHttpsUri("https://api.coingecko.com:8443/ping") &&
+            tao::magic::TryValidatePublicHttpsUri("https://api.coingecko.com/api/v3/ping"));
+    }
+
+    // 20. M5: MagicExpressionEngine, Countdown auto-stop, SSRF IP guard, XXE-safe RSS, ProviderAdapters & Circuit Breaker + v2.4.2 Self-Heal
+    {
+        tao::magic::MagicStateBag st{};
+        int64_t nowMs = 1795348800000LL;
+        st.values["cups"] = tao::magic::MagicValue::MakeNumber(5.0);
+        tao::magic::MagicTimerValue pomo{ tao::magic::MagicTimerMode::Countdown, 1500.0, 60.0, true, nowMs - 30000 };
+        tao::magic::MagicTimerValue sw{ tao::magic::MagicTimerMode::Stopwatch, 0.0, 3665.0, false, 0 };
+        st.values["pomo"] = tao::magic::MagicValue::MakeTimer(pomo);
+        st.values["sw"] = tao::magic::MagicValue::MakeTimer(sw);
+        tao::magic::MagicEvalContext ectx{ &st, nullptr, nowMs };
+
+        tao::magic::MagicValue v1, v2, v3, v4, v5;
+        std::string err5;
+        bool e1 = tao::magic::EvaluateExpression("\"已喝 \" + state.cups + \" 杯\"", ectx, &v1, nullptr) && v1.sVal == "已喝 5 杯";
+        bool e2 = tao::magic::EvaluateExpression("formatDuration(remaining(state.pomo))", ectx, &v2, nullptr) && v2.sVal == "23:30";
+        bool e3 = tao::magic::EvaluateExpression("formatDuration(elapsed(state.sw))", ectx, &v3, nullptr) && v3.sVal == "1:01:05";
+        bool e4 = tao::magic::EvaluateExpression("formatNumber(94520.5, 2)", ectx, &v4, nullptr) && v4.sVal == "94,520.50";
+        bool e5 = !tao::magic::EvaluateExpression("10 / 0", ectx, &v5, &err5) && err5.find("0") != std::string::npos;
+
+        bool stopped = tao::magic::AdvanceCountdownCompletions(&st, nowMs + 1500000LL) &&
+                       !st.values["pomo"].timerVal.isRunning;
+
+        bool ipGuard = !tao::magic::IsPublicGlobalUnicastIp("127.0.0.1") &&
+                       !tao::magic::IsPublicGlobalUnicastIp("10.0.0.1") &&
+                       !tao::magic::IsPublicGlobalUnicastIp("172.16.5.1") &&
+                       !tao::magic::IsPublicGlobalUnicastIp("192.168.1.10") &&
+                       !tao::magic::IsPublicGlobalUnicastIp("169.254.169.254") &&
+                       !tao::magic::IsPublicGlobalUnicastIp("100.64.0.1") &&
+                       !tao::magic::IsPublicGlobalUnicastIp("::1") &&
+                       !tao::magic::IsPublicGlobalUnicastIp("fc00::1") &&
+                       !tao::magic::IsPublicGlobalUnicastIp("::ffff:192.168.1.1") &&
+                       tao::magic::IsPublicGlobalUnicastIp("140.82.121.6");
+
+        std::vector<tao::magic::FeedItem> items;
+        bool xxeBlocked = !tao::magic::ParseRssOrAtomSafe("<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><rss/>", &items);
+        bool rssOk = tao::magic::ParseRssOrAtomSafe("<rss><channel><item><title>TaoView v3</title><link>https://example.com</link></item></channel></rss>", &items) &&
+                     items.size() == 1 && items[0].title == "TaoView v3";
+
+        auto decAgy = tao::magic::ExtractCandidateJson(tao::magic::MagicProvider::Agy,
+            "{\"response\":\"junk\",\"structured_output\":{\"manifestJson\":\"{\\\"schemaVersion\\\":\\\"magic-widget-v1\\\",\\\"title\\\":\\\"OK\\\"}\"}}");
+        auto decFence = tao::magic::ExtractCandidateJson(tao::magic::MagicProvider::Kimi,
+            "```json\n{\"schemaVersion\":\"magic-widget-v1\",\"title\":\"Fenced\"}\n```");
+        auto decUnsup = tao::magic::ExtractCandidateJson(tao::magic::MagicProvider::Kimi, "{\"unsupported\":true}");
+
+        // Circuit breaker + v2.4.2 orphan DesktopCardConfig self-heal
+        wchar_t magicTmp[MAX_PATH];
+        GetTempPathW(_countof(magicTmp), magicTmp);
+        std::wcscat(magicTmp, L"TaoViewMagicSelfTest");
+        CreateDirectoryW(magicTmp, nullptr);
+        tao::magic::MagicWidgetService msvc;
+        msvc.Initialize(magicTmp);
+        std::string instWid;
+        auto instOc = msvc.InstallManifest(
+            "{\"schemaVersion\":\"magic-widget-v1\",\"title\":\"熔断测试\",\"icon\":\"timer\",\"sizePreset\":\"8x8\",\"root\":{\"type\":\"text\",\"text\":\"ok\"}}",
+            &instWid);
+        msvc.ReportRenderFault(instWid, "fault1", 1000);
+        bool deg1 = msvc.FindById(instWid) && msvc.FindById(instWid)->health == tao::magic::MagicHealth::Degraded;
+        msvc.ReportRenderFault(instWid, "fault2", 2000);
+        msvc.ReportRenderFault(instWid, "fault3", 3000);
+        bool trip3 = msvc.FindById(instWid) && msvc.FindById(instWid)->health == tao::magic::MagicHealth::Tripped;
+        bool recov = msvc.RetryTrippedWidget(instWid) && msvc.FindById(instWid)->health == tao::magic::MagicHealth::Healthy;
+        int healed = msvc.SelfHealOrphanDesktopCards(magicTmp);
+        msvc.RemoveWidget(instWid);
+        DeleteFileW((std::wstring(magicTmp) + L"\\config.json").c_str());
+        RemoveDirectoryW((std::wstring(magicTmp) + L"\\magic-widgets").c_str());
+        RemoveDirectoryW(magicTmp);
+
+        Check("M5 MagicExpressionEngine, SSRF IP guard, XXE-safe RSS, ProviderAdapters, CircuitBreaker & v2.4.2 orphan self-heal",
+            e1 && e2 && e3 && e4 && e5 && stopped && ipGuard && xxeBlocked && rssOk &&
+            decAgy.ok && decAgy.candidateJson.find("\"OK\"") != std::string::npos &&
+            decFence.ok && !decUnsup.ok && decUnsup.isUnsupported &&
+            instOc == tao::magic::MagicOutcome::Ok && deg1 && trip3 && recov && healed >= 1);
+    }
+
+    // 21. M5: Loopback LocalApiServer live HTTP security gates (Origin 403, Host 403, Bearer 401, /health 200, /api/v1/surfaces 200)
+    {
+        WSADATA wsa{};
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+
+        wchar_t apiDir[MAX_PATH];
+        GetTempPathW(_countof(apiDir), apiDir);
+        std::wcscat(apiDir, L"TaoViewApiTest");
+        CreateDirectoryW(apiDir, nullptr);
+
+        tao::magic::MagicWidgetService apiMagic;
+        apiMagic.Initialize(apiDir);
+        tao::api::LocalApiServer srv;
+        bool started = srv.Start(apiDir, 29770, &apiMagic);
+        int port = srv.Status().port;
+        std::string token = srv.GetToken();
+
+        auto httpReq = [&](const std::string& rawReq) -> int {
+            SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (s == INVALID_SOCKET) return -1;
+            sockaddr_in addr{};
+            addr.sin_family = AF_INET;
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            addr.sin_port = htons(static_cast<u_short>(port));
+            if (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+                closesocket(s);
+                return -1;
+            }
+            send(s, rawReq.data(), static_cast<int>(rawReq.size()), 0);
+            char resp[512]{};
+            int n = recv(s, resp, sizeof(resp) - 1, 0);
+            closesocket(s);
+            if (n < 12) return -1;
+            return std::atoi(resp + 9);
+        };
+
+        char hbuf[64];
+        std::snprintf(hbuf, sizeof(hbuf), "127.0.0.1:%d", port);
+        int stHealth = started ? httpReq(std::string("GET /health HTTP/1.1\r\nHost: ") + hbuf + "\r\n\r\n") : -1;
+        int stOrigin = started ? httpReq(std::string("GET /api/v1/surfaces HTTP/1.1\r\nHost: ") + hbuf + "\r\nOrigin: https://evil.com\r\nAuthorization: Bearer " + token + "\r\n\r\n") : -1;
+        int stHost   = started ? httpReq(std::string("GET /api/v1/surfaces HTTP/1.1\r\nHost: evil.com:") + std::to_string(port) + "\r\nAuthorization: Bearer " + token + "\r\n\r\n") : -1;
+        int stNoAuth = started ? httpReq(std::string("GET /api/v1/surfaces HTTP/1.1\r\nHost: ") + hbuf + "\r\n\r\n") : -1;
+        int stAuthed = started ? httpReq(std::string("GET /api/v1/surfaces HTTP/1.1\r\nHost: ") + hbuf + "\r\nAuthorization: Bearer " + token + "\r\n\r\n") : -1;
+
+        srv.Stop();
+        DeleteFileW((std::wstring(apiDir) + L"\\api-token").c_str());
+        DeleteFileW((std::wstring(apiDir) + L"\\api-endpoint.json").c_str());
+        RemoveDirectoryW((std::wstring(apiDir) + L"\\magic-widgets").c_str());
+        RemoveDirectoryW(apiDir);
+        WSACleanup();
+        Check("M5 LocalApiServer enforces 127.0.0.1 bind, /health 200, Origin 403, Host 403, missing Bearer 401 & valid Bearer 200",
+            started && token.size() == 64 &&
+            stHealth == 200 && stOrigin == 403 && stHost == 403 && stNoAuth == 401 && stAuthed == 200);
+    }
+
+    // 22. M6: ConsoleOriginClassifier preserves user terminals & silences scheduled-task/service/script consoles
+    {
+        auto vUserWt = tao::console::ClassifyConsoleOrigin(L"wt.exe", L"explorer.exe", L"", L"wt.exe");
+        auto vUserCmd = tao::console::ClassifyConsoleOrigin(L"cmd.exe", L"explorer.exe", L"", L"cmd.exe");
+        auto vSvcPs = tao::console::ClassifyConsoleOrigin(L"powershell.exe", L"svchost.exe", L"", L"powershell -File sync.ps1");
+        auto vAgentPy = tao::console::ClassifyConsoleOrigin(L"python.exe", L"codex.exe", L"", L"python worker.py");
+        std::vector<std::wstring> wl = { L"my-debug-tool" };
+        auto vWl = tao::console::ClassifyConsoleOrigin(L"cmd.exe", L"svchost.exe", L"", L"cmd /c my-debug-tool.bat", &wl);
+
+        Check("M6 ConsoleOriginClassifier preserves user terminals & whitelist, silences svchost/agent script consoles",
+            vUserWt == tao::console::ConsoleOriginVerdict::AllowUserInteractive &&
+            vUserCmd == tao::console::ConsoleOriginVerdict::AllowUserInteractive &&
+            vSvcPs == tao::console::ConsoleOriginVerdict::SilenceBackground &&
+            vAgentPy == tao::console::ConsoleOriginVerdict::SilenceBackground &&
+            vWl == tao::console::ConsoleOriginVerdict::AllowUserInteractive);
+    }
+
+    // 23. M7: Performance Gate Verification (Binary < 2 MB, Cold Startup < 300 ms, Trimmed WS < 40 MB)
+    {
+        double smokeStartupMs = 9999.0;
+        size_t smokeWsBytes = 999999999;
+        if (const char* p = std::strstr(smokeOut, "StartupMs=")) smokeStartupMs = std::atof(p + 10);
+        if (const char* p = std::strstr(smokeOut, "WorkingSetBytes=")) smokeWsBytes = static_cast<size_t>(std::strtoull(p + 16, nullptr, 10));
+        double wsMb = static_cast<double>(smokeWsBytes) / (1024.0 * 1024.0);
+        std::printf("  [PerfGate] ExeSize=%.1f KB (<2048 KB) | Startup=%.2f ms (<300 ms) | WorkingSet=%.2f MB (<40 MB)\n",
+                    exeKb, smokeStartupMs, wsMb);
+        Check("M7 Performance targets met (<2MB exe, <300ms cold start, <40MB working set)",
+            exeKb < 2048.0 && smokeStartupMs < 300.0 && wsMb < 40.0);
     }
 
     std::printf("=== Native Summary: %d passed, %d failed ===\n", g_passed, g_failed);

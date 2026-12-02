@@ -1,15 +1,22 @@
 #include "tokens.h"
 #include "silent_run.h"
 #include "config.h"
+#include "backup_store.h"
+#include "desktop_icons.h"
+#include "hotkey_manager.h"
 #include "glass_surface.h"
 #include "wallpaper_window.h"
 #include "dock_window.h"
 #include "topbar_window.h"
 #include "widgets_window.h"
+#include "settings_window.h"
 #include "tray_icon.h"
 #include "taskbar_helper.h"
-#include "settings_window.h"
 #include "updater.h"
+#include "magic_core.h"
+#include "magic_studio.h"
+#include "local_api.h"
+#include "silent_console.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -21,20 +28,38 @@
 
 namespace {
 
+constexpr int kHkPrevPage = 101;
+constexpr int kHkNextPage = 102;
+
 struct AppContext {
     HINSTANCE hInst = nullptr;
     tao::AppConfig cfg{};
+    wchar_t dataDir[MAX_PATH]{};
+    wchar_t backupPath[MAX_PATH]{};
+
     tao::gfx::SharedGfxDevice gfx;
     tao::taskbar::TaskbarHelper taskbar;
+    tao::DesktopIconsToggle desktopIcons;
+    tao::GlobalHotkeyManager hotkeys;
+    tao::console::SilentConsoleService silentConsole;
+    tao::magic::MagicWidgetService magicSvc;
+    tao::api::LocalApiServer localApi;
+
     tao::wallpaper::WallpaperWindow wallpaper;
     tao::dock::DockWindow dock;
     tao::topbar::TopBarWindow topbar;
     tao::widgets::WidgetsWindow widgets;
     tao::settings::SettingsWindow settings;
+    tao::magic::MagicStudioWindow magicStudio;
     tao::tray::TrayIconHost tray;
 };
 
 AppContext* g_appCtx = nullptr;
+
+void TrimOwnWorkingSet() noexcept {
+    // Release cold startup pages so idle working set stays well below 40 MB target
+    SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
+}
 
 void WriteDiagnosticLog(const char* message) noexcept {
     if (!message) return;
@@ -72,11 +97,32 @@ void ReinitializeGraphicsDevice(AppContext* app) noexcept {
     app->widgets.RecreateSurface(&app->gfx);
 }
 
+void OnMagicChanged(void* ctx) {
+    auto* app = static_cast<AppContext*>(ctx);
+    if (!app) return;
+    app->widgets.ReloadCardsAndIcons();
+}
+
+void OpenMagicStudioAction(void* ctx) {
+    auto* app = static_cast<AppContext*>(ctx);
+    if (!app) return;
+    app->magicStudio.ShowOrFocus(app->hInst, &app->magicSvc, OnMagicChanged, app);
+}
+
 void ApplyConfigEverywhere(void* ctx, const tao::AppConfig& updated) {
     auto* app = static_cast<AppContext*>(ctx);
     if (!app) return;
     app->cfg = updated;
     app->taskbar.SetHidden(app->cfg.hideNativeTaskbar);
+    app->desktopIcons.SetNativeDesktopIconsVisible(!app->cfg.hideNativeDesktopIcons, app->backupPath);
+    app->silentConsole.SetEnabled(app->cfg.silentConsoleEnabled);
+    if (app->cfg.localApiEnabled) {
+        if (!app->localApi.Status().isRunning || app->localApi.Status().port != app->cfg.localApiPort) {
+            app->localApi.Start(app->dataDir, app->cfg.localApiPort, &app->magicSvc, OnMagicChanged, app);
+        }
+    } else {
+        app->localApi.Stop();
+    }
     app->wallpaper.ApplyConfig(app->cfg);
     app->dock.ApplyConfig(app->cfg);
     app->topbar.ApplyConfig(app->cfg);
@@ -123,7 +169,10 @@ void OnTrayCommand(void* ctx, UINT cmdId) {
         break;
     case tao::tray::kCmdOpenSettings:
         app->settings.ShowOrFocus(app->hInst, app->tray.Hwnd(), app->cfg,
-                                  ApplyConfigEverywhere, CheckUpdatesAction, app);
+                                  ApplyConfigEverywhere, CheckUpdatesAction, OpenMagicStudioAction, app);
+        break;
+    case tao::tray::kCmdOpenMagicStudio:
+        OpenMagicStudioAction(app);
         break;
     case tao::tray::kCmdToggleDock:
         app->cfg.dockEnabled = !app->cfg.dockEnabled;
@@ -184,7 +233,9 @@ int RunSmokeTest(HINSTANCE hInst, LARGE_INTEGER qpcFreq, LARGE_INTEGER qpcEntry)
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     AppContext app{};
     app.hInst = hInst;
+    tao::GetConfigDirectory(app.dataDir, MAX_PATH);
     tao::LoadOrMigrateConfig(&app.cfg);
+    app.magicSvc.Initialize(app.dataDir);
 
     tao::wallpaper::NoGpuReport gpuRep{};
     bool noGpu = tao::wallpaper::DetectNoGpuEnvironment(&gpuRep);
@@ -193,9 +244,12 @@ int RunSmokeTest(HINSTANCE hInst, LARGE_INTEGER qpcFreq, LARGE_INTEGER qpcEntry)
     if (gfxOk) {
         bool d = app.dock.Create(hInst, &app.gfx, nullptr, app.cfg);
         bool t = app.topbar.Create(hInst, &app.gfx, nullptr, app.cfg);
-        bool w = app.widgets.Create(hInst, &app.gfx, nullptr, &app.cfg, OnWallpaperChangedFromWidget, &app);
+        bool w = app.widgets.Create(hInst, &app.gfx, nullptr, &app.cfg, &app.magicSvc,
+                                    OnWallpaperChangedFromWidget, OpenMagicStudioAction, &app);
         uiOk = d && t && w;
     }
+
+    TrimOwnWorkingSet();
 
     LARGE_INTEGER qpcReady{};
     QueryPerformanceCounter(&qpcReady);
@@ -239,7 +293,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     QueryPerformanceFrequency(&qpcFreq);
     QueryPerformanceCounter(&qpcEntry);
 
-    // Zero-overhead CLI fast path BEFORE COM / DX / Window creation
     int silentRc = 0;
     if (tao::TryHandleSilentRunEarly(&silentRc)) {
         return silentRc;
@@ -259,7 +312,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     AppContext app{};
     g_appCtx = &app;
     app.hInst = hInst;
+    tao::GetConfigDirectory(app.dataDir, MAX_PATH);
+    std::swprintf(app.backupPath, _countof(app.backupPath), L"%s\\backup.json", app.dataDir);
     tao::LoadOrMigrateConfig(&app.cfg);
+
+    // M5: Initialize MagicWidgetService + v2.4.2 orphan DesktopCardConfig self-heal
+    app.magicSvc.Initialize(app.dataDir);
+    app.magicSvc.SelfHealOrphanDesktopCards(app.dataDir);
 
     if (!app.tray.Create(hInst, OnTrayCommand, &app)) {
         WriteDiagnosticLog("TrayIconHost::Create failed.");
@@ -278,24 +337,49 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     if (!app.wallpaper.Create(hInst, app.cfg)) WriteDiagnosticLog("WallpaperWindow::Create failed.");
     if (!app.dock.Create(hInst, &app.gfx, notifyHwnd, app.cfg)) WriteDiagnosticLog("DockWindow::Create failed.");
     if (!app.topbar.Create(hInst, &app.gfx, notifyHwnd, app.cfg)) WriteDiagnosticLog("TopBarWindow::Create failed.");
-    if (!app.widgets.Create(hInst, &app.gfx, notifyHwnd, &app.cfg, OnWallpaperChangedFromWidget, &app)) {
+    if (!app.widgets.Create(hInst, &app.gfx, notifyHwnd, &app.cfg, &app.magicSvc,
+                            OnWallpaperChangedFromWidget, OpenMagicStudioAction, &app)) {
         WriteDiagnosticLog("WidgetsWindow::Create failed.");
     }
 
-    // Completely hide Windows native taskbar while keeping bottom WorkingArea free (restored on exit)
+    if (notifyHwnd) {
+        app.hotkeys.Register(notifyHwnd, kHkPrevPage, L"Ctrl+Alt+Left");
+        app.hotkeys.Register(notifyHwnd, kHkNextPage, L"Ctrl+Alt+Right");
+    }
+
     app.taskbar.SetHidden(app.cfg.hideNativeTaskbar);
+    if (app.cfg.hideNativeDesktopIcons) {
+        app.desktopIcons.SetNativeDesktopIconsVisible(false, app.backupPath);
+    }
+    app.silentConsole.SetEnabled(app.cfg.silentConsoleEnabled);
+    if (app.cfg.localApiEnabled) {
+        app.localApi.Start(app.dataDir, app.cfg.localApiPort, &app.magicSvc, OnMagicChanged, &app);
+    }
+
     HWINEVENTHOOK taskbarShowHook = SetWinEventHook(
         EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, TaskbarShowEventProc,
         0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 
+    TrimOwnWorkingSet();
+
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_HOTKEY) {
+            if (msg.wParam == kHkPrevPage) app.widgets.SwitchPage(-1);
+            else if (msg.wParam == kHkNextPage) app.widgets.SwitchPage(1);
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
 
     if (taskbarShowHook) UnhookWinEvent(taskbarShowHook);
+    if (notifyHwnd) app.hotkeys.UnregisterAll(notifyHwnd);
+    app.localApi.Stop();
+    app.silentConsole.Shutdown();
+    app.desktopIcons.RestoreOriginalState(app.backupPath);
     app.taskbar.RestoreOriginalState();
+    app.magicStudio.Destroy();
     app.settings.Destroy();
     app.tray.Destroy();
     app.widgets.Destroy();

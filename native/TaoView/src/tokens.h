@@ -5,8 +5,8 @@
 
 namespace tao::tokens {
 
-inline constexpr wchar_t kVersionW[] = L"3.1.0";
-inline constexpr char kVersionA[] = "3.1.0";
+inline constexpr wchar_t kVersionW[] = L"3.2.0";
+inline constexpr char kVersionA[] = "3.2.0";
 inline constexpr int kConfigSchemaVersion = 5;
 
 // Modular 16px Micro-Grid Geometry (Design System 2.0)

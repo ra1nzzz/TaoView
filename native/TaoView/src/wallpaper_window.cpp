@@ -1,4 +1,5 @@
 #include "wallpaper_window.h"
+#include "appbar_helper.h"
 #include "tokens.h"
 #include "orbit_wave_vs_bc.h"
 #include "orbit_wave_ps_bc.h"
@@ -41,6 +42,14 @@ void WallpaperWindow::UpdatePrimaryMonitorBounds() noexcept {
     }
 }
 
+bool WallpaperWindow::ShouldPauseForFullscreen() const noexcept {
+    if (!m_cfg.pauseOnFullscreen) return false;
+    HWND fg = GetForegroundWindow();
+    if (!fg || fg == m_hwnd) return false;
+    RECT monRc{ m_monX, m_monY, m_monX + m_monW, m_monY + m_monH };
+    return topbar::AppBarHelper::IsWindowFullscreenOnMonitor(fg, monRc);
+}
+
 void WallpaperWindow::AttachBehindDesktopIcons() noexcept {
     if (!m_hwnd) return;
     HWND progman = FindWindowW(L"Progman", L"Program Manager");
@@ -74,6 +83,8 @@ void WallpaperWindow::AttachBehindDesktopIcons() noexcept {
         }
     }
 
+    m_raisedDesktop = raisedDesktop;
+
     if (targetParent && IsWindow(targetParent)) {
         m_workerW = targetParent;
         m_defView = defViewForZ;
@@ -84,16 +95,20 @@ void WallpaperWindow::AttachBehindDesktopIcons() noexcept {
         style |= static_cast<LONG_PTR>(WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS);
         SetWindowLongPtrW(m_hwnd, GWL_STYLE, style);
 
-        if (raisedDesktop) {
-            LONG_PTR ex = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
-            ex |= static_cast<LONG_PTR>(WS_EX_LAYERED | WS_EX_TRANSPARENT);
+        // Keep WS_EX_TRANSPARENT without forcing GDI-layered alpha when DComp is active
+        LONG_PTR ex = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
+        ex |= static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        if (raisedDesktop && m_dcompFailed) {
+            ex |= static_cast<LONG_PTR>(WS_EX_LAYERED);
             SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, ex);
             SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
+        } else {
+            ex &= ~static_cast<LONG_PTR>(WS_EX_LAYERED);
+            SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, ex);
         }
 
         SetParent(m_hwnd, targetParent);
 
-        // Translate primary monitor screen coordinates to parent client space (fixes negative secondary monitor coords)
         POINT topLeft{ m_monX, m_monY };
         ScreenToClient(targetParent, &topLeft);
         HWND insertAfter = (defViewForZ && IsWindow(defViewForZ)) ? defViewForZ : HWND_TOP;
@@ -113,50 +128,110 @@ void WallpaperWindow::AttachBehindDesktopIcons() noexcept {
     }
 }
 
-void WallpaperWindow::ReleaseGpuPipeline() noexcept {
+void WallpaperWindow::ReleasePipeline() noexcept {
     m_cb.Reset();
     m_ps.Reset();
     m_vs.Reset();
     m_rtv.Reset();
+    if (m_dcompVisual) m_dcompVisual->SetContent(nullptr);
+    if (m_dcompTarget) m_dcompTarget->SetRoot(nullptr);
+    if (m_dcompDev) m_dcompDev->Commit();
     m_swap.Reset();
+    m_dcompVisual.Reset();
+    m_dcompTarget.Reset();
+    m_dcompDev.Reset();
     m_ctx.Reset();
     m_dev.Reset();
+    m_swapW = 0;
+    m_swapH = 0;
+    m_scaledSrcW = 0;
+    m_scaledSrcH = 0;
 }
 
-bool WallpaperWindow::InitGpuPipeline() noexcept {
-    ReleaseGpuPipeline();
-    D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+bool WallpaperWindow::InitDCompSwapChain(int bufW, int bufH, bool allowWarp) noexcept {
+    if (!m_hwnd || bufW <= 0 || bufH <= 0) return false;
+    if (m_swap && m_swapW == bufW && m_swapH == bufH && m_dcompDev && m_dcompVisual) {
+        return true;
+    }
+
+    ReleasePipeline();
+
+    D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
-                                 &fl, 1, D3D11_SDK_VERSION, &m_dev, nullptr, &m_ctx))) {
+    m_isWarp = false;
+
+    HRESULT hr = D3D11CreateDevice(
+        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
+        fls, _countof(fls), D3D11_SDK_VERSION, &m_dev, nullptr, &m_ctx);
+    if (FAILED(hr) && allowWarp) {
+        hr = D3D11CreateDevice(
+            nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags,
+            fls, _countof(fls), D3D11_SDK_VERSION, &m_dev, nullptr, &m_ctx);
+        if (SUCCEEDED(hr)) m_isWarp = true;
+    }
+    if (FAILED(hr) || !m_dev || !m_ctx) {
+        ReleasePipeline();
         return false;
     }
+
     ComPtr<IDXGIDevice> dxgiDev;
     ComPtr<IDXGIAdapter> adapter;
     ComPtr<IDXGIFactory2> factory;
     if (FAILED(m_dev.As(&dxgiDev)) || FAILED(dxgiDev->GetAdapter(&adapter)) ||
         FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) {
-        ReleaseGpuPipeline();
+        ReleasePipeline();
         return false;
     }
+
+    if (FAILED(DCompositionCreateDevice(dxgiDev.Get(), IID_PPV_ARGS(&m_dcompDev))) ||
+        FAILED(m_dcompDev->CreateTargetForHwnd(m_hwnd, TRUE, &m_dcompTarget)) ||
+        FAILED(m_dcompDev->CreateVisual(&m_dcompVisual))) {
+        ReleasePipeline();
+        return false;
+    }
+
     DXGI_SWAP_CHAIN_DESC1 sc{};
-    sc.Width = static_cast<UINT>(m_monW);
-    sc.Height = static_cast<UINT>(m_monH);
+    sc.Width = static_cast<UINT>(bufW);
+    sc.Height = static_cast<UINT>(bufH);
     sc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     sc.SampleDesc.Count = 1;
     sc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     sc.BufferCount = 2;
-    sc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    if (FAILED(factory->CreateSwapChainForHwnd(m_dev.Get(), m_hwnd, &sc, nullptr, nullptr, &m_swap))) {
-        ReleaseGpuPipeline();
+    sc.Scaling = DXGI_SCALING_STRETCH;
+    sc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    sc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+
+    if (FAILED(factory->CreateSwapChainForComposition(m_dev.Get(), &sc, nullptr, &m_swap))) {
+        ReleasePipeline();
         return false;
     }
+
     ComPtr<ID3D11Texture2D> back;
     if (FAILED(m_swap->GetBuffer(0, IID_PPV_ARGS(&back))) ||
-        FAILED(m_dev->CreateRenderTargetView(back.Get(), nullptr, &m_rtv)) ||
-        FAILED(m_dev->CreateVertexShader(g_orbitWaveVS, sizeof(g_orbitWaveVS), nullptr, &m_vs)) ||
+        FAILED(m_dev->CreateRenderTargetView(back.Get(), nullptr, &m_rtv))) {
+        ReleasePipeline();
+        return false;
+    }
+
+    m_dcompVisual->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
+    m_dcompVisual->SetContent(m_swap.Get());
+    m_dcompTarget->SetRoot(m_dcompVisual.Get());
+    m_swapW = bufW;
+    m_swapH = bufH;
+    UpdateVisualScale(bufW, bufH);
+    m_dcompDev->Commit();
+    m_dcompFailed = false;
+    return true;
+}
+
+bool WallpaperWindow::InitGpuShaders() noexcept {
+    if (!m_dev) return false;
+    if (m_vs && m_ps && m_cb) return true;
+
+    if (FAILED(m_dev->CreateVertexShader(g_orbitWaveVS, sizeof(g_orbitWaveVS), nullptr, &m_vs)) ||
         FAILED(m_dev->CreatePixelShader(g_orbitWavePS, sizeof(g_orbitWavePS), nullptr, &m_ps))) {
-        ReleaseGpuPipeline();
+        m_vs.Reset();
+        m_ps.Reset();
         return false;
     }
     D3D11_BUFFER_DESC bd{};
@@ -164,18 +239,71 @@ bool WallpaperWindow::InitGpuPipeline() noexcept {
     bd.Usage = D3D11_USAGE_DEFAULT;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (FAILED(m_dev->CreateBuffer(&bd, nullptr, &m_cb))) {
-        ReleaseGpuPipeline();
+        m_vs.Reset();
+        m_ps.Reset();
+        m_cb.Reset();
         return false;
     }
     return true;
 }
 
+void WallpaperWindow::UpdateVisualScale(int srcW, int srcH) noexcept {
+    if (!m_dcompVisual || srcW <= 0 || srcH <= 0 || m_monW <= 0 || m_monH <= 0) return;
+    if (m_scaledSrcW == srcW && m_scaledSrcH == srcH) return;
+    D2D_MATRIX_3X2_F mat{};
+    mat._11 = static_cast<float>(m_monW) / static_cast<float>(srcW);
+    mat._12 = 0.0f;
+    mat._21 = 0.0f;
+    mat._22 = static_cast<float>(m_monH) / static_cast<float>(srcH);
+    mat._31 = 0.0f;
+    mat._32 = 0.0f;
+    m_dcompVisual->SetTransform(mat);
+    m_scaledSrcW = srcW;
+    m_scaledSrcH = srcH;
+}
+
+bool WallpaperWindow::PresentBgraBuffer(const uint32_t* pixels, int w, int h) noexcept {
+    if (!pixels || w <= 0 || h <= 0) return false;
+    if (!m_dcompFailed && InitDCompSwapChain(w, h, true)) {
+        ComPtr<ID3D11Texture2D> back;
+        if (SUCCEEDED(m_swap->GetBuffer(0, IID_PPV_ARGS(&back))) && back) {
+            UpdateVisualScale(w, h);
+            m_ctx->UpdateSubresource(back.Get(), 0, nullptr, pixels, static_cast<UINT>(w * 4), 0);
+            HRESULT hr = m_swap->Present(1, 0);
+            m_dcompDev->Commit();
+            if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+                HandleDeviceLostOrFallback();
+                return false;
+            }
+            return SUCCEEDED(hr);
+        }
+    }
+
+    // Last-resort GDI fallback when DComp is unavailable
+    HDC hdc = GetDC(m_hwnd);
+    if (!hdc) return false;
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    SetStretchBltMode(hdc, HALFTONE);
+    StretchDIBits(hdc, 0, 0, m_monW, m_monH, 0, 0, w, h, pixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
+    ReleaseDC(m_hwnd, hdc);
+    return true;
+}
+
 void WallpaperWindow::HandleDeviceLostOrFallback() noexcept {
-    ReleaseGpuPipeline();
+    ReleasePipeline();
     NoGpuReport rep{};
     m_useCpu = DetectNoGpuEnvironment(&rep);
-    if (!m_useCpu && !InitGpuPipeline()) {
-        m_useCpu = true;
+    if (!m_useCpu) {
+        if (!InitDCompSwapChain(m_monW, m_monH, false) || !InitGpuShaders()) {
+            ReleasePipeline();
+            m_useCpu = true;
+        }
     }
     if (m_useCpu && !m_cpuPixels) {
         ComputeCpuSurfaceSize(m_monW, m_monH, &m_cpuW, &m_cpuH);
@@ -197,7 +325,7 @@ void WallpaperWindow::LoadStaticImage(const wchar_t* path) noexcept {
     if (FAILED(dec->GetFrame(0, &frame))) return;
     ComPtr<IWICFormatConverter> conv;
     if (FAILED(wic->CreateFormatConverter(&conv))) return;
-    if (FAILED(conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA,
+    if (FAILED(conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA,
                                 WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return;
     UINT w = 0, h = 0;
     conv->GetSize(&w, &h);
@@ -231,7 +359,7 @@ bool WallpaperWindow::Create(HINSTANCE hInst, const AppConfig& cfg) noexcept {
     RegisterClassExW(&wc);
 
     m_hwnd = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+        WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
         wc.lpszClassName, L"TaoView Wallpaper",
         WS_POPUP,
         m_monX, m_monY, m_monW, m_monH,
@@ -242,13 +370,20 @@ bool WallpaperWindow::Create(HINSTANCE hInst, const AppConfig& cfg) noexcept {
 
     NoGpuReport rep{};
     m_useCpu = DetectNoGpuEnvironment(&rep);
-    if (!m_useCpu && !InitGpuPipeline()) {
-        m_useCpu = true;
+    if (!m_useCpu) {
+        if (!InitDCompSwapChain(m_monW, m_monH, false) || !InitGpuShaders()) {
+            ReleasePipeline();
+            m_useCpu = true;
+        }
     }
 
     if (m_useCpu) {
         ComputeCpuSurfaceSize(m_monW, m_monH, &m_cpuW, &m_cpuH);
         m_cpuPixels = static_cast<uint32_t*>(_aligned_malloc(static_cast<size_t>(m_cpuW) * m_cpuH * 4, 32));
+        if (!InitDCompSwapChain(m_cpuW, m_cpuH, true)) {
+            m_dcompFailed = true;
+            AttachBehindDesktopIcons();
+        }
     }
 
     ApplyConfig(cfg);
@@ -284,34 +419,17 @@ void WallpaperWindow::RenderTick() noexcept {
     if (!m_hwnd || !m_cfg.wallpaperEnabled) return;
 
     if (_wcsicmp(m_cfg.wallpaperPreset, L"solid") == 0) {
-        HDC hdc = GetDC(m_hwnd);
-        if (hdc) {
-            RECT rc{ 0, 0, m_monW, m_monH };
-            HBRUSH br = CreateSolidBrush(RGB(5, 7, 18)); // tokens::kVoidArgb
-            FillRect(hdc, &rc, br);
-            DeleteObject(br);
-            ReleaseDC(m_hwnd, hdc);
-        }
+        static const uint32_t kSolidPx[4] = { 0xFF050712u, 0xFF050712u, 0xFF050712u, 0xFF050712u };
+        PresentBgraBuffer(kSolidPx, 2, 2);
         return;
     }
 
     if (_wcsicmp(m_cfg.wallpaperPreset, L"custom") == 0 && m_imgPixels && m_imgW > 0 && m_imgH > 0) {
-        HDC hdc = GetDC(m_hwnd);
-        if (hdc) {
-            BITMAPINFO bmi{};
-            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmi.bmiHeader.biWidth = m_imgW;
-            bmi.bmiHeader.biHeight = -m_imgH; // top-down
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            SetStretchBltMode(hdc, HALFTONE);
-            StretchDIBits(hdc, 0, 0, m_monW, m_monH, 0, 0, m_imgW, m_imgH,
-                          m_imgPixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
-            ReleaseDC(m_hwnd, hdc);
-        }
+        PresentBgraBuffer(m_imgPixels, m_imgW, m_imgH);
         return;
     }
+
+    if (ShouldPauseForFullscreen()) return;
 
     LARGE_INTEGER now{};
     QueryPerformanceCounter(&now);
@@ -327,7 +445,7 @@ void WallpaperWindow::RenderTick() noexcept {
         }
     }
 
-    if (!m_useCpu && m_swap && m_ctx && m_rtv && m_vs && m_ps && m_cb) {
+    if (!m_useCpu && InitDCompSwapChain(m_monW, m_monH, false) && InitGpuShaders() && m_rtv) {
         OrbitCBuffer cbData{};
         cbData.params[0] = timeSec;
         cbData.params[1] = m_cfg.wallpaperSpeed;
@@ -350,37 +468,23 @@ void WallpaperWindow::RenderTick() noexcept {
         m_ctx->PSSetConstantBuffers(0, 1, cbs);
         m_ctx->Draw(3, 0);
         HRESULT hr = m_swap->Present(1, 0);
+        if (m_dcompDev) m_dcompDev->Commit();
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
             HandleDeviceLostOrFallback();
         }
         return;
     }
 
+    if (!m_cpuPixels) {
+        ComputeCpuSurfaceSize(m_monW, m_monH, &m_cpuW, &m_cpuH);
+        m_cpuPixels = static_cast<uint32_t*>(_aligned_malloc(static_cast<size_t>(m_cpuW) * m_cpuH * 4, 32));
+    }
     if (m_cpuPixels && m_cpuW > 0 && m_cpuH > 0) {
         RenderOrbitWaveCpuFrame(
             m_cpuPixels, m_cpuW, m_cpuH, timeSec,
             m_cfg.wallpaperSpeed, m_cfg.wallpaperBrightness,
             mx, my, m_cfg.wallpaperCursorInteractive);
-
-        HDC hdc = GetDC(m_hwnd);
-        if (hdc) {
-            BITMAPINFO bmi{};
-            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmi.bmiHeader.biWidth = m_cpuW;
-            bmi.bmiHeader.biHeight = -m_cpuH;
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            if (m_cpuW == m_monW && m_cpuH == m_monH) {
-                SetDIBitsToDevice(hdc, 0, 0, m_cpuW, m_cpuH, 0, 0, 0, m_cpuH,
-                                  m_cpuPixels, &bmi, DIB_RGB_COLORS);
-            } else {
-                SetStretchBltMode(hdc, COLORONCOLOR);
-                StretchDIBits(hdc, 0, 0, m_monW, m_monH, 0, 0, m_cpuW, m_cpuH,
-                              m_cpuPixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
-            }
-            ReleaseDC(m_hwnd, hdc);
-        }
+        PresentBgraBuffer(m_cpuPixels, m_cpuW, m_cpuH);
     }
 }
 
@@ -394,7 +498,7 @@ void WallpaperWindow::Destroy() noexcept {
     m_cpuPixels = nullptr;
     std::free(m_imgPixels);
     m_imgPixels = nullptr;
-    ReleaseGpuPipeline();
+    ReleasePipeline();
 }
 
 LRESULT CALLBACK WallpaperWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -420,9 +524,8 @@ LRESULT CALLBACK WallpaperWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             _aligned_free(self->m_cpuPixels);
             self->m_cpuPixels = static_cast<uint32_t*>(
                 _aligned_malloc(static_cast<size_t>(self->m_cpuW) * self->m_cpuH * 4, 32));
-        } else if (self->m_swap) {
-            self->HandleDeviceLostOrFallback();
         }
+        self->ReleasePipeline();
         self->RenderTick();
         return 0;
     }

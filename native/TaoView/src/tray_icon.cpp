@@ -8,6 +8,7 @@ namespace tao::tray {
 
 namespace {
 constexpr UINT kTrayMsg = WM_APP + 50;
+constexpr UINT_PTR kRetryTrayTimerId = 99;
 } // namespace
 
 bool TrayIconHost::AddTrayIcon() noexcept {
@@ -42,10 +43,17 @@ bool TrayIconHost::Create(HINSTANCE hInst, TrayCommandCallback onCmd, void* ctx)
     m_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"",
                              WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, hInst, this);
     if (!m_hwnd) return false;
-    return AddTrayIcon();
+    if (!AddTrayIcon()) {
+        m_retryCount = 0;
+        SetTimer(m_hwnd, kRetryTrayTimerId, 1500, nullptr);
+    }
+    return true;
 }
 
 void TrayIconHost::Destroy() noexcept {
+    if (m_hwnd) {
+        KillTimer(m_hwnd, kRetryTrayTimerId);
+    }
     if (m_hwnd && m_added) {
         NOTIFYICONDATAW nid{};
         nid.cbSize = sizeof(nid);
@@ -82,6 +90,16 @@ LRESULT CALLBACK TrayIconHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (self->m_onCmd) self->m_onCmd(self->m_ctx, kCmdOpenSettings);
         return 0;
     }
+    if (msg == WM_TIMER && wp == kRetryTrayTimerId) {
+        if (self->AddTrayIcon() || ++self->m_retryCount >= 5) {
+            KillTimer(hwnd, kRetryTrayTimerId);
+        }
+        return 0;
+    }
+    if (msg == WM_CLOSE) {
+        if (self->m_onCmd) self->m_onCmd(self->m_ctx, kCmdExit);
+        return 0;
+    }
     if (msg == WM_ENDSESSION || msg == WM_QUERYENDSESSION) {
         if (msg == WM_ENDSESSION && wp != 0 && self->m_onCmd) {
             self->m_onCmd(self->m_ctx, kCmdExit);
@@ -98,6 +116,7 @@ LRESULT CALLBACK TrayIconHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         SetForegroundWindow(hwnd);
         HMENU menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, kCmdOpenSettings, L"打开设置面板");
+        AppendMenuW(menu, MF_STRING, kCmdOpenMagicStudio, L"打开 Magic Studio");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, kCmdToggleDock, L"显示 / 隐藏 Dock");
         AppendMenuW(menu, MF_STRING, kCmdToggleTopBar, L"显示 / 隐藏 顶栏");
