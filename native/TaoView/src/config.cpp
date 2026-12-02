@@ -109,6 +109,17 @@ void PatchJsonWithConfig(JsonValue& doc, const AppConfig& cfg) {
     tb.Set("BrandText", JsonValue::FromWide(cfg.topBarBrandText));
     tb.Set("Height", JsonValue::MakeInt(cfg.topBarHeight));
     tb.Set("ReserveWorkArea", JsonValue::MakeBool(cfg.topBarReserveWorkArea));
+    tb.Set("ShowActiveWindow", JsonValue::MakeBool(cfg.topBarShowActiveWindow));
+    tb.Set("ShowClock", JsonValue::MakeBool(cfg.topBarShowClock));
+    tb.Set("Clock24Hour", JsonValue::MakeBool(cfg.topBarClock24Hour));
+    tb.Set("ClockShowSeconds", JsonValue::MakeBool(cfg.topBarClockShowSeconds));
+    tb.Set("ShowStats", JsonValue::MakeBool(cfg.topBarShowStats));
+    tb.Set("ShowNetwork", JsonValue::MakeBool(cfg.topBarShowNetwork));
+    tb.Set("ShowBluetooth", JsonValue::MakeBool(cfg.topBarShowBluetooth));
+    tb.Set("ShowVolume", JsonValue::MakeBool(cfg.topBarShowVolume));
+    tb.Set("ShowIme", JsonValue::MakeBool(cfg.topBarShowIme));
+    tb.Set("ShowQuickPanel", JsonValue::MakeBool(cfg.topBarShowQuickPanel));
+    tb.Set("ShowNotifications", JsonValue::MakeBool(cfg.topBarShowNotifications));
 
     JsonValue& dk = doc.EnsureObject("Dock");
     dk.Set("Enabled", JsonValue::MakeBool(cfg.dockEnabled));
@@ -120,6 +131,8 @@ void PatchJsonWithConfig(JsonValue& doc, const AppConfig& cfg) {
     dk.Set("BottomMargin", JsonValue::MakeInt(cfg.dockBottomMargin));
     dk.Set("ShowStartButton", JsonValue::MakeBool(cfg.dockShowStartButton));
     dk.Set("ShowTrayButton", JsonValue::MakeBool(cfg.dockShowTrayButton));
+    dk.Set("ShowRunningIndicator", JsonValue::MakeBool(cfg.dockShowRunningDot));
+    dk.Set("ShowSystemShortcuts", JsonValue::MakeBool(cfg.dockShowSystemShortcuts));
 
     JsonValue& wg = doc.EnsureObject("Widgets");
     wg.Set("Enabled", JsonValue::MakeBool(cfg.widgetsEnabled));
@@ -140,6 +153,8 @@ void PatchJsonWithConfig(JsonValue& doc, const AppConfig& cfg) {
 
     JsonValue& dz = doc.EnsureObject("DesktopZones");
     dz.Set("EnableDesktopZones", JsonValue::MakeBool(cfg.desktopZonesEnabled));
+    dz.Set("Locked", JsonValue::MakeBool(cfg.desktopZonesLocked));
+    dz.Set("IconSize", JsonValue::MakeInt(cfg.desktopZoneIconSize));
     dz.Set("HideNativeDesktopIcons", JsonValue::MakeBool(cfg.hideNativeDesktopIcons));
     dz.Set("MicroGridUnitDip", JsonValue::MakeNumber(cfg.microGridUnitDip));
     dz.Set("FluidOrbCol", JsonValue::MakeInt(cfg.fluidOrbCol));
@@ -149,6 +164,8 @@ void PatchJsonWithConfig(JsonValue& doc, const AppConfig& cfg) {
 
     JsonValue& gn = doc.EnsureObject("Genie");
     gn.Set("EnableGenieAnimation", JsonValue::MakeBool(cfg.genieEnabled));
+    gn.Set("MinimizeDurationMs", JsonValue::MakeInt(cfg.genieMinimizeMs));
+    gn.Set("RestoreDurationMs", JsonValue::MakeInt(cfg.genieRestoreMs));
 
     JsonValue& api = doc.EnsureObject("LocalApi");
     api.Set("Enabled", JsonValue::MakeBool(cfg.localApiEnabled));
@@ -333,6 +350,17 @@ bool MigrateLegacyJsonInDir(const wchar_t* dirPath, AppConfig* outCfg, bool* out
         ReadIntKey(*tb, "Height", &outCfg->topBarHeight);
         outCfg->topBarHeight = ClampInt(outCfg->topBarHeight, 26, 48);
         ReadBoolKey(*tb, "ReserveWorkArea", &outCfg->topBarReserveWorkArea);
+        ReadBoolKey(*tb, "ShowActiveWindow", &outCfg->topBarShowActiveWindow);
+        ReadBoolKey(*tb, "ShowClock", &outCfg->topBarShowClock);
+        ReadBoolKey(*tb, "Clock24Hour", &outCfg->topBarClock24Hour);
+        ReadBoolKey(*tb, "ClockShowSeconds", &outCfg->topBarClockShowSeconds);
+        ReadBoolKey(*tb, "ShowStats", &outCfg->topBarShowStats);
+        ReadBoolKey(*tb, "ShowNetwork", &outCfg->topBarShowNetwork);
+        ReadBoolKey(*tb, "ShowBluetooth", &outCfg->topBarShowBluetooth);
+        ReadBoolKey(*tb, "ShowVolume", &outCfg->topBarShowVolume);
+        ReadBoolKey(*tb, "ShowIme", &outCfg->topBarShowIme);
+        ReadBoolKey(*tb, "ShowQuickPanel", &outCfg->topBarShowQuickPanel);
+        ReadBoolKey(*tb, "ShowNotifications", &outCfg->topBarShowNotifications);
     }
 
     if (const JsonValue* dk = doc.Find("Dock"); dk && dk->IsObject()) {
@@ -349,6 +377,8 @@ bool MigrateLegacyJsonInDir(const wchar_t* dirPath, AppConfig* outCfg, bool* out
         outCfg->dockBottomMargin = ClampInt(outCfg->dockBottomMargin, 4, 24);
         ReadBoolKey(*dk, "ShowStartButton", &outCfg->dockShowStartButton);
         ReadBoolKey(*dk, "ShowTrayButton", &outCfg->dockShowTrayButton);
+        ReadBoolKey(*dk, "ShowRunningIndicator", &outCfg->dockShowRunningDot);
+        ReadBoolKey(*dk, "ShowSystemShortcuts", &outCfg->dockShowSystemShortcuts);
     }
 
     if (const JsonValue* wg = doc.Find("Widgets"); wg && wg->IsObject()) {
@@ -375,6 +405,10 @@ bool MigrateLegacyJsonInDir(const wchar_t* dirPath, AppConfig* outCfg, bool* out
 
     if (const JsonValue* gn = doc.Find("Genie"); gn && gn->IsObject()) {
         ReadBoolKey(*gn, "EnableGenieAnimation", &outCfg->genieEnabled);
+        ReadIntKey(*gn, "MinimizeDurationMs", &outCfg->genieMinimizeMs);
+        outCfg->genieMinimizeMs = ClampInt(outCfg->genieMinimizeMs, 240, 720);
+        ReadIntKey(*gn, "RestoreDurationMs", &outCfg->genieRestoreMs);
+        outCfg->genieRestoreMs = ClampInt(outCfg->genieRestoreMs, 240, 720);
     }
     if (const JsonValue* api = doc.Find("LocalApi"); api && api->IsObject()) {
         ReadBoolKey(*api, "Enabled", &outCfg->localApiEnabled);
@@ -388,6 +422,9 @@ bool MigrateLegacyJsonInDir(const wchar_t* dirPath, AppConfig* outCfg, bool* out
     double u = (schema >= 5) ? 16.0 : 17.35;
     if (const JsonValue* dz = doc.Find("DesktopZones"); dz && dz->IsObject()) {
         ReadBoolKey(*dz, "EnableDesktopZones", &outCfg->desktopZonesEnabled);
+        ReadBoolKey(*dz, "Locked", &outCfg->desktopZonesLocked);
+        ReadIntKey(*dz, "IconSize", &outCfg->desktopZoneIconSize);
+        outCfg->desktopZoneIconSize = ClampInt(outCfg->desktopZoneIconSize, 36, 56);
         ReadBoolKey(*dz, "HideNativeDesktopIcons", &outCfg->hideNativeDesktopIcons);
         ReadDoubleKey(*dz, "MicroGridUnitDip", &u);
         ReadIntKey(*dz, "FluidOrbCol", &outCfg->fluidOrbCol);
@@ -441,6 +478,194 @@ bool LoadOrMigrateConfig(AppConfig* outCfg, const wchar_t* overrideDir) noexcept
         return false;
     }
     return MigrateLegacyJsonInDir(dir, outCfg, nullptr);
+}
+
+const char* const kBuiltInCardTypes[kBuiltInCardCount] = {
+    "WeatherClock", "CpuGpu", "RamSsd", "MonthCalendar", "FluidOrb",
+    "PhotoAlbum", "QuickNotes", "HerdrQuota", "HerdrAgents", "CodingTokens", "MagicCreator"
+};
+
+const wchar_t* const kBuiltInCardLabels[kBuiltInCardCount] = {
+    L"天气与时钟", L"CPU / GPU 监控", L"内存 / 磁盘加速", L"月历与农历", L"流体壁纸球",
+    L"桌面相册", L"速记便签", L"Herdr 配额", L"Herdr Agents", L"Coding Tokens", L"Magic Creator"
+};
+
+namespace {
+
+struct CardDefaultLayout {
+    const char* id;
+    int col;
+    int row;
+    int spanCols;
+    int spanRows;
+    bool defaultEnabled;
+};
+
+constexpr CardDefaultLayout kBuiltInDefaults[kBuiltInCardCount] = {
+    { "weather-clock-default", -19, 0,  19, 9, true },
+    { "cpu-gpu-default",       -19, 10,  9, 9, true },
+    { "ram-ssd-default",        -9, 10,  9, 9, true },
+    { "month-calendar-default",-19, 20,  9, 9, true },
+    { "fluid-orb-default",      -9, 20,  9, 9, true },
+    { "photo-album-default",   -19, 30, 19, 9, false },
+    { "quick-notes-default",   -19, 40, 19, 9, false },
+    { "herdr-quota-default",   -39,  0, 19, 9, false },
+    { "herdr-agents-default",  -39, 10, 19, 9, false },
+    { "coding-tokens-default", -39, 20, 19, 9, false },
+    { "magic-creator-default", -39, 30, 19, 9, false }
+};
+
+int FindBuiltInCardIndex(const char* typeName) noexcept {
+    if (!typeName) return -1;
+    for (int i = 0; i < kBuiltInCardCount; ++i) {
+        if (_stricmp(typeName, kBuiltInCardTypes[i]) == 0) return i;
+    }
+    return -1;
+}
+
+bool ResolveCfgFilePath(const wchar_t* overrideDir, wchar_t* outPath, size_t cch) noexcept {
+    wchar_t dir[MAX_PATH]{};
+    if (overrideDir && *overrideDir) {
+        std::swprintf(dir, MAX_PATH, L"%s", overrideDir);
+        CreateDirectoryW(dir, nullptr);
+    } else if (!GetConfigDirectory(dir, MAX_PATH)) {
+        return false;
+    }
+    std::swprintf(outPath, cch, L"%s\\config.json", dir);
+    return true;
+}
+
+} // namespace
+
+bool LoadCardEnabledStates(const wchar_t* overrideDir, bool outEnabled[kBuiltInCardCount]) noexcept {
+    for (int i = 0; i < kBuiltInCardCount; ++i) {
+        outEnabled[i] = kBuiltInDefaults[i].defaultEnabled;
+    }
+    wchar_t cfgPath[MAX_PATH]{};
+    if (!ResolveCfgFilePath(overrideDir, cfgPath, MAX_PATH)) return false;
+
+    JsonValue doc;
+    bool notFound = false;
+    if (!json::ReadJsonFile(cfgPath, &doc, &notFound) || !doc.IsObject()) return false;
+    const JsonValue* wg = doc.Find("Widgets");
+    const JsonValue* cards = wg ? wg->Find("Cards") : nullptr;
+    if (!cards || !cards->IsArray() || cards->arrVal.empty()) return true;
+
+    for (int i = 0; i < kBuiltInCardCount; ++i) outEnabled[i] = false;
+    for (const auto& c : cards->arrVal) {
+        if (!c.IsObject()) continue;
+        std::string tp;
+        if (c.Find("Type") && c.Find("Type")->TryGetUtf8(&tp)) {
+            int idx = FindBuiltInCardIndex(tp.c_str());
+            if (idx >= 0) {
+                bool en = true;
+                ReadBoolKey(c, "Enabled", &en);
+                outEnabled[idx] = en;
+            }
+        }
+    }
+    return true;
+}
+
+bool SetBuiltInCardEnabledInConfig(const char* cardTypeName, bool enabled, const wchar_t* overrideDir) noexcept {
+    int idx = FindBuiltInCardIndex(cardTypeName);
+    if (idx < 0) return false;
+
+    wchar_t cfgPath[MAX_PATH]{};
+    if (!ResolveCfgFilePath(overrideDir, cfgPath, MAX_PATH)) return false;
+
+    JsonValue doc;
+    bool notFound = false;
+    if (!json::ReadJsonFile(cfgPath, &doc, &notFound)) {
+        if (!notFound) return false;
+        AppConfig def{};
+        InitDefaultConfig(&def);
+        doc = JsonValue::MakeObject();
+        PatchJsonWithConfig(doc, def);
+    }
+
+    JsonValue& wg = doc.EnsureObject("Widgets");
+    JsonValue* cards = wg.Find("Cards");
+    if (!cards || !cards->IsArray()) {
+        wg.Set("Cards", JsonValue::MakeArray());
+        cards = wg.Find("Cards");
+    }
+
+    // If Cards array was empty, materialize the 5 default enabled cards first so toggling an optional card doesn't hide defaults
+    if (cards->arrVal.empty()) {
+        for (int i = 0; i < kBuiltInCardCount; ++i) {
+            if (!kBuiltInDefaults[i].defaultEnabled && i != idx) continue;
+            JsonValue obj = JsonValue::MakeObject();
+            obj.Set("Id", JsonValue::MakeString(kBuiltInDefaults[i].id));
+            obj.Set("Type", JsonValue::MakeString(kBuiltInCardTypes[i]));
+            obj.Set("Enabled", JsonValue::MakeBool(i == idx ? enabled : true));
+            obj.Set("PageId", JsonValue::MakeInt(0));
+            obj.Set("Col", JsonValue::MakeInt(kBuiltInDefaults[i].col));
+            obj.Set("Row", JsonValue::MakeInt(kBuiltInDefaults[i].row));
+            obj.Set("SpanCols", JsonValue::MakeInt(kBuiltInDefaults[i].spanCols));
+            obj.Set("SpanRows", JsonValue::MakeInt(kBuiltInDefaults[i].spanRows));
+            cards->arrVal.push_back(std::move(obj));
+        }
+        return json::WriteJsonFileAtomic(cfgPath, doc, 2);
+    }
+
+    bool found = false;
+    for (auto& c : cards->arrVal) {
+        if (!c.IsObject()) continue;
+        std::string tp;
+        if (c.Find("Type") && c.Find("Type")->TryGetUtf8(&tp) && _stricmp(tp.c_str(), cardTypeName) == 0) {
+            c.Set("Enabled", JsonValue::MakeBool(enabled));
+            found = true;
+        }
+    }
+    if (!found) {
+        JsonValue obj = JsonValue::MakeObject();
+        obj.Set("Id", JsonValue::MakeString(kBuiltInDefaults[idx].id));
+        obj.Set("Type", JsonValue::MakeString(kBuiltInCardTypes[idx]));
+        obj.Set("Enabled", JsonValue::MakeBool(enabled));
+        obj.Set("PageId", JsonValue::MakeInt(0));
+        obj.Set("Col", JsonValue::MakeInt(kBuiltInDefaults[idx].col));
+        obj.Set("Row", JsonValue::MakeInt(kBuiltInDefaults[idx].row));
+        obj.Set("SpanCols", JsonValue::MakeInt(kBuiltInDefaults[idx].spanCols));
+        obj.Set("SpanRows", JsonValue::MakeInt(kBuiltInDefaults[idx].spanRows));
+        cards->arrVal.push_back(std::move(obj));
+    }
+    return json::WriteJsonFileAtomic(cfgPath, doc, 2);
+}
+
+bool ResetDesktopLayoutInConfig(const wchar_t* overrideDir) noexcept {
+    wchar_t cfgPath[MAX_PATH]{};
+    if (!ResolveCfgFilePath(overrideDir, cfgPath, MAX_PATH)) return false;
+
+    JsonValue doc;
+    bool notFound = false;
+    if (!json::ReadJsonFile(cfgPath, &doc, &notFound)) {
+        if (!notFound) return false;
+        return true;
+    }
+    if (!doc.IsObject()) return false;
+
+    if (JsonValue* wg = doc.Find("Widgets")) {
+        JsonValue arr = JsonValue::MakeArray();
+        for (int i = 0; i < kBuiltInCardCount; ++i) {
+            if (!kBuiltInDefaults[i].defaultEnabled) continue;
+            JsonValue obj = JsonValue::MakeObject();
+            obj.Set("Id", JsonValue::MakeString(kBuiltInDefaults[i].id));
+            obj.Set("Type", JsonValue::MakeString(kBuiltInCardTypes[i]));
+            obj.Set("Enabled", JsonValue::MakeBool(true));
+            obj.Set("PageId", JsonValue::MakeInt(0));
+            obj.Set("Col", JsonValue::MakeInt(kBuiltInDefaults[i].col));
+            obj.Set("Row", JsonValue::MakeInt(kBuiltInDefaults[i].row));
+            obj.Set("SpanCols", JsonValue::MakeInt(kBuiltInDefaults[i].spanCols));
+            obj.Set("SpanRows", JsonValue::MakeInt(kBuiltInDefaults[i].spanRows));
+            arr.arrVal.push_back(std::move(obj));
+        }
+        wg->Set("Cards", std::move(arr));
+    }
+    if (JsonValue* dz = doc.Find("DesktopZones")) {
+        dz->Set("IconGridPositions", JsonValue::MakeObject());
+    }
+    return json::WriteJsonFileAtomic(cfgPath, doc, 2);
 }
 
 } // namespace tao

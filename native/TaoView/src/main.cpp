@@ -172,12 +172,14 @@ void OnTrayCommand(void* ctx, UINT cmdId) {
         break;
     case tao::tray::kCmdOpenSettings:
         app->settings.ShowOrFocus(app->hInst, app->tray.Hwnd(), app->cfg,
-                                  ApplyConfigEverywhere, CheckUpdatesAction, OpenMagicStudioAction, app);
+                                  ApplyConfigEverywhere, CheckUpdatesAction, OpenMagicStudioAction,
+                                  app, &app->localApi);
         break;
     case tao::tray::kCmdOpenMagicStudio:
         OpenMagicStudioAction(app);
         break;
     case tao::tray::kCmdMagicChanged:
+    case tao::tray::kCmdReloadWidgets:
         app->widgets.ReloadCardsAndIcons();
         break;
     case tao::tray::kCmdToggleDock:
@@ -209,6 +211,29 @@ void OnTrayCommand(void* ctx, UINT cmdId) {
         app->cfg.hideNativeTaskbar = !app->cfg.hideNativeTaskbar;
         tao::SaveConfig(app->cfg);
         app->taskbar.SetHidden(app->cfg.hideNativeTaskbar, app->backupPath);
+        app->settings.SyncFromConfig(app->cfg);
+        break;
+    case tao::tray::kCmdToggleNativeIcons:
+        app->cfg.hideNativeDesktopIcons = !app->cfg.hideNativeDesktopIcons;
+        tao::SaveConfig(app->cfg);
+        app->desktopIcons.SetNativeDesktopIconsVisible(!app->cfg.hideNativeDesktopIcons, app->backupPath);
+        app->settings.SyncFromConfig(app->cfg);
+        break;
+    case tao::tray::kCmdReattachLayers:
+        app->wallpaper.ReattachAndRefresh();
+        app->widgets.ReloadCardsAndIcons();
+        app->topbar.ApplyConfig(app->cfg);
+        app->dock.ApplyConfig(app->cfg);
+        break;
+    case tao::tray::kCmdResetLayout:
+        tao::ResetDesktopLayoutInConfig();
+        app->widgets.ReloadCardsAndIcons();
+        break;
+    case tao::tray::kCmdResetDefaults:
+        tao::InitDefaultConfig(&app->cfg);
+        tao::ResetDesktopLayoutInConfig();
+        tao::SaveConfig(app->cfg);
+        ApplyConfigEverywhere(app, app->cfg);
         app->settings.SyncFromConfig(app->cfg);
         break;
     case tao::tray::kCmdTaskbarCreatedEvent:

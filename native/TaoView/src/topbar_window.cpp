@@ -2,6 +2,7 @@
 #include "window_identity.h"
 #include "lunar_calendar.h"
 #include "tokens.h"
+#include "tray_icon.h"
 #include <shellapi.h>
 #include <cmath>
 #include <cstdio>
@@ -22,11 +23,25 @@ constexpr UINT_PTR kHwTimerId = 22;
 void TopBarWindow::OnPopupAction(void* ctx, int actionId) noexcept {
     auto* self = static_cast<TopBarWindow*>(ctx);
     if (!self) return;
-    if (actionId == 1 && self->m_notifyHwnd) {
-        PostMessageW(self->m_notifyHwnd, gfx::kMsgGraphicsDeviceLost + 1, 0, 0);
-    } else if (actionId == 2) {
+    if (actionId == 2) {
         self->SampleHardwareStatus();
         if (!self->m_fullscreenYielded) self->Render();
+        return;
+    }
+    if (!self->m_notifyHwnd) return;
+    UINT cmd = 0;
+    switch (actionId) {
+    case 1: cmd = tray::kCmdOpenSettings; break;
+    case 10: cmd = tray::kCmdOpenMagicStudio; break;
+    case 11: cmd = tray::kCmdToggleWidgets; break;
+    case 12: cmd = tray::kCmdToggleWallpaper; break;
+    case 13: cmd = tray::kCmdToggleNativeIcons; break;
+    case 14: cmd = tray::kCmdReattachLayers; break;
+    case 15: cmd = tray::kCmdExit; break;
+    default: break;
+    }
+    if (cmd != 0) {
+        PostMessageW(self->m_notifyHwnd, tray::kMsgAppCommand, static_cast<WPARAM>(cmd), 0);
     }
 }
 
@@ -63,6 +78,10 @@ void TopBarWindow::ReleaseBrushes() noexcept {
 
 void TopBarWindow::ScheduleNextMinuteTick() noexcept {
     if (!m_hwnd) return;
+    if (m_cfg.topBarClockShowSeconds) {
+        SetTimer(m_hwnd, kClockTimerId, 1000, nullptr);
+        return;
+    }
     SYSTEMTIME st{};
     GetLocalTime(&st);
     UINT ms = static_cast<UINT>((60 - st.wSecond) * 1000 + 50);
@@ -268,7 +287,7 @@ void TopBarWindow::Render() noexcept {
     if (brandW > 140.0f) brandW = 140.0f;
     pushSeg(TopBarSegment::Brand, 8.0f, 8.0f + brandW, brand, m_accentBrush.Get(), true);
 
-    if (m_font) {
+    if (m_font && m_cfg.topBarShowActiveWindow) {
         wchar_t activeLine[200]{};
         if (m_activeTitle[0]) {
             std::swprintf(activeLine, _countof(activeLine), L"%s · %s", m_activeAppName, m_activeTitle);
@@ -288,39 +307,69 @@ void TopBarWindow::Render() noexcept {
 
     // Right segments laid out right-to-left for exact click hit-testing
     float rx = logW - 10.0f;
-    SYSTEMTIME st{};
-    GetLocalTime(&st);
-    wchar_t clockBuf[48]{};
-    std::swprintf(clockBuf, _countof(clockBuf), L"%d月%d日 %s %02d:%02d",
-                  st.wMonth, st.wDay, lunar::GetWeekdayChinese(st.wDayOfWeek), st.wHour, st.wMinute);
-    pushSeg(TopBarSegment::Clock, rx - 134.0f, rx, clockBuf, m_textBrush.Get(), true);
-    rx -= 138.0f;
+    if (m_cfg.topBarShowClock) {
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        int dispHour = st.wHour;
+        const wchar_t* ampm = L"";
+        if (!m_cfg.topBarClock24Hour) {
+            ampm = (st.wHour >= 12) ? L"PM " : L"AM ";
+            dispHour = st.wHour % 12;
+            if (dispHour == 0) dispHour = 12;
+        }
+        wchar_t clockBuf[64]{};
+        if (m_cfg.topBarClockShowSeconds) {
+            std::swprintf(clockBuf, _countof(clockBuf), L"%d月%d日 %s %s%02d:%02d:%02d",
+                          st.wMonth, st.wDay, lunar::GetWeekdayChinese(st.wDayOfWeek), ampm, dispHour, st.wMinute, st.wSecond);
+        } else {
+            std::swprintf(clockBuf, _countof(clockBuf), L"%d月%d日 %s %s%02d:%02d",
+                          st.wMonth, st.wDay, lunar::GetWeekdayChinese(st.wDayOfWeek), ampm, dispHour, st.wMinute);
+        }
+        float clkW = m_cfg.topBarClockShowSeconds ? (m_cfg.topBarClock24Hour ? 156.0f : 178.0f)
+                                                  : (m_cfg.topBarClock24Hour ? 134.0f : 156.0f);
+        pushSeg(TopBarSegment::Clock, rx - clkW, rx, clockBuf, m_textBrush.Get(), true);
+        rx -= (clkW + 4.0f);
+    }
 
-    pushSeg(TopBarSegment::Notifications, rx - 30.0f, rx, m_dndOn ? L"🌙" : L"🔔", m_dndOn ? m_accentBrush.Get() : m_dimBrush.Get());
-    rx -= 34.0f;
+    if (m_cfg.topBarShowNotifications) {
+        pushSeg(TopBarSegment::Notifications, rx - 30.0f, rx, m_dndOn ? L"🌙" : L"🔔", m_dndOn ? m_accentBrush.Get() : m_dimBrush.Get());
+        rx -= 34.0f;
+    }
 
-    pushSeg(TopBarSegment::QuickPanel, rx - 34.0f, rx, L"控制", m_dimBrush.Get());
-    rx -= 38.0f;
+    if (m_cfg.topBarShowQuickPanel) {
+        pushSeg(TopBarSegment::QuickPanel, rx - 34.0f, rx, L"控制", m_dimBrush.Get());
+        rx -= 38.0f;
+    }
 
-    wchar_t volBuf[24]{};
-    if (m_volMuted) std::wcscpy(volBuf, L"静音");
-    else std::swprintf(volBuf, _countof(volBuf), L"音%d%%", m_volPct);
-    pushSeg(TopBarSegment::Volume, rx - 52.0f, rx, volBuf, m_dimBrush.Get());
-    rx -= 56.0f;
+    if (m_cfg.topBarShowVolume) {
+        wchar_t volBuf[24]{};
+        if (m_volMuted) std::wcscpy(volBuf, L"静音");
+        else std::swprintf(volBuf, _countof(volBuf), L"音%d%%", m_volPct);
+        pushSeg(TopBarSegment::Volume, rx - 52.0f, rx, volBuf, m_dimBrush.Get());
+        rx -= 56.0f;
+    }
 
-    pushSeg(TopBarSegment::Bluetooth, rx - 34.0f, rx, L"蓝牙", m_btOn ? m_textBrush.Get() : m_dimBrush.Get());
-    rx -= 38.0f;
+    if (m_cfg.topBarShowBluetooth) {
+        pushSeg(TopBarSegment::Bluetooth, rx - 34.0f, rx, L"蓝牙", m_btOn ? m_textBrush.Get() : m_dimBrush.Get());
+        rx -= 38.0f;
+    }
 
-    const wchar_t* netLabel = !m_netOnline ? L"离线" : (m_netWifi ? L"Wi-Fi" : L"网络");
-    pushSeg(TopBarSegment::Network, rx - 46.0f, rx, netLabel, m_netOnline ? m_textBrush.Get() : m_dimBrush.Get());
-    rx -= 50.0f;
+    if (m_cfg.topBarShowNetwork) {
+        const wchar_t* netLabel = !m_netOnline ? L"离线" : (m_netWifi ? L"Wi-Fi" : L"网络");
+        pushSeg(TopBarSegment::Network, rx - 46.0f, rx, netLabel, m_netOnline ? m_textBrush.Get() : m_dimBrush.Get());
+        rx -= 50.0f;
+    }
 
-    pushSeg(TopBarSegment::Ime, rx - 30.0f, rx, m_imeBadge.c_str(), m_textBrush.Get(), true);
-    rx -= 34.0f;
+    if (m_cfg.topBarShowIme) {
+        pushSeg(TopBarSegment::Ime, rx - 30.0f, rx, m_imeBadge.c_str(), m_textBrush.Get(), true);
+        rx -= 34.0f;
+    }
 
-    wchar_t statBuf[48]{};
-    std::swprintf(statBuf, _countof(statBuf), L"CPU %d%%  RAM %d%%", m_cpuPct, m_ramPct);
-    pushSeg(TopBarSegment::Stats, rx - 118.0f, rx, statBuf, m_dimBrush.Get());
+    if (m_cfg.topBarShowStats) {
+        wchar_t statBuf[48]{};
+        std::swprintf(statBuf, _countof(statBuf), L"CPU %d%%  RAM %d%%", m_cpuPct, m_ramPct);
+        pushSeg(TopBarSegment::Stats, rx - 118.0f, rx, statBuf, m_dimBrush.Get());
+    }
 
     gfx::EndDrawStatus stDraw = m_surface.EndDraw();
     if (stDraw == gfx::EndDrawStatus::DeviceLost && !m_deviceLostPosted && m_notifyHwnd) {
@@ -520,8 +569,10 @@ LRESULT CALLBACK TopBarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
 
         switch (seg) {
         case TopBarSegment::Brand:
-            self->m_popup.Hide();
-            if (self->m_notifyHwnd) PostMessageW(self->m_notifyHwnd, gfx::kMsgGraphicsDeviceLost + 1, 0, 0);
+            self->m_popup.SetBrandHubState(self->m_cfg.widgetsEnabled, self->m_cfg.wallpaperEnabled, self->m_cfg.hideNativeDesktopIcons);
+            self->m_popup.ShowPopup(TopBarPopupKind::BrandHub,
+                                    baseLeft + static_cast<int>(8.0f * self->m_dpiScale),
+                                    anchorY, self->m_dpiScale, self->m_lastFgHwnd);
             break;
         case TopBarSegment::Stats:
             self->m_popup.Hide();
@@ -550,6 +601,54 @@ LRESULT CALLBACK TopBarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             break;
         default:
             break;
+        }
+        return 0;
+    }
+    if (msg == WM_MOUSEWHEEL) {
+        POINT pt{ static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)) };
+        ScreenToClient(hwnd, &pt);
+        float dipX = static_cast<float>(pt.x) / self->m_dpiScale;
+        if (self->HitTestSegment(dipX) == TopBarSegment::Volume) {
+            int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            int nextVol = self->m_volPct + (delta > 0 ? 4 : -4);
+            if (nextVol < 0) nextVol = 0;
+            if (nextVol > 100) nextVol = 100;
+            hw::SetMasterVolume(nextVol);
+            self->SampleHardwareStatus();
+            if (!self->m_fullscreenYielded) self->Render();
+            return 0;
+        }
+    }
+    if (msg == WM_MBUTTONUP) {
+        float dipX = static_cast<float>(static_cast<short>(LOWORD(lp))) / self->m_dpiScale;
+        if (self->HitTestSegment(dipX) == TopBarSegment::Volume) {
+            hw::SetMasterMute(!self->m_volMuted);
+            self->SampleHardwareStatus();
+            if (!self->m_fullscreenYielded) self->Render();
+            return 0;
+        }
+    }
+    if (msg == WM_RBUTTONUP) {
+        self->m_popup.Hide();
+        POINT pt{};
+        GetCursorPos(&pt);
+        SetForegroundWindow(hwnd);
+        HMENU menu = CreatePopupMenu();
+        if (menu) {
+            AppendMenuW(menu, MF_STRING, tray::kCmdOpenSettings, L"设置中心...");
+            AppendMenuW(menu, MF_STRING, tray::kCmdOpenMagicStudio, L"魔法工坊 (Magic Studio)...");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, tray::kCmdToggleWidgets, self->m_cfg.widgetsEnabled ? L"隐藏小组件" : L"显示小组件");
+            AppendMenuW(menu, MF_STRING, tray::kCmdToggleWallpaper, self->m_cfg.wallpaperEnabled ? L"关闭动态壁纸" : L"开启动态壁纸");
+            AppendMenuW(menu, MF_STRING, tray::kCmdToggleNativeIcons, self->m_cfg.hideNativeDesktopIcons ? L"显示原生图标" : L"隐藏原生图标");
+            AppendMenuW(menu, MF_STRING, tray::kCmdReattachLayers, L"刷新桌面图层");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, tray::kCmdExit, L"安全退出并恢复原生桌面");
+            int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+            DestroyMenu(menu);
+            if (cmd > 0 && self->m_notifyHwnd) {
+                PostMessageW(self->m_notifyHwnd, tray::kMsgAppCommand, static_cast<WPARAM>(cmd), 0);
+            }
         }
         return 0;
     }

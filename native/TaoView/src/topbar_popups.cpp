@@ -25,6 +25,10 @@ void TopBarPopupWindow::EnsureBrushes(ID2D1DeviceContext* ctx) noexcept {
     ctx->CreateSolidColorBrush(tokens::ArgbToD2D(tokens::kElectricBlue), &m_accentBrush);
     ctx->CreateSolidColorBrush(tokens::ArgbToD2D(0xFF34D399u), &m_greenBrush);
     ctx->CreateSolidColorBrush(tokens::ArgbToD2D(0x38FFFFFFu), &m_trackBrush);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(0x28FFFFFFu), &m_hoverBrush);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(0x42E5484Du), &m_dangerBgBrush);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(0x88E5484Du), &m_dangerRimBrush);
+    ctx->CreateSolidColorBrush(tokens::ArgbToD2D(0xFFFFE0E2u), &m_dangerTextBrush);
 }
 
 void TopBarPopupWindow::ReleaseBrushes() noexcept {
@@ -36,6 +40,19 @@ void TopBarPopupWindow::ReleaseBrushes() noexcept {
     m_accentBrush.Reset();
     m_greenBrush.Reset();
     m_trackBrush.Reset();
+    m_hoverBrush.Reset();
+    m_dangerBgBrush.Reset();
+    m_dangerRimBrush.Reset();
+    m_dangerTextBrush.Reset();
+}
+
+void TopBarPopupWindow::SetBrandHubState(bool widgetsEnabled, bool wallpaperEnabled, bool hideNativeIcons) noexcept {
+    m_hubWidgetsEnabled = widgetsEnabled;
+    m_hubWallpaperEnabled = wallpaperEnabled;
+    m_hubHideNativeIcons = hideNativeIcons;
+    if (m_visible && m_kind == TopBarPopupKind::BrandHub) {
+        Render();
+    }
 }
 
 bool TopBarPopupWindow::RecreateSurface(gfx::SharedGfxDevice* shared) noexcept {
@@ -136,6 +153,10 @@ void TopBarPopupWindow::ShowPopup(TopBarPopupKind kind, int anchorScreenX, int a
     RefreshPopupData();
 
     switch (kind) {
+    case TopBarPopupKind::BrandHub:
+        m_logW = 244.0f;
+        m_logH = 334.0f;
+        break;
     case TopBarPopupKind::Ime:
         m_logW = 260.0f;
         m_logH = 84.0f + static_cast<float>(m_ime.profiles.size()) * 34.0f;
@@ -180,7 +201,7 @@ void TopBarPopupWindow::ShowPopup(TopBarPopupKind kind, int anchorScreenX, int a
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(mon, &mi);
 
-    int x = anchorScreenX - m_winW / 2;
+    int x = (kind == TopBarPopupKind::BrandHub) ? anchorScreenX : (anchorScreenX - m_winW / 2);
     int y = anchorScreenY + static_cast<int>(6.0f * m_dpiScale);
     int pad = static_cast<int>(8.0f * m_dpiScale);
     if (x + m_winW > mi.rcMonitor.right - pad) x = mi.rcMonitor.right - pad - m_winW;
@@ -201,6 +222,7 @@ void TopBarPopupWindow::Hide() noexcept {
     m_kind = TopBarPopupKind::None;
     m_draggingVol = false;
     m_draggingBright = false;
+    m_hoverY = -1.0f;
     ShowWindow(m_hwnd, SW_HIDE);
 }
 
@@ -237,7 +259,44 @@ void TopBarPopupWindow::Render() noexcept {
         ctx->DrawTextW(txt, static_cast<UINT32>(std::wcslen(txt)), fmt, rc, br);
     };
 
-    if (m_kind == TopBarPopupKind::Ime) {
+    if (m_kind == TopBarPopupKind::BrandHub) {
+        // Header with glowing FluidOrb + TAOVIEW v3.3.0
+        D2D1_ELLIPSE orbOuter{ D2D1::Point2F(pad + 20.0f, 32.0f), 17.0f, 17.0f };
+        ctx->FillEllipse(orbOuter, m_accentBrush.Get());
+        D2D1_ELLIPSE orbInner{ D2D1::Point2F(pad + 15.0f, 27.0f), 9.0f, 9.0f };
+        ctx->FillEllipse(orbInner, m_greenBrush.Get());
+        drawText(m_fontTitle.Get(), L"TAOVIEW", D2D1::RectF(pad + 48.0f, 12.0f, m_logW - pad, 34.0f), m_textPrim.Get());
+        wchar_t verSub[48]{};
+        std::swprintf(verSub, _countof(verSub), L"v%s · Native C++20", tokens::kVersionW);
+        drawText(m_fontSmall.Get(), verSub, D2D1::RectF(pad + 48.0f, 34.0f, m_logW - pad, 50.0f), m_textSec.Get());
+
+        ctx->DrawLine(D2D1::Point2F(pad, 58.0f), D2D1::Point2F(m_logW - pad, 58.0f), m_rimBrush.Get(), 1.0f);
+
+        const wchar_t* items[6] = {
+            L"设置中心",
+            L"魔法工坊 (Magic Studio)",
+            m_hubWidgetsEnabled ? L"隐藏小组件" : L"显示小组件",
+            m_hubWallpaperEnabled ? L"关闭动态壁纸" : L"开启动态壁纸",
+            m_hubHideNativeIcons ? L"显示原生图标" : L"隐藏原生图标",
+            L"刷新桌面图层"
+        };
+        float y = 66.0f;
+        for (int i = 0; i < 6; ++i) {
+            D2D1_ROUNDED_RECT row{ D2D1::RectF(pad, y, m_logW - pad, y + 32.0f), 8.0f, 8.0f };
+            bool hovered = (m_hoverY >= y && m_hoverY < y + 32.0f);
+            ctx->FillRoundedRectangle(row, hovered ? m_hoverBrush.Get() : m_cardBrush.Get());
+            drawText(m_fontBody.Get(), items[i], D2D1::RectF(pad + 12.0f, y, m_logW - pad - 10.0f, y + 32.0f), m_textPrim.Get());
+            y += 35.0f;
+        }
+
+        ctx->DrawLine(D2D1::Point2F(pad, 279.0f), D2D1::Point2F(m_logW - pad, 279.0f), m_rimBrush.Get(), 1.0f);
+
+        float exitY = 287.0f;
+        D2D1_ROUNDED_RECT exitBtn{ D2D1::RectF(pad, exitY, m_logW - pad, exitY + 35.0f), 10.0f, 10.0f };
+        ctx->FillRoundedRectangle(exitBtn, m_dangerBgBrush.Get());
+        ctx->DrawRoundedRectangle(exitBtn, m_dangerRimBrush.Get(), 1.0f);
+        drawText(m_fontBody.Get(), L"安全退出并恢复原生桌面", exitBtn.rect, m_dangerTextBrush.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
+    } else if (m_kind == TopBarPopupKind::Ime) {
         drawText(m_fontTitle.Get(), L"输入法切换", D2D1::RectF(pad, 12, m_logW - pad, 34), m_textPrim.Get());
         D2D1_ROUNDED_RECT toggleBtn{ D2D1::RectF(m_logW - 88, 10, m_logW - pad, 34), 8.0f, 8.0f };
         ctx->FillRoundedRectangle(toggleBtn, m_accentBrush.Get());
@@ -446,7 +505,28 @@ void TopBarPopupWindow::HandleDrag(float dipX, float dipY) noexcept {
 
 void TopBarPopupWindow::HandleClick(float dipX, float dipY) noexcept {
     const float pad = 14.0f;
-    if (m_kind == TopBarPopupKind::Ime) {
+    if (m_kind == TopBarPopupKind::BrandHub) {
+        if (dipY >= 12.0f && dipY < 56.0f) {
+            Hide();
+            if (m_onAction) m_onAction(m_ctx, 12); // Header orb toggles dynamic wallpaper
+            return;
+        }
+        int rowIdx = static_cast<int>((dipY - 66.0f) / 35.0f);
+        if (dipY >= 66.0f && rowIdx >= 0 && rowIdx < 6 && (dipY - (66.0f + rowIdx * 35.0f)) <= 32.0f) {
+            Hide();
+            if (m_onAction) {
+                static constexpr int kActions[6] = { 1, 10, 11, 12, 13, 14 };
+                m_onAction(m_ctx, kActions[rowIdx]);
+            }
+            return;
+        }
+        if (dipY >= 285.0f && dipY <= 326.0f) {
+            Hide();
+            if (m_onAction) m_onAction(m_ctx, 15); // Safe Exit & Restore Native Desktop
+            return;
+        }
+        return;
+    } else if (m_kind == TopBarPopupKind::Ime) {
         if (dipX >= m_logW - 88 && dipY >= 10 && dipY <= 34) {
             ime::ToggleChineseEnglishMode(m_lastFgHwnd);
             Hide();
@@ -570,11 +650,23 @@ LRESULT CALLBACK TopBarPopupWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPAR
         }
         return 0;
     }
-    case WM_MOUSEMOVE:
+    case WM_MOUSEMOVE: {
+        float dipX = static_cast<float>(static_cast<short>(LOWORD(lp))) / self->m_dpiScale;
+        float dipY = static_cast<float>(static_cast<short>(HIWORD(lp))) / self->m_dpiScale;
         if (self->m_draggingVol || self->m_draggingBright) {
-            float dipX = static_cast<float>(static_cast<short>(LOWORD(lp))) / self->m_dpiScale;
-            float dipY = static_cast<float>(static_cast<short>(HIWORD(lp))) / self->m_dpiScale;
             self->HandleDrag(dipX, dipY);
+        } else if (self->m_kind == TopBarPopupKind::BrandHub) {
+            self->m_hoverY = dipY;
+            TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+            TrackMouseEvent(&tme);
+            self->Render();
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (self->m_hoverY >= 0.0f) {
+            self->m_hoverY = -1.0f;
+            self->Render();
         }
         return 0;
     case WM_LBUTTONUP: {

@@ -17,6 +17,13 @@ inline constexpr UINT kCmdToggleHideTaskbar = 4007;
 inline constexpr UINT kCmdTaskbarCreatedEvent = 4008;
 inline constexpr UINT kCmdOpenMagicStudio = 4009;
 inline constexpr UINT kCmdMagicChanged = 4010;
+inline constexpr UINT kCmdToggleNativeIcons = 4011;
+inline constexpr UINT kCmdReattachLayers = 4012;
+inline constexpr UINT kCmdResetLayout = 4013;
+inline constexpr UINT kCmdResetDefaults = 4014;
+inline constexpr UINT kCmdReloadWidgets = 4015;
+
+inline constexpr UINT kMsgAppCommand = WM_APP + 50;
 
 class TrayIconHost {
 public:

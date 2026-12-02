@@ -9,6 +9,7 @@ namespace tao::topbar {
 
 enum class TopBarPopupKind {
     None,
+    BrandHub,
     Ime,
     Network,
     Bluetooth,
@@ -24,6 +25,7 @@ class TopBarPopupWindow {
 public:
     bool Create(HINSTANCE hInst, gfx::SharedGfxDevice* shared, PopupActionCallback onAction, void* ctx) noexcept;
     bool RecreateSurface(gfx::SharedGfxDevice* shared) noexcept;
+    void SetBrandHubState(bool widgetsEnabled, bool wallpaperEnabled, bool hideNativeIcons) noexcept;
     void ShowPopup(TopBarPopupKind kind, int anchorScreenX, int anchorScreenY, float dpiScale, HWND lastFgHwnd) noexcept;
     void Hide() noexcept;
     void Destroy() noexcept;
@@ -52,6 +54,10 @@ private:
     bool m_visible = false;
     bool m_draggingVol = false;
     bool m_draggingBright = false;
+    float m_hoverY = -1.0f;
+    bool m_hubWidgetsEnabled = true;
+    bool m_hubWallpaperEnabled = true;
+    bool m_hubHideNativeIcons = false;
 
     int m_winW = 300;
     int m_winH = 260;
@@ -81,6 +87,10 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_accentBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_greenBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_trackBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_hoverBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dangerBgBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dangerRimBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dangerTextBrush;
 };
 
 } // namespace tao::topbar

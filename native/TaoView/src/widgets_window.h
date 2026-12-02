@@ -51,6 +51,10 @@ struct DesktopCardSlot {
     std::string magicWidgetId;
     std::wstring title;
     std::wstring albumImagePath;
+    std::wstring albumFolderPath;
+    std::vector<std::wstring> albumFiles;
+    int albumIndex = 0;
+    std::vector<std::wstring> filePaths;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> albumBmp;
     D2D1_RECT_F rectDip{};
 };
@@ -95,6 +99,7 @@ private:
     void TriggerOrbPulse(DWORD durationMs) noexcept;
     void SampleTelemetry() noexcept;
     void RequestWeatherRefresh(const wchar_t* city) noexcept;
+    void QueryGpuAdapterName() noexcept;
     void EnsureBrushes(ID2D1DeviceContext* ctx) noexcept;
     void ReleaseBrushes() noexcept;
     void Render() noexcept;
@@ -105,6 +110,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap> ExtractShellIcon(const wchar_t* path, ID2D1DeviceContext* ctx) noexcept;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> LoadImageBitmap(const wchar_t* path, ID2D1DeviceContext* ctx) noexcept;
 
+    HINSTANCE m_hInst = nullptr;
     gfx::SharedGfxDevice* m_shared = nullptr;
     gfx::DCompSurfaceHost m_surface;
     HWND m_notifyHwnd = nullptr;
@@ -166,6 +172,11 @@ private:
     bool m_deviceLostPosted = false;
     std::wstring m_lastWeatherCity;
     desktop::DesktopSortMode m_sortMode = desktop::DesktopSortMode::Default;
+    wchar_t m_gpuName[64] = L"DComp 60Hz";
+    int m_calViewYear = 2026;
+    int m_calViewMonth = 1;
+    std::wstring m_ramActionFeedback;
+    ULONGLONG m_ramFeedbackUntilTick = 0;
 };
 
 } // namespace tao::widgets

@@ -82,6 +82,10 @@ LRESULT CALLBACK TrayIconHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (self->m_onCmd) self->m_onCmd(self->m_ctx, kCmdTaskbarCreatedEvent);
         return 0;
     }
+    if (msg == kMsgAppCommand) {
+        if (self->m_onCmd) self->m_onCmd(self->m_ctx, static_cast<UINT>(wp));
+        return 0;
+    }
     if (msg == tao::gfx::kMsgGraphicsDeviceLost) {
         if (self->m_onCmd) self->m_onCmd(self->m_ctx, tao::gfx::kMsgGraphicsDeviceLost);
         return 0;

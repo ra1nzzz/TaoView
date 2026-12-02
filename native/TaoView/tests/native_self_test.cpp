@@ -888,6 +888,65 @@ int main() {
             exeKb < 2048.0 && smokeStartupMs < 300.0 && wsMb < 40.0);
     }
 
+    // 24. v3.3.0 Parity: Expanded TopBar/Dock/DesktopZones/Genie config, 11 card toggles & LocalNotes round-trip
+    {
+        wchar_t parityTmp[MAX_PATH]{};
+        wchar_t testDir[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, parityTmp);
+        std::swprintf(testDir, MAX_PATH, L"%sTaoViewParity33Test_%lu", parityTmp, GetCurrentProcessId());
+        CreateDirectoryW(testDir, nullptr);
+
+        tao::AppConfig c1{};
+        tao::InitDefaultConfig(&c1);
+        c1.topBarShowActiveWindow = false;
+        c1.topBarClock24Hour = false;
+        c1.topBarClockShowSeconds = true;
+        c1.topBarShowBluetooth = false;
+        c1.dockShowRunningDot = false;
+        c1.dockShowSystemShortcuts = false;
+        c1.desktopZonesLocked = true;
+        c1.desktopZoneIconSize = 42;
+        c1.genieMinimizeMs = 460;
+        c1.genieRestoreMs = 520;
+        bool savedCfg = tao::SaveConfig(c1, testDir);
+
+        tao::AppConfig c2{};
+        bool loadedCfg = tao::LoadOrMigrateConfig(&c2, testDir);
+        bool cfgMatch = savedCfg && loadedCfg &&
+            !c2.topBarShowActiveWindow && !c2.topBarClock24Hour && c2.topBarClockShowSeconds &&
+            !c2.topBarShowBluetooth && !c2.dockShowRunningDot && !c2.dockShowSystemShortcuts &&
+            c2.desktopZonesLocked && c2.desktopZoneIconSize == 42 &&
+            c2.genieMinimizeMs == 460 && c2.genieRestoreMs == 520;
+
+        bool enOn = tao::SetBuiltInCardEnabledInConfig("QuickNotes", true, testDir);
+        bool enOff = tao::SetBuiltInCardEnabledInConfig("CpuGpu", false, testDir);
+        bool states[tao::kBuiltInCardCount]{};
+        bool loadedStates = tao::LoadCardEnabledStates(testDir, states);
+        bool cardsOk = enOn && enOff && loadedStates &&
+            states[0] && !states[1] && states[6]; // WeatherClock=0(true), CpuGpu=1(false), QuickNotes=6(true)
+
+        bool resetOk = tao::ResetDesktopLayoutInConfig(testDir);
+        bool statesAfter[tao::kBuiltInCardCount]{};
+        tao::LoadCardEnabledStates(testDir, statesAfter);
+        bool resetMatch = resetOk && statesAfter[0] && statesAfter[1] && !statesAfter[6];
+
+        std::vector<tao::services::QuickNoteEntry> notesIn = {
+            { "n-1", "会议纪要", "第一行内容\n第二行内容", "2026-12-02T10:00:00Z", "2026-12-02T10:00:00Z" }
+        };
+        std::vector<tao::services::QuickNoteEntry> notesOut;
+        bool nsSaved = tao::services::SaveLocalNotes(testDir, notesIn);
+        bool nsLoaded = tao::services::LoadLocalNotes(testDir, &notesOut);
+        bool notesOk = nsSaved && nsLoaded && notesOut.size() == 1 &&
+            notesOut[0].id == "n-1" && notesOut[0].content == "第一行内容\n第二行内容";
+
+        DeleteFileW((std::wstring(testDir) + L"\\config.json").c_str());
+        DeleteFileW((std::wstring(testDir) + L"\\notes.json").c_str());
+        RemoveDirectoryW(testDir);
+
+        Check("v3.3.0 Expanded config, 11-card toggles/layout reset & QuickNotes round-trip",
+            cfgMatch && cardsOk && resetMatch && notesOk);
+    }
+
     std::printf("=== Native Summary: %d passed, %d failed ===\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

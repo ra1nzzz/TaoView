@@ -1,6 +1,7 @@
 #include "dock_window.h"
 #include "json_value.h"
 #include "tokens.h"
+#include "tray_icon.h"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <commdlg.h>
@@ -175,11 +176,13 @@ void DockWindow::ReleaseBrushes() noexcept {
 }
 
 float DockWindow::ComputeEffectivePitchDip() const noexcept {
-    if (m_itemCount <= 0) return kBaseSlotPitchDip;
+    float iconDip = static_cast<float>(m_cfg.dockIconSize >= 36 && m_cfg.dockIconSize <= 64 ? m_cfg.dockIconSize : 48);
+    float basePitch = iconDip + 10.0f;
+    if (m_itemCount <= 0) return basePitch;
     float maxArea = m_monLogW - 24.0f - kCapsPadX * 2.0f - 84.0f;
     if (maxArea < kMinSlotPitchDip) maxArea = kMinSlotPitchDip;
     float pitch = maxArea / static_cast<float>(m_itemCount);
-    if (pitch > kBaseSlotPitchDip) pitch = kBaseSlotPitchDip;
+    if (pitch > basePitch) pitch = basePitch;
     if (pitch < kMinSlotPitchDip) pitch = kMinSlotPitchDip;
     return pitch;
 }
@@ -401,7 +404,7 @@ void DockWindow::RefreshItems() noexcept {
     std::vector<const shell::PinnedAppSpec*> tailPins;
     for (const auto& pin : m_pinnedApps) {
         if (pin.kind == 1 || pin.kind == 2) {
-            tailPins.push_back(&pin);
+            if (m_cfg.dockShowSystemShortcuts) tailPins.push_back(&pin);
             continue;
         }
         if (count >= kMaxItems - 3) break;
@@ -597,7 +600,8 @@ void DockWindow::Render() noexcept {
 
     float logH = static_cast<float>(m_winH) / m_dpiScale;
     float pitch = ComputeEffectivePitchDip();
-    float baseIconBox = pitch < kIconBoxDip ? (pitch - 6.0f) : kIconBoxDip;
+    float cfgIconDip = static_cast<float>(m_cfg.dockIconSize >= 36 && m_cfg.dockIconSize <= 64 ? m_cfg.dockIconSize : 48);
+    float baseIconBox = (pitch - 8.0f) < cfgIconDip ? (pitch - 8.0f) : cfgIconDip;
 
     float totalExtra = 0.0f;
     for (int i = 0; i < m_itemCount; ++i) {
@@ -674,7 +678,7 @@ void DockWindow::Render() noexcept {
             ctx->DrawRoundedRectangle(D2D1::RoundedRect(iconDst, 4.0f, 4.0f), m_glyphBrush.Get(), 1.4f);
         }
 
-        if (item.isRunning) {
+        if (item.isRunning && m_cfg.dockShowRunningDot) {
             float dotY = pillY + kPillHeightDip - 5.5f;
             if (item.windows.size() > 1) {
                 ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 7.0f, dotY - 2.0f, cx + 7.0f, dotY + 2.0f), 2.0f, 2.0f),
@@ -704,7 +708,27 @@ void DockWindow::HandleSlotLeftClick(int slotIdx) noexcept {
         return;
     }
     if (it.kind == DockSlotKind::TrayButton) {
-        TrayBridge::OpenSystemTrayOverflow();
+        POINT pt{};
+        GetCursorPos(&pt);
+        SetForegroundWindow(m_hwnd);
+        HMENU tmenu = CreatePopupMenu();
+        if (tmenu) {
+            AppendMenuW(tmenu, MF_STRING, 1, L"展开 Windows 系统托盘");
+            AppendMenuW(tmenu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(tmenu, MF_STRING, tray::kCmdOpenSettings, L"打开设置中心...");
+            AppendMenuW(tmenu, MF_STRING, tray::kCmdOpenMagicStudio, L"打开 Magic Studio...");
+            AppendMenuW(tmenu, MF_STRING, tray::kCmdToggleWallpaper, m_cfg.wallpaperEnabled ? L"关闭动态壁纸" : L"开启动态壁纸");
+            AppendMenuW(tmenu, MF_STRING, tray::kCmdReattachLayers, L"刷新桌面图层");
+            AppendMenuW(tmenu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(tmenu, MF_STRING, tray::kCmdExit, L"安全退出并恢复原生桌面");
+            UINT chosen = static_cast<UINT>(TrackPopupMenu(tmenu, TPM_RETURNCMD | TPM_LEFTBUTTON, pt.x, pt.y, 0, m_hwnd, nullptr));
+            DestroyMenu(tmenu);
+            if (chosen == 1) {
+                TrayBridge::OpenSystemTrayOverflow();
+            } else if (chosen > 1 && m_notifyHwnd) {
+                PostMessageW(m_notifyHwnd, tray::kMsgAppCommand, static_cast<WPARAM>(chosen), 0);
+            }
+        }
         return;
     }
     if (it.kind == DockSlotKind::RecycleBin) {
@@ -724,10 +748,10 @@ void DockWindow::HandleSlotLeftClick(int slotIdx) noexcept {
         auto act = ChooseMultiWindowAction(it.windows, GetForegroundWindow());
         if (act.targetHwnd && IsWindow(act.targetHwnd)) {
             if (act.kind == DockWindowGroupActionKind::Minimize) {
-                if (m_cfg.genieEnabled) m_genie.PlayMinimize(act.targetHwnd, slotRc, 280);
+                if (m_cfg.genieEnabled) m_genie.PlayMinimize(act.targetHwnd, slotRc, m_cfg.genieMinimizeMs);
                 else ShowWindow(act.targetHwnd, SW_MINIMIZE);
             } else if (act.kind == DockWindowGroupActionKind::Restore) {
-                if (m_cfg.genieEnabled) m_genie.PlayRestore(act.targetHwnd, slotRc, 300);
+                if (m_cfg.genieEnabled) m_genie.PlayRestore(act.targetHwnd, slotRc, m_cfg.genieRestoreMs);
                 else {
                     ShowWindow(act.targetHwnd, SW_RESTORE);
                     SetForegroundWindow(act.targetHwnd);
@@ -769,9 +793,10 @@ void DockWindow::HandleSlotMiddleClick(int slotIdx) noexcept {
 }
 
 void DockWindow::HandleSlotRightClick(int slotIdx) noexcept {
-    if (slotIdx < 0 || slotIdx >= m_itemCount) return;
+    bool hasSlot = (slotIdx >= 0 && slotIdx < m_itemCount);
     // Snapshot item by value because TrackPopupMenu / MessageBoxW run modal loops where RefreshItems() may mutate m_items[]
-    const DockItem it = m_items[slotIdx];
+    DockItem it{};
+    if (hasSlot) it = m_items[slotIdx];
     POINT pt{};
     GetCursorPos(&pt);
 
@@ -782,10 +807,12 @@ void DockWindow::HandleSlotRightClick(int slotIdx) noexcept {
     constexpr UINT kCmdEmptyRecycle = 1002;
     constexpr UINT kCmdPinToggle = 1003;
     constexpr UINT kCmdCloseAll = 1004;
+    constexpr UINT kCmdQuitApp = 1008;
     constexpr UINT kCmdAddApp = 1005;
     constexpr UINT kCmdDockSettings = 1006;
+    constexpr UINT kCmdSafeExit = 1007;
 
-    if (it.kind == DockSlotKind::RecycleBin) {
+    if (hasSlot && it.kind == DockSlotKind::RecycleBin) {
         AppendMenuW(menu, MF_STRING, kCmdOpen, L"打开回收站");
         RecycleBinInfo rb = QueryRecycleBin();
         wchar_t emptyLbl[96]{};
@@ -801,25 +828,28 @@ void DockWindow::HandleSlotRightClick(int slotIdx) noexcept {
         UINT flags = MF_STRING | ((rb.available && rb.itemCount == 0) ? MF_GRAYED : 0);
         AppendMenuW(menu, flags, kCmdEmptyRecycle, emptyLbl);
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    } else if (it.kind != DockSlotKind::StartButton && it.kind != DockSlotKind::TrayButton) {
+    } else if (hasSlot && it.kind != DockSlotKind::StartButton && it.kind != DockSlotKind::TrayButton) {
         AppendMenuW(menu, MF_STRING, kCmdOpen, it.isRunning ? L"新建窗口 / 打开" : L"打开");
         if (it.kind == DockSlotKind::PinnedApp || it.kind == DockSlotKind::RunningApp) {
             AppendMenuW(menu, MF_STRING, kCmdPinToggle, it.isPinned ? L"从 Dock 取消固定" : L"固定到 Dock");
         }
         if (it.isRunning && !it.windows.empty()) {
             AppendMenuW(menu, MF_STRING, kCmdCloseAll, L"关闭窗口");
+            AppendMenuW(menu, MF_STRING, kCmdQuitApp, L"完全退出");
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
 
     AppendMenuW(menu, MF_STRING, kCmdAddApp, L"添加应用到 Dock...");
-    AppendMenuW(menu, MF_STRING, kCmdDockSettings, L"Dock 设置...");
+    AppendMenuW(menu, MF_STRING, kCmdDockSettings, L"Dock / 系统设置...");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kCmdSafeExit, L"安全退出并恢复原生桌面");
 
     SetForegroundWindow(m_hwnd);
     UINT cmd = static_cast<UINT>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, m_hwnd, nullptr));
     DestroyMenu(menu);
 
-    if (cmd == kCmdOpen) {
+    if (cmd == kCmdOpen && hasSlot) {
         if (!it.exePath.empty()) {
             ShellExecuteW(nullptr, L"open", it.exePath.c_str(),
                           it.arguments.empty() ? nullptr : it.arguments.c_str(),
@@ -844,7 +874,7 @@ void DockWindow::HandleSlotRightClick(int slotIdx) noexcept {
             resetRecycleIcon();
             RefreshItems();
         }
-    } else if (cmd == kCmdPinToggle) {
+    } else if (cmd == kCmdPinToggle && hasSlot) {
         if (it.isPinned) {
             for (auto iter = m_pinnedApps.begin(); iter != m_pinnedApps.end(); ++iter) {
                 if (iter->id == it.pinId) { m_pinnedApps.erase(iter); break; }
@@ -862,9 +892,41 @@ void DockWindow::HandleSlotRightClick(int slotIdx) noexcept {
         }
         SavePinnedAppsToConfig();
         RefreshItems();
-    } else if (cmd == kCmdCloseAll) {
+    } else if (cmd == kCmdCloseAll && hasSlot) {
         for (const auto& w : it.windows) {
             if (IsWindow(w.hwnd)) PostMessageW(w.hwnd, WM_CLOSE, 0, 0);
+        }
+    } else if (cmd == kCmdQuitApp && hasSlot) {
+        auto isProtectedProc = [](const wchar_t* name) noexcept -> bool {
+            static constexpr const wchar_t* kProt[] = {
+                L"explorer.exe", L"explorer", L"dwm.exe", L"csrss.exe", L"lsass.exe",
+                L"winlogon.exe", L"services.exe", L"svchost.exe", L"ApplicationFrameHost.exe",
+                L"SearchHost.exe", L"ShellExperienceHost.exe", L"StartMenuExperienceHost.exe", L"TaoView.exe"
+            };
+            for (const wchar_t* p : kProt) {
+                if (_wcsicmp(name, p) == 0) return true;
+            }
+            return false;
+        };
+        DWORD ownPid = GetCurrentProcessId();
+        for (const auto& w : it.windows) {
+            if (IsWindow(w.hwnd)) PostMessageW(w.hwnd, WM_CLOSE, 0, 0);
+            DWORD pid = 0;
+            GetWindowThreadProcessId(w.hwnd, &pid);
+            if (pid == 0 || pid == ownPid) continue;
+            HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+            if (!hp) continue;
+            wchar_t exe[MAX_PATH]{};
+            DWORD sz = _countof(exe);
+            QueryFullProcessImageNameW(hp, 0, exe, &sz);
+            const wchar_t* base = std::wcsrchr(exe, L'\\');
+            const wchar_t* procName = base ? (base + 1) : exe;
+            if (!isProtectedProc(procName)) {
+                if (WaitForSingleObject(hp, 250) == WAIT_TIMEOUT) {
+                    TerminateProcess(hp, 0);
+                }
+            }
+            CloseHandle(hp);
         }
     } else if (cmd == kCmdAddApp) {
         wchar_t filePath[MAX_PATH]{};
@@ -887,7 +949,9 @@ void DockWindow::HandleSlotRightClick(int slotIdx) noexcept {
             RefreshItems();
         }
     } else if (cmd == kCmdDockSettings && m_notifyHwnd) {
-        PostMessageW(m_notifyHwnd, gfx::kMsgGraphicsDeviceLost + 1, 0, 0);
+        PostMessageW(m_notifyHwnd, tray::kMsgAppCommand, static_cast<WPARAM>(tray::kCmdOpenSettings), 0);
+    } else if (cmd == kCmdSafeExit && m_notifyHwnd) {
+        PostMessageW(m_notifyHwnd, tray::kMsgAppCommand, static_cast<WPARAM>(tray::kCmdExit), 0);
     }
 }
 

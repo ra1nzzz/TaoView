@@ -21,6 +21,17 @@ struct AppConfig {
     wchar_t topBarBrandText[64] = L"TAOVIEW";
     int topBarHeight = 32;
     bool topBarReserveWorkArea = true;
+    bool topBarShowActiveWindow = true;
+    bool topBarShowClock = true;
+    bool topBarClock24Hour = true;
+    bool topBarClockShowSeconds = false;
+    bool topBarShowStats = true;
+    bool topBarShowNetwork = true;
+    bool topBarShowBluetooth = true;
+    bool topBarShowVolume = true;
+    bool topBarShowIme = true;
+    bool topBarShowQuickPanel = true;
+    bool topBarShowNotifications = true;
 
     // Dock
     bool dockEnabled = true;
@@ -31,13 +42,17 @@ struct AppConfig {
     int dockBottomMargin = 6;
     bool dockShowStartButton = true;
     bool dockShowTrayButton = true;
+    bool dockShowRunningDot = true;
+    bool dockShowSystemShortcuts = true;
 
     // Widgets & DesktopZones
     bool widgetsEnabled = true;
     bool widgetsLocked = false;
     wchar_t weatherCity[64] = L"auto";
     bool desktopZonesEnabled = true;
-    bool hideNativeDesktopIcons = false; // stays false until M4 open micro-grid canvas parity ships
+    bool desktopZonesLocked = false;
+    int desktopZoneIconSize = 48;
+    bool hideNativeDesktopIcons = false;
 
     // Wallpaper
     bool wallpaperEnabled = true;
@@ -50,6 +65,8 @@ struct AppConfig {
 
     // Genie / LocalApi / SilentConsole
     bool genieEnabled = true;
+    int genieMinimizeMs = 300;
+    int genieRestoreMs = 300;
     bool localApiEnabled = false;
     int localApiPort = 29760;
     bool silentConsoleEnabled = true;
@@ -66,6 +83,14 @@ void InitDefaultConfig(AppConfig* cfg) noexcept;
 bool GetConfigDirectory(wchar_t* outDir, size_t cchDir) noexcept;
 bool LoadOrMigrateConfig(AppConfig* outCfg, const wchar_t* overrideDir = nullptr) noexcept;
 bool SaveConfig(const AppConfig& cfg, const wchar_t* overrideDir = nullptr) noexcept;
+
+// Built-in desktop widget card toggles & layout helpers (synced 1:1 with v2.4.x config.json)
+inline constexpr int kBuiltInCardCount = 11;
+extern const char* const kBuiltInCardTypes[kBuiltInCardCount];
+extern const wchar_t* const kBuiltInCardLabels[kBuiltInCardCount];
+bool LoadCardEnabledStates(const wchar_t* overrideDir, bool outEnabled[kBuiltInCardCount]) noexcept;
+bool SetBuiltInCardEnabledInConfig(const char* cardTypeName, bool enabled, const wchar_t* overrideDir = nullptr) noexcept;
+bool ResetDesktopLayoutInConfig(const wchar_t* overrideDir = nullptr) noexcept;
 
 // Migrates a legacy v4 (17.35 DIP grid) config buffer to v5 (16.0 DIP grid),
 // creating `config.v2.bak.json` once before overwriting `config.json`, while preserving rich sections.
