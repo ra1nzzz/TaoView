@@ -47,6 +47,7 @@ public interface IIconExtractor
     double MeasureIconFillRatio(ImageSource? icon);
     (string? TargetPath, string? IconLocation)? ResolveShortcut(string lnkPath);
     (string? TargetPath, string? Arguments, string? IconLocation, string? AppUserModelId)? ResolveShortcutDetailed(string lnkPath);
+    void InvalidateShellFolderIcon(PinnedItemKind kind);
     void ClearCache();
 }
 

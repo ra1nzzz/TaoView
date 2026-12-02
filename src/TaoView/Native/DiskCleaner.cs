@@ -18,8 +18,72 @@ public static class DiskCleaner
     private const uint SHERB_NOPROGRESSUI = 0x00000002;
     private const uint SHERB_NOSOUND = 0x00000004;
 
+    public readonly record struct RecycleBinInfo(bool Available, long ItemCount, long TotalBytes);
+
+    // Win64 uses default 8-byte packing here (cbSize 4 + pad 4 + i64Size 8 + i64NumItems 8 = 24 bytes)
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SHQUERYRBINFO
+    {
+        public int cbSize;
+        public long i64Size;
+        public long i64NumItems;
+    }
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHEmptyRecycleBinW(nint hwnd, string? pszRootPath, uint dwFlags);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHQueryRecycleBinW(string? pszRootPath, ref SHQUERYRBINFO pSHQueryRBInfo);
+
+    public static RecycleBinInfo QueryRecycleBin()
+    {
+        try
+        {
+            var info = new SHQUERYRBINFO { cbSize = Marshal.SizeOf<SHQUERYRBINFO>() };
+            int hr = SHQueryRecycleBinW(null, ref info);
+            return hr == 0
+                ? new RecycleBinInfo(true, Math.Max(0, info.i64NumItems), Math.Max(0, info.i64Size))
+                : new RecycleBinInfo(false, 0, 0);
+        }
+        catch
+        {
+            return new RecycleBinInfo(false, 0, 0);
+        }
+    }
+
+    public static string FormatRecycleBinSize(long bytes)
+    {
+        long b = Math.Max(0, bytes);
+        if (b < 1024L) return $"{b} B";
+        if (b < 1024L * 1024L) return $"{b / 1024.0:0.#} KB";
+        if (b < 1024L * 1024L * 1024L) return $"{b / (1024.0 * 1024.0):0.#} MB";
+        return $"{b / (1024.0 * 1024.0 * 1024.0):0.00} GB";
+    }
+
+    public static string BuildEmptyRecycleBinConfirmMessage(RecycleBinInfo info)
+    {
+        if (info.Available && info.ItemCount > 0)
+        {
+            return $"确定要永久清空回收站中的 {info.ItemCount} 个项目（共 {FormatRecycleBinSize(info.TotalBytes)}）吗？\n\n此操作不可撤销。";
+        }
+        return "确定要永久清空回收站吗？\n\n此操作不可撤销。";
+    }
+
+    public static bool EmptyRecycleBin(bool showProgressUi = false, bool playSound = true)
+    {
+        try
+        {
+            uint flags = SHERB_NOCONFIRMATION;
+            if (!showProgressUi) flags |= SHERB_NOPROGRESSUI;
+            if (!playSound) flags |= SHERB_NOSOUND;
+            int hr = SHEmptyRecycleBinW(0, null, flags);
+            return hr == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private sealed record CleanTarget(string Category, string Path, TimeSpan MinAge);
 

@@ -246,22 +246,59 @@ public sealed class IconExtractor : IIconExtractor
         if (string.IsNullOrWhiteSpace(filePath)) return null;
 
         int targetPx = Math.Clamp(preferredSize, 32, 256);
+        string lookupPath = filePath;
+        bool isFile = File.Exists(lookupPath);
+        bool isDir = !isFile && Directory.Exists(lookupPath);
+        long fileLength = -1;
         string cacheKey = $"{targetPx}|{filePath}";
+
+        if (isFile)
+        {
+            try
+            {
+                var fi = new FileInfo(lookupPath);
+                fileLength = fi.Length;
+                cacheKey = $"{targetPx}|{filePath}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}";
+            }
+            catch
+            {
+                fileLength = -1;
+            }
+        }
+
         if (TryGetCache(cacheKey, out var cached)) return cached;
 
         try
         {
-            string lookupPath = filePath;
+            // Bypass stale Explorer SHIL_JUMBO cache for non-empty .exe installers/binaries via direct PE icon extraction
+            if (isFile && fileLength > 0 && lookupPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                int peReqPx = Math.Max(targetPx, 128);
+                var peIcons = new nint[1];
+                var peIds = new uint[1];
+                uint extracted = PrivateExtractIconsW(lookupPath, 0, peReqPx, peReqPx, peIcons, peIds, 1, 0);
+                if (extracted > 0 && peIcons[0] != 0)
+                {
+                    var peRaw = ConvertHIconToFrozenBitmapSource(peIcons[0], destroyAfter: true, targetPx: 0);
+                    if (peRaw is not null)
+                    {
+                        ImageSource peImg = IconCompositor.Composite(peRaw, targetPx, isDock: targetPx >= 112);
+                        PutCache(cacheKey, peImg);
+                        return peImg;
+                    }
+                }
+            }
+
             var shfi = new SHFILEINFOW();
             uint flags = SHGFI_SYSICONINDEX;
             uint attrs = 0;
 
-            if (!File.Exists(lookupPath) && !Directory.Exists(lookupPath))
+            if (!isFile && !isDir)
             {
                 flags |= SHGFI_USEFILEATTRIBUTES;
                 attrs = FILE_ATTRIBUTE_NORMAL;
             }
-            else if (Directory.Exists(lookupPath))
+            else if (isDir)
             {
                 attrs = FILE_ATTRIBUTE_DIRECTORY;
             }
@@ -278,7 +315,13 @@ public sealed class IconExtractor : IIconExtractor
                 ? IconCompositor.Composite(rawBs, targetPx, isDock: targetPx >= 112)
                 : rawImg;
 
-            if (img is not null)
+            bool skipCacheForZeroBytePayload = isFile && fileLength == 0 &&
+                (lookupPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                 lookupPath.EndsWith(".msi", StringComparison.OrdinalIgnoreCase) ||
+                 lookupPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ||
+                 lookupPath.EndsWith(".ico", StringComparison.OrdinalIgnoreCase));
+
+            if (img is not null && !skipCacheForZeroBytePayload)
             {
                 PutCache(cacheKey, img);
             }
@@ -879,6 +922,19 @@ public sealed class IconExtractor : IIconExtractor
         finally
         {
             if (shellObj is not null) Marshal.FinalReleaseComObject(shellObj);
+        }
+    }
+
+    public void InvalidateShellFolderIcon(PinnedItemKind kind)
+    {
+        string key = "SHELL_KIND|" + kind;
+        lock (_cacheLock)
+        {
+            if (_cacheMap.TryGetValue(key, out var node))
+            {
+                _lruList.Remove(node);
+                _cacheMap.Remove(key);
+            }
         }
     }
 

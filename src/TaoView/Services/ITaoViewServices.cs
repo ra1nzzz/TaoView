@@ -130,6 +130,7 @@ public interface IWindowTrackerService
     PinnedAppItem? PickApplicationExecutable();
     ImageSource? GetIconForPath(string path, int preferredSize = 128);
     ImageSource? GetWindowsSettingsIcon();
+    void InvalidateShellIcon(PinnedItemKind kind);
     double MeasureIconFillRatio(ImageSource? icon);
     bool NeedsOpticalBackplate(ImageSource? icon);
 }

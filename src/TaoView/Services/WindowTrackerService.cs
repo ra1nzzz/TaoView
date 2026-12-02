@@ -661,6 +661,8 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
 
     public ImageSource? GetWindowsSettingsIcon() => _iconExtractor.ExtractWindowsSettingsIcon();
 
+    public void InvalidateShellIcon(PinnedItemKind kind) => _iconExtractor.InvalidateShellFolderIcon(kind);
+
     public double MeasureIconFillRatio(ImageSource? icon) => _iconExtractor.MeasureIconFillRatio(icon);
 
     public bool NeedsOpticalBackplate(ImageSource? icon) => _iconExtractor.MeasureIconFillRatio(icon) < 0.72;

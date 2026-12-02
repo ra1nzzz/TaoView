@@ -3156,6 +3156,44 @@ finally
     Check("IconLabelFormatter.FormatForTextBlock formats real WPF Typeface single-line '+'", ftOk);
 }
 
+// 50. DiskCleaner RecycleBin query/confirm helpers & IconExtractor PE .exe + invalidation
+{
+    var rbZero = DiskCleaner.FormatRecycleBinSize(0);
+    var rbBytes = DiskCleaner.FormatRecycleBinSize(512);
+    var rbKb = DiskCleaner.FormatRecycleBinSize(1536);
+    var rbMb = DiskCleaner.FormatRecycleBinSize((long)(12.5 * 1024 * 1024));
+    var rbGb = DiskCleaner.FormatRecycleBinSize(2L * 1024 * 1024 * 1024);
+
+    Check("DiskCleaner.FormatRecycleBinSize formats B/KB/MB/GB cleanly",
+        rbZero == "0 B" && rbBytes == "512 B" && rbKb == "1.5 KB" && rbMb == "12.5 MB" && rbGb == "2.00 GB");
+
+    string msgKnown = DiskCleaner.BuildEmptyRecycleBinConfirmMessage(new DiskCleaner.RecycleBinInfo(true, 7, 2048));
+    string msgUnknown = DiskCleaner.BuildEmptyRecycleBinConfirmMessage(new DiskCleaner.RecycleBinInfo(false, 0, 0));
+    Check("DiskCleaner.BuildEmptyRecycleBinConfirmMessage includes count/size or fallback prompt",
+        msgKnown.Contains("7 个项目") && msgKnown.Contains("2 KB") &&
+        msgUnknown.Contains("确定要永久清空回收站吗"));
+
+    var liveRb = DiskCleaner.QueryRecycleBin();
+    Check("DiskCleaner.QueryRecycleBin executes safely without throwing",
+        liveRb.ItemCount >= 0 && liveRb.TotalBytes >= 0);
+
+    bool exeIconOk = false;
+    var icoThread = new Thread(() =>
+    {
+        var ext = new IconExtractor();
+        string? exePath = Environment.ProcessPath;
+        var hostExeIcon = !string.IsNullOrEmpty(exePath) ? ext.ExtractIcon(exePath, 96) : null;
+        string notePadPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
+        var npIcon = File.Exists(notePadPath) ? ext.ExtractIcon(notePadPath, 96) : hostExeIcon;
+        ext.InvalidateShellFolderIcon(PinnedItemKind.RecycleBin);
+        exeIconOk = npIcon is System.Windows.Media.Imaging.BitmapSource bs && bs.PixelWidth >= 32 && bs.PixelHeight >= 32;
+    });
+    icoThread.SetApartmentState(ApartmentState.STA);
+    icoThread.Start();
+    icoThread.Join(5000);
+    Check("IconExtractor extracts PE .exe icon directly and supports ShellFolder invalidation", exeIconOk);
+}
+
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");
 return failed == 0 ? 0 : 1;
 

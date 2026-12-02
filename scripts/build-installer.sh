@@ -37,6 +37,11 @@ fi
 echo "[1.5/3] Stripping debug symbols, XML docs & unused WinForms WebView2 wrapper..."
 find "$PUBLISH_DIR" -maxdepth 3 \( -name "*.pdb" -o -name "*.xml" -o -name "Microsoft.Web.WebView2.WinForms.dll" \) -delete
 
+if [[ ! -f "$ICON_FILE" ]]; then
+  echo "ERROR: Installer icon file not found: $ICON_FILE" >&2
+  exit 1
+fi
+
 echo "[2/3] Compiling NSIS setup installer -> $OUT_FILE..."
 makensis -V2 \
   -DAPP_VERSION="$APP_VERSION" \
@@ -44,6 +49,46 @@ makensis -V2 \
   -DICON_FILE="$ICON_FILE" \
   -DOUT_FILE="$OUT_FILE" \
   "$NSI_FILE"
+
+echo "[2.5/3] Verifying PE RT_GROUP_ICON & RT_VERSION resources in $OUT_FILE..."
+python3 - "$OUT_FILE" << 'PYEOF'
+import struct, sys
+
+path = sys.argv[1]
+data = open(path, 'rb').read()
+pe_off = struct.unpack_from('<I', data, 0x3C)[0]
+num_sec = struct.unpack_from('<H', data, pe_off + 6)[0]
+opt_sz = struct.unpack_from('<H', data, pe_off + 20)[0]
+magic = struct.unpack_from('<H', data, pe_off + 24)[0]
+rsrc_dd_off = pe_off + 24 + (128 if magic == 0x20B else 112)
+rsrc_rva, rsrc_sz = struct.unpack_from('<II', data, rsrc_dd_off)
+sec_off = pe_off + 24 + opt_sz
+rsrc_raw = None
+for i in range(num_sec):
+    vsz, vrva, rsz, rraw = struct.unpack_from('<IIII', data, sec_off + i * 40 + 8)
+    if vrva <= rsrc_rva < vrva + max(vsz, rsz):
+        rsrc_raw = rraw + (rsrc_rva - vrva)
+        break
+assert rsrc_raw is not None and rsrc_sz > 0, f"Missing .rsrc section in {path}"
+
+def read_dir(off):
+    n_named, n_id = struct.unpack_from('<HH', data, off + 12)
+    return [struct.unpack_from('<II', data, off + 16 + i * 8) for i in range(n_named + n_id)]
+
+root_entries = dict(read_dir(rsrc_raw))
+assert 14 in root_entries, f"Missing RT_GROUP_ICON in {path}: {list(root_entries)}"
+assert 16 in root_entries, f"Missing RT_VERSION in {path}: {list(root_entries)}"
+
+group_count = 0
+for _, noff in read_dir(rsrc_raw + (root_entries[14] & 0x7FFFFFFF)):
+    for _, loff in read_dir(rsrc_raw + (noff & 0x7FFFFFFF)):
+        drva, _ = struct.unpack_from('<II', data, rsrc_raw + loff)
+        draw = rsrc_raw + (drva - rsrc_rva)
+        _, _, cnt = struct.unpack_from('<HHH', data, draw)
+        group_count = max(group_count, cnt)
+assert group_count >= 5, f"Expected >=5 icon frames in {path}, got {group_count}"
+print(f"Verified PE resources: RT_GROUP_ICON ({group_count} frames) + RT_VERSION present")
+PYEOF
 
 echo "[3/3] Installer ready:"
 ls -lh "$OUT_FILE"

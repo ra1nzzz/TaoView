@@ -1040,6 +1040,56 @@ public partial class DockWindow : Window
             menu.Items.Add(unpin);
         }
 
+        if (slot.PinnedItem?.Kind == PinnedItemKind.RecycleBin)
+        {
+            var openBin = new MenuItem
+            {
+                Header = "打开回收站",
+                Icon = CreateDockMenuIcon("ExternalLink", accentBrush),
+                Style = itemStyle
+            };
+            openBin.Click += (_, _) => _services.Windows.OpenSystemShortcut(PinnedItemKind.RecycleBin);
+            menu.Items.Add(openBin);
+
+            var rbInfo = DiskCleaner.QueryRecycleBin();
+            string emptyHeader = rbInfo.Available
+                ? (rbInfo.ItemCount > 0 ? $"清空回收站（{rbInfo.ItemCount} 项）..." : "清空回收站（已空）")
+                : "清空回收站...";
+            var emptyBin = new MenuItem
+            {
+                Header = emptyHeader,
+                Icon = CreateDockMenuIcon("Trash2", dangerBrush),
+                Style = dangerStyle,
+                IsEnabled = !rbInfo.Available || rbInfo.ItemCount > 0
+            };
+            emptyBin.Click += async (_, _) =>
+            {
+                var fresh = DiskCleaner.QueryRecycleBin();
+                if (fresh.Available && fresh.ItemCount == 0)
+                {
+                    _services.Windows.InvalidateShellIcon(PinnedItemKind.RecycleBin);
+                    _lastDockSignature = string.Empty;
+                    RebuildDockItems();
+                    return;
+                }
+
+                var confirm = System.Windows.MessageBox.Show(
+                    DiskCleaner.BuildEmptyRecycleBinConfirmMessage(fresh),
+                    "清空回收站",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.No);
+                if (confirm != MessageBoxResult.Yes) return;
+
+                await Task.Run(() => DiskCleaner.EmptyRecycleBin(showProgressUi: false, playSound: true));
+                _services.Windows.InvalidateShellIcon(PinnedItemKind.RecycleBin);
+                _lastDockSignature = string.Empty;
+                RebuildDockItems();
+            };
+            menu.Items.Add(emptyBin);
+            menu.Items.Add(new Separator { Style = sepStyle });
+        }
+
         var addApp = new MenuItem
         {
             Header = "添加应用到 Dock...",
