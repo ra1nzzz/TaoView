@@ -242,6 +242,9 @@ public partial class SettingsWindow : Window
         try
         {
             // General
+            string themeKey = ThemeManager.NormalizeThemeKey(cfg.General.Theme);
+            SelectComboByTag(CmbAppTheme, themeKey);
+            ApplyThemeVisuals(themeKey);
             ChkAutoStart.IsChecked = cfg.General.AutoStart;
             ChkPauseFullscreen.IsChecked = cfg.General.PauseOnFullscreen;
             ChkHideNativeTaskbar.IsChecked = cfg.General.HideNativeTaskbar;
@@ -699,6 +702,31 @@ public partial class SettingsWindow : Window
         double op = Math.Round(SldGlassOpacity.Value, 2);
         LblGlassOpacity.Text = $"{op * 100:0}%";
         _services.Config.Update(c => c.General.GlassOpacity = op);
+    }
+
+    private void CmbAppTheme_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        if (CmbAppTheme.SelectedItem is ComboBoxItem item && item.Tag is string rawTheme)
+        {
+            string themeKey = ThemeManager.NormalizeThemeKey(rawTheme);
+            _services.Config.Update(c => c.General.Theme = themeKey);
+        }
+    }
+
+    private void ApplyThemeVisuals(string themeKey)
+    {
+        bool isLiquid = string.Equals(themeKey, ThemeManager.LiquidGlassId, StringComparison.Ordinal);
+        SettingsRootBorder.Background = FrostedNoiseHelper.GetL3ModalSurfaceBrush(isLiquid);
+        SettingsRootBorder.BorderBrush = isLiquid
+            ? FreezeBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF))
+            : FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+        SettingsSidebarBorder.Background = FrostedNoiseHelper.GetL3SidebarSurfaceBrush(isLiquid);
+        SettingsGlisseRim.Visibility = isLiquid ? Visibility.Visible : Visibility.Collapsed;
+        ModalNoiseLayer.Opacity = isLiquid ? 0.35 : 1.0;
+        LblAppThemeHint.Text = isLiquid
+            ? "Glissé 液态玻璃：通透折光材质、对角方向高光与微距色散边缘"
+            : "MagicTheme：经典中性深炭磨砂玻璃与单点流光高亮";
     }
 
     private void CmbOrbPalette_SelectionChanged(object sender, SelectionChangedEventArgs e)

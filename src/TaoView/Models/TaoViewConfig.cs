@@ -119,7 +119,7 @@ public sealed class LocalApiSettings
 public sealed class GeneralSettings
 {
     public bool AutoStart { get; set; } = false;
-    public string Theme { get; set; } = "Dark";
+    public string Theme { get; set; } = "MagicTheme";
     public double GlassOpacity { get; set; } = 0.72;
     public double GlassCornerRadius { get; set; } = 20;
     public string AccentColor { get; set; } = "#3D7FFF";

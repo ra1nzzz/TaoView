@@ -70,6 +70,17 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
+                    <controls:GlisseRimOverlay x:Name="FileCardPopupGlisseRim"
+                                               Grid.RowSpan="4"
+                                               Panel.ZIndex="99"
+                                               Margin="-14"
+                                               CornerRadius="16"
+                                               Exponent="2.8"
+                                               Shine="0.44"
+                                               Dispersion="0.60"
+                                               EdgeAlpha="0.22"
+                                               DrawTopDomeSheen="True"
+                                               Visibility="Collapsed" />
 
                     <!-- Header with Inline Rename (Double-Click Title or PenLine Icon) -->
                     <Grid Grid.Row="0" Margin="0,0,0,8">
@@ -183,6 +194,17 @@
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
+                    <controls:GlisseRimOverlay x:Name="NotesHistoryGlisseRim"
+                                               Grid.RowSpan="3"
+                                               Panel.ZIndex="99"
+                                               Margin="-14"
+                                               CornerRadius="16"
+                                               Exponent="2.8"
+                                               Shine="0.44"
+                                               Dispersion="0.60"
+                                               EdgeAlpha="0.22"
+                                               DrawTopDomeSheen="True"
+                                               Visibility="Collapsed" />
 
                     <!-- Header: 历史便签 + New (+) + Close (X) -->
                     <Grid Grid.Row="0" Margin="0,0,0,10">
@@ -262,7 +284,18 @@
                     Padding="8"
                     Margin="6,2,10,10"
                     Effect="{StaticResource TaoPopupShadow}">
-                <StackPanel>
+                <Grid>
+                    <controls:GlisseRimOverlay x:Name="MagicCreatorAgentGlisseRim"
+                                               Panel.ZIndex="99"
+                                               Margin="-8"
+                                               CornerRadius="16"
+                                               Exponent="2.8"
+                                               Shine="0.42"
+                                               Dispersion="0.58"
+                                               EdgeAlpha="0.20"
+                                               DrawTopDomeSheen="True"
+                                               Visibility="Collapsed" />
+                    <StackPanel>
                     <DockPanel Margin="4,2,4,6">
                         <Button DockPanel.Dock="Right"
                                 Style="{StaticResource TaoTopBarButtonStyle}"
@@ -274,7 +307,8 @@
                         <TextBlock Text="选择生成引擎" FontSize="11.5" FontWeight="SemiBold" Foreground="#B3FFFFFF" VerticalAlignment="Center" />
                     </DockPanel>
                     <StackPanel x:Name="MagicCreatorAgentListPanel" />
-                </StackPanel>
+                    </StackPanel>
+                </Grid>
             </Border>
         </Popup>
 
@@ -295,7 +329,18 @@
                     Padding="12,10"
                     IsHitTestVisible="False"
                     Effect="{StaticResource TaoPopupShadow}">
-                <StackPanel>
+                <Grid>
+                    <controls:GlisseRimOverlay x:Name="AgentDetailGlisseRim"
+                                               Panel.ZIndex="99"
+                                               Margin="-12,-10,-12,-10"
+                                               CornerRadius="16"
+                                               Exponent="2.8"
+                                               Shine="0.42"
+                                               Dispersion="0.58"
+                                               EdgeAlpha="0.20"
+                                               DrawTopDomeSheen="True"
+                                               Visibility="Collapsed" />
+                    <StackPanel>
                     <DockPanel Margin="0,0,0,5">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                             <Border x:Name="AgentDetailLowBadge"
@@ -353,7 +398,8 @@
                             <Border x:Name="AgentDetailQuotaFill" HorizontalAlignment="Left" Width="100" CornerRadius="2" Background="#3AD29F" />
                         </Border>
                     </StackPanel>
-                </StackPanel>
+                    </StackPanel>
+                </Grid>
             </Border>
         </Popup>
 
@@ -376,6 +422,17 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
+                <controls:GlisseRimOverlay x:Name="DesktopSearchGlisseRim"
+                                           Grid.RowSpan="2"
+                                           Panel.ZIndex="99"
+                                           Margin="-14,-12,-14,-12"
+                                           CornerRadius="16"
+                                           Exponent="2.8"
+                                           Shine="0.44"
+                                           Dispersion="0.60"
+                                           EdgeAlpha="0.22"
+                                           DrawTopDomeSheen="True"
+                                           Visibility="Collapsed" />
                 <Grid Grid.Row="0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />

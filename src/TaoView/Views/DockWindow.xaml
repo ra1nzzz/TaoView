@@ -44,7 +44,7 @@
                 <TranslateTransform x:Name="DockSlideTranslate" Y="0" />
             </Grid.RenderTransform>
 
-            <!-- L2 Neutral Smoked Charcoal Dock Capsule (72 DIP height, CornerRadius=18, NO window Acrylic!) -->
+            <!-- L2 Neutral Smoked Charcoal / Glissé Liquid Glass Dock Capsule -->
             <Border x:Name="DockPillBorder"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Bottom"
@@ -65,12 +65,25 @@
                             Margin="-20,-8,-20,-8"
                             IsHitTestVisible="False" />
 
-                    <!-- Parabolic Specular Top-Edge Highlight -->
-                    <Border Height="1"
+                    <!-- Parabolic Specular Top-Edge Highlight (MagicTheme) -->
+                    <Border x:Name="DockSpecularTopRim"
+                            Height="1"
                             VerticalAlignment="Top"
                             Margin="16,-8,16,0"
                             Background="{StaticResource TaoSpecularTopHighlightBrush}"
                             IsHitTestVisible="False" />
+
+                    <!-- Glissé Optical Liquid Glass Rim + Chromatic Bevel (LiquidGlass) -->
+                    <controls:GlisseRimOverlay x:Name="DockGlisseRim"
+                                               Panel.ZIndex="99"
+                                               Margin="-20,-8,-20,-8"
+                                               CornerRadius="24"
+                                               Exponent="3.0"
+                                               Shine="0.52"
+                                               Dispersion="0.72"
+                                               EdgeAlpha="0.24"
+                                               DrawTopDomeSheen="True"
+                                               Visibility="Collapsed" />
 
                     <!-- Dock Icon Items -->
                     <StackPanel x:Name="DockItemsPanel"

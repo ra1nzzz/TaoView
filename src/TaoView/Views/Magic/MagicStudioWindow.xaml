@@ -15,16 +15,25 @@
         UseLayoutRounding="True"
         SnapsToDevicePixels="True">
 
-    <!-- L3 Neutral Smoked Charcoal Modal (#EC161618, 92.5% opaque) -->
+    <!-- L3 Neutral Smoked Charcoal / LiquidGlass Modal -->
     <Border x:Name="StudioRootBorder"
             Margin="14"
             CornerRadius="12"
-            Background="#EC161618"
-            BorderBrush="#38FFFFFF"
+            Background="{DynamicResource TaoGlassElevatedBrush}"
+            BorderBrush="{DynamicResource TaoGlassModalBorderBrush}"
             BorderThickness="1"
             Effect="{StaticResource TaoCardShadow}">
         <Grid>
             <Border x:Name="ModalNoiseLayer" CornerRadius="12" IsHitTestVisible="False" />
+            <controls:GlisseRimOverlay x:Name="StudioGlisseRim"
+                                       Panel.ZIndex="99"
+                                       CornerRadius="12"
+                                       Exponent="2.8"
+                                       Shine="0.40"
+                                       Dispersion="0.58"
+                                       EdgeAlpha="0.22"
+                                       DrawTopDomeSheen="False"
+                                       Visibility="Collapsed" />
 
             <Grid>
                 <Grid.RowDefinitions>

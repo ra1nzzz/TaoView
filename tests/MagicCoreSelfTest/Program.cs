@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Security.AccessControl;
 using System.Text;
 using System.Text.Json;
+using TaoView.Controls;
 using TaoView.Models;
 using TaoView.Native;
 using TaoView.Services;
@@ -3321,6 +3322,108 @@ finally
         TaoLog.Initialize(ConfigService.ResolveDefaultDataDirectory());
         try { Directory.Delete(tmpLogAndEffortDir, recursive: true); } catch { }
     }
+}
+
+// Theme system tests: MagicTheme default, legacy Dark migration, LiquidGlass persistence & Glissé optical math
+{
+    Check("ThemeManager.NormalizeThemeKey normalizes legacy/unknown values to MagicTheme",
+        ThemeManager.NormalizeThemeKey(null) == ThemeManager.MagicThemeId &&
+        ThemeManager.NormalizeThemeKey("") == ThemeManager.MagicThemeId &&
+        ThemeManager.NormalizeThemeKey("Dark") == ThemeManager.MagicThemeId &&
+        ThemeManager.NormalizeThemeKey("MagicTheme") == ThemeManager.MagicThemeId &&
+        ThemeManager.NormalizeThemeKey("magic-theme") == ThemeManager.MagicThemeId &&
+        ThemeManager.NormalizeThemeKey("unknown-theme") == ThemeManager.MagicThemeId);
+
+    Check("ThemeManager.NormalizeThemeKey recognizes LiquidGlass variants",
+        ThemeManager.NormalizeThemeKey("LiquidGlass") == ThemeManager.LiquidGlassId &&
+        ThemeManager.NormalizeThemeKey("liquid-glass") == ThemeManager.LiquidGlassId &&
+        ThemeManager.NormalizeThemeKey("glisse") == ThemeManager.LiquidGlassId);
+
+    Check("DefaultConfigFactory defaults General.Theme to MagicTheme",
+        DefaultConfigFactory.CreateDefault().General.Theme == ThemeManager.MagicThemeId);
+
+    string tmpThemeDir = Path.Combine(Path.GetTempPath(), $"TaoView_ThemeTest_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmpThemeDir);
+    try
+    {
+        string legacyJson = """{"SchemaVersion":5,"General":{"Theme":"Dark","GlassOpacity":0.72}}""";
+        File.WriteAllText(Path.Combine(tmpThemeDir, "config.json"), legacyJson);
+        var migratedSvc = new ConfigService(tmpThemeDir);
+        Check("ConfigService migrates legacy General.Theme=\"Dark\" to MagicTheme",
+            migratedSvc.Current.General.Theme == ThemeManager.MagicThemeId);
+
+        migratedSvc.Update(c => c.General.Theme = ThemeManager.LiquidGlassId);
+        var reloadedSvc = new ConfigService(tmpThemeDir);
+        Check("ConfigService persists and reloads General.Theme=\"LiquidGlass\"",
+            reloadedSvc.Current.General.Theme == ThemeManager.LiquidGlassId &&
+            ThemeManager.IsLiquidGlass(reloadedSvc.Current));
+    }
+    finally
+    {
+        try { Directory.Delete(tmpThemeDir, recursive: true); } catch { }
+    }
+
+    var centerEdge = GlisseLiquidGlass.EdgeOf(0, 0, 100, 50, 24, 2.8);
+    var rightBoundary = GlisseLiquidGlass.EdgeOf(100, 0, 100, 50, 24, 2.8);
+    var squircleCorner = GlisseLiquidGlass.EdgeOf(85, 35, 100, 50, 24, 4.0);
+    var circleCorner = GlisseLiquidGlass.EdgeOf(85, 35, 100, 50, 24, 2.0);
+    Check("GlisseLiquidGlass.EdgeOf SDF interior, boundary normal, and squircle exponent geometry",
+        centerEdge.Distance < -20.0 &&
+        Math.Abs(rightBoundary.Distance) < 1e-6 &&
+        rightBoundary.Nx > 0.99 &&
+        Math.Abs(rightBoundary.Ny) < 1e-6 &&
+        squircleCorner.Distance < circleCorner.Distance);
+
+    var rimBmp = GlisseLiquidGlass.GenerateRimMap(
+        200,
+        120,
+        24.0,
+        exponent: 2.8,
+        shine: 0.48,
+        dispersion: 0.65,
+        edgeAlpha: 0.22,
+        dpiScale: 1.0);
+    int stride = 200 * 4;
+    byte[] buf = new byte[120 * stride];
+    rimBmp.CopyPixels(buf, stride, 0);
+
+    byte centerAlpha = buf[(60 * 200 + 100) * 4 + 3];
+    long sumTopLeft = 0;
+    long sumBotRight = 0;
+    long sumTopRight = 0;
+    bool hasTopLeftCoolDispersion = false;
+    // Sample symmetric 16x16 corner boxes strictly inside the r=24 corner quadrants
+    for (int dy = 0; dy < 16; dy++)
+    {
+        for (int dx = 0; dx < 16; dx++)
+        {
+            int tlIdx = (dy * 200 + dx) * 4;
+            sumTopLeft += buf[tlIdx + 3];
+            if (buf[tlIdx + 3] > 20 && buf[tlIdx + 0] > buf[tlIdx + 2])
+                hasTopLeftCoolDispersion = true;
+
+            int trIdx = (dy * 200 + (199 - dx)) * 4;
+            sumTopRight += buf[trIdx + 3];
+
+            int brIdx = ((119 - dy) * 200 + (199 - dx)) * 4;
+            sumBotRight += buf[brIdx + 3];
+        }
+    }
+
+    var cached1 = GlisseLiquidGlass.GetOrCreateRimMap(200, 120, 24.0, 2.8, 0.48, 0.65, 0.22, 1.0);
+    var cached2 = GlisseLiquidGlass.GetOrCreateRimMap(200, 120, 24.0, 2.8, 0.48, 0.65, 0.22, 1.0);
+
+    Check("GlisseLiquidGlass.GenerateRimMap creates frozen diagonal rim, transparent interior, dispersion & cache",
+        rimBmp.IsFrozen &&
+        rimBmp.PixelWidth == 200 &&
+        rimBmp.PixelHeight == 120 &&
+        rimBmp.Format == System.Windows.Media.PixelFormats.Pbgra32 &&
+        centerAlpha == 0 &&
+        sumTopLeft > sumTopRight * 2 &&
+        sumBotRight > sumTopRight * 2 &&
+        hasTopLeftCoolDispersion &&
+        ReferenceEquals(cached1, cached2),
+        $"centerA={centerAlpha}, tl={sumTopLeft}, br={sumBotRight}, tr={sumTopRight}, disp={hasTopLeftCoolDispersion}");
 }
 
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");

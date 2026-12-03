@@ -111,6 +111,9 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         _winEvents.ForegroundChanged += OnSystemWindowShownOrActivated;
         _winEvents.WindowMoveSizeEnded += OnSystemWindowMoveSizeEnded;
 
+        // Apply active theme tokens BEFORE creating WPF windows so Static/Dynamic resources start aligned
+        ThemeManager.ApplyTheme(_config.Current);
+
         // Apply native toggles safely
         ApplyNativeSystemState(_config.Current);
 
@@ -633,6 +636,7 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
         DispatchUi(() =>
         {
             var latest = _config.Current;
+            ThemeManager.ApplyTheme(latest);
             ApplyNativeSystemState(latest);
             ApplyWindowLayoutAndVisibility(latest);
             UpdateCursorPollingState();

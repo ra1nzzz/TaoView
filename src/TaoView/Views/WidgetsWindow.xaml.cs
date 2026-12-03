@@ -186,6 +186,8 @@ public partial class WidgetsWindow : Window
     private readonly List<MagicCardHost> _activeMagicHosts = new();
     private MagicStudioWindow? _magicStudioWindow;
     private bool _isFullscreenPaused;
+    private string _lastAppliedTheme = ThemeManager.MagicThemeId;
+    private double _lastAppliedGlassOpacity = 0.72;
 
     // Desktop Magic Creator Card live state & materialization reveal
     private Border? _magicCreatorCardFrame;
@@ -325,6 +327,7 @@ public partial class WidgetsWindow : Window
         TaoMotion.ApplyHighContrastFallback(NotesHistorySurface);
         TaoMotion.ApplyHighContrastFallback(MagicCreatorAgentSurface);
         TaoMotion.ApplyHighContrastFallback(AgentDetailSurface);
+        ApplyPopupThemeVisuals(_services.Config.Current);
         IsVisibleChanged += (_, _) => SyncDesktopTimers();
         SyncDesktopTimers();
         _ = RefreshWeatherAsync(force: false);
@@ -444,9 +447,58 @@ public partial class WidgetsWindow : Window
         }));
     }
 
+    private void ApplyPopupThemeVisuals(TaoViewConfig cfg)
+    {
+        string themeKey = ThemeManager.NormalizeThemeKey(cfg.General.Theme);
+        bool isLiquid = string.Equals(themeKey, ThemeManager.LiquidGlassId, StringComparison.Ordinal);
+        _lastAppliedTheme = themeKey;
+        _lastAppliedGlassOpacity = cfg.General.GlassOpacity;
+
+        Brush popupBg = FrostedNoiseHelper.GetL3PopupSurfaceBrush(isLiquid);
+        Brush popupBorder = isLiquid
+            ? FreezeBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF))
+            : FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+        Visibility rimVis = isLiquid ? Visibility.Visible : Visibility.Collapsed;
+
+        FileCardPopupSurface.Background = popupBg;
+        FileCardPopupSurface.BorderBrush = popupBorder;
+        FileCardPopupGlisseRim.Visibility = rimVis;
+
+        NotesHistorySurface.Background = popupBg;
+        NotesHistorySurface.BorderBrush = popupBorder;
+        NotesHistoryGlisseRim.Visibility = rimVis;
+
+        MagicCreatorAgentSurface.Background = popupBg;
+        MagicCreatorAgentSurface.BorderBrush = popupBorder;
+        MagicCreatorAgentGlisseRim.Visibility = rimVis;
+
+        AgentDetailSurface.Background = popupBg;
+        AgentDetailSurface.BorderBrush = popupBorder;
+        AgentDetailGlisseRim.Visibility = rimVis;
+
+        DesktopSearchOverlay.Background = popupBg;
+        DesktopSearchOverlay.BorderBrush = isLiquid
+            ? FreezeBrush(Color.FromArgb(0x32, 0xFF, 0xFF, 0xFF))
+            : FreezeBrush(Color.FromArgb(0x3C, 0xFF, 0xFF, 0xFF));
+        DesktopSearchGlisseRim.Visibility = rimVis;
+    }
+
     private void OnConfigChanged(TaoViewConfig _) => Dispatcher.BeginInvoke(() =>
     {
         var cfg = _services.Config.Current;
+        string themeKey = ThemeManager.NormalizeThemeKey(cfg.General.Theme);
+        bool themeOrGlassChanged = !string.Equals(themeKey, _lastAppliedTheme, StringComparison.Ordinal)
+            || Math.Abs(cfg.General.GlassOpacity - _lastAppliedGlassOpacity) > 0.005;
+        if (themeOrGlassChanged)
+        {
+            ApplyPopupThemeVisuals(cfg);
+            _skipRebuildForCreatorProvider = false;
+            _skipRebuildForOrbPalette = null;
+            _skipSelfSnapConfigCount = 0;
+            RequestCanvasRebuild();
+            return;
+        }
+
         if (_skipRebuildForCreatorProvider)
         {
             _skipRebuildForCreatorProvider = false;
@@ -1384,7 +1436,8 @@ public partial class WidgetsWindow : Window
         else
         {
             AnimateScale(target.Scale, 1.0, 150);
-            target.InnerGlassBorder.BorderBrush = L1RimBrush;
+            bool isLiquid = ThemeManager.CurrentIsLiquidGlass;
+            target.InnerGlassBorder.BorderBrush = FrostedNoiseHelper.GetL1RimBrush(isLiquid);
             target.InnerGlassBorder.BorderThickness = new Thickness(1);
             target.InnerGlassBorder.Background = FrostedNoiseHelper.L1CardSurfaceBrush;
             target.FooterText.Text = target.DisplayFooter;
@@ -2028,38 +2081,58 @@ public partial class WidgetsWindow : Window
 
     private Border CreateL1GlassCardFrame(double width, double height, Thickness padding, UIElement child)
     {
-        // L1 Material: #B8141416 -> #C4121214, 1px #33FFFFFF inner rim, parabolic specular top highlight, ZERO DropShadowEffect!
+        var cfg = _services.Config.Current;
+        bool isLiquid = ThemeManager.IsLiquidGlass(cfg);
+
         var grid = new Grid();
         var bodyHost = new Border { Padding = padding, Child = child };
-
-        var topSpecular = new Border
-        {
-            Height = 1,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(20, 0, 20, 0),
-            Background = FrostedNoiseHelper.SpecularTopRimBrush,
-            IsHitTestVisible = false
-        };
-
         grid.Children.Add(bodyHost);
-        grid.Children.Add(topSpecular);
+
+        if (isLiquid)
+        {
+            // Glissé Liquid Glass: optical diagonal specular rim + chromatic bevel dispersion + crystal dome sheen
+            var glisseOverlay = new GlisseRimOverlay
+            {
+                CornerRadius = 24,
+                Exponent = 2.8,
+                Shine = 0.48,
+                Dispersion = 0.65,
+                EdgeAlpha = 0.22,
+                DrawTopDomeSheen = true,
+                IsHitTestVisible = false
+            };
+            grid.Children.Add(glisseOverlay);
+        }
+        else
+        {
+            // MagicTheme: parabolic specular top highlight
+            var topSpecular = new Border
+            {
+                Height = 1,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(20, 0, 20, 0),
+                Background = FrostedNoiseHelper.GetSpecularTopRimBrush(false),
+                IsHitTestVisible = false
+            };
+            grid.Children.Add(topSpecular);
+        }
 
         var inner = new Border
         {
             CornerRadius = new CornerRadius(24),
-            Background = FrostedNoiseHelper.L1CardSurfaceBrush,
-            BorderBrush = L1RimBrush,
+            Background = FrostedNoiseHelper.GetL1CardSurfaceBrush(isLiquid, cfg.General.GlassOpacity),
+            BorderBrush = FrostedNoiseHelper.GetL1RimBrush(isLiquid),
             BorderThickness = new Thickness(1),
             Child = grid
         };
 
-        // Zero-shader subtle outer dark halo (1px #40000000)
+        // Zero-shader subtle outer dark halo
         return new Border
         {
             Width = width,
             Height = height,
             CornerRadius = new CornerRadius(25),
-            BorderBrush = L1OuterDepthBrush,
+            BorderBrush = FrostedNoiseHelper.GetL1OuterDepthBrush(isLiquid),
             BorderThickness = new Thickness(1),
             Child = inner
         };

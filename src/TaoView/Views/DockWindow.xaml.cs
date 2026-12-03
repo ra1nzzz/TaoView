@@ -290,20 +290,19 @@ public partial class DockWindow : Window
     {
         var cfg = _services.Config.Current;
         var dock = cfg.Dock;
+        bool isLiquid = ThemeManager.IsLiquidGlass(cfg);
         Visibility = dock.Enabled ? Visibility.Visible : Visibility.Collapsed;
 
         double bottomMargin = Math.Max(4, dock.BottomMargin);
         DockSlideContainer.Margin = new Thickness(0, 0, 0, bottomMargin);
 
-        // L2 Neutral Smoked Charcoal capsule gradient
-        byte alphaTop = (byte)Math.Clamp((int)(cfg.General.GlassOpacity * 240 + 48), 185, 232);
-        byte alphaBot = (byte)Math.Clamp((int)(cfg.General.GlassOpacity * 250 + 52), 196, 240);
-        var grad = new LinearGradientBrush(
-            Color.FromArgb(alphaTop, 0x16, 0x16, 0x18),
-            Color.FromArgb(alphaBot, 0x12, 0x12, 0x14),
-            new Point(0, 0), new Point(0, 1));
-        grad.Freeze();
-        DockPillBorder.Background = grad;
+        DockPillBorder.Background = FrostedNoiseHelper.GetL2DockSurfaceBrush(isLiquid, cfg.General.GlassOpacity);
+        DockPillBorder.BorderBrush = isLiquid
+            ? FreezeBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF))
+            : FreezeBrush(Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF));
+        DockSpecularTopRim.Visibility = isLiquid ? Visibility.Collapsed : Visibility.Visible;
+        DockGlisseRim.Visibility = isLiquid ? Visibility.Visible : Visibility.Collapsed;
+        DockNoiseLayer.Opacity = isLiquid ? 0.35 : 1.0;
         TaoMotion.ApplyHighContrastFallback(DockPillBorder);
     }
 

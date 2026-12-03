@@ -26,8 +26,8 @@
     <Border x:Name="RootSurface"
             Margin="10"
             CornerRadius="16"
-            Background="#F214151A"
-            BorderBrush="#38FFFFFF"
+            Background="{DynamicResource TaoGlassElevatedBrush}"
+            BorderBrush="{DynamicResource TaoGlassModalBorderBrush}"
             BorderThickness="1"
             Effect="{StaticResource TaoPopupShadow}"
             RenderTransformOrigin="0.5,0.5">
@@ -39,6 +39,17 @@
                 <RowDefinition Height="1" />
                 <RowDefinition Height="34" />
             </Grid.RowDefinitions>
+
+            <controls:GlisseRimOverlay x:Name="PreviewGlisseRim"
+                                       Grid.RowSpan="5"
+                                       Panel.ZIndex="99"
+                                       CornerRadius="16"
+                                       Exponent="2.8"
+                                       Shine="0.40"
+                                       Dispersion="0.55"
+                                       EdgeAlpha="0.20"
+                                       DrawTopDomeSheen="False"
+                                       Visibility="Collapsed" />
 
             <!-- Specular top hairline -->
             <Border Grid.Row="0" Height="1" VerticalAlignment="Top" Margin="16,0"

@@ -262,6 +262,13 @@ public sealed class ConfigService : IConfigService
         if (string.IsNullOrWhiteSpace(cfg.TopBar.BrandText))
             cfg.TopBar.BrandText = "TAOVIEW";
 
+        string normalizedTheme = ThemeManager.NormalizeThemeKey(cfg.General.Theme);
+        if (!string.Equals(cfg.General.Theme, normalizedTheme, StringComparison.Ordinal))
+        {
+            cfg.General.Theme = normalizedTheme;
+            appendedNewDefaults = true;
+        }
+
         if (string.IsNullOrWhiteSpace(cfg.General.AccentColor))
             cfg.General.AccentColor = "#3D7FFF";
 

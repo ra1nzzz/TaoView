@@ -346,12 +346,55 @@ public partial class TopBarWindow : Window
         MenuWallpaperLabel.Text = cfg.Wallpaper.Enabled ? "关闭动态壁纸" : "开启动态壁纸";
         MenuNativeIconsLabel.Text = cfg.DesktopZones.HideNativeDesktopIcons ? "显示原生图标" : "隐藏原生图标";
 
-        byte alpha = (byte)Math.Clamp((int)(cfg.General.GlassOpacity * 215), 130, 225);
-        BarSurface.Background = FreezeBrush(Color.FromArgb(alpha, 0x14, 0x14, 0x16));
+        bool isLiquid = ThemeManager.IsLiquidGlass(cfg);
+        BarSurface.Background = FrostedNoiseHelper.GetL2TopBarSurfaceBrush(isLiquid, cfg.General.GlassOpacity);
+        BarSurface.BorderBrush = isLiquid
+            ? FreezeBrush(Color.FromArgb(0x34, 0xFF, 0xFF, 0xFF))
+            : FreezeBrush(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF));
+        BarLiquidOverlay.Visibility = isLiquid ? Visibility.Visible : Visibility.Collapsed;
+        BarNoiseLayer.Opacity = isLiquid ? 0.35 : 1.0;
+        ApplyTopBarPopupTheme(isLiquid);
         TaoMotion.ApplyHighContrastFallback(BarSurface);
 
         SyncClockTimer();
         UpdateAdaptiveActiveWindowBounds();
+    }
+
+    private void ApplyTopBarPopupTheme(bool isLiquid)
+    {
+        Brush surfaceBg = FrostedNoiseHelper.GetL3PopupSurfaceBrush(isLiquid);
+        Brush borderBrush = isLiquid
+            ? FreezeBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF))
+            : FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+        Visibility rimVis = isLiquid ? Visibility.Visible : Visibility.Collapsed;
+
+        BrandMenuSurface.Background = surfaceBg;
+        BrandMenuSurface.BorderBrush = borderBrush;
+        BrandMenuGlisseRim.Visibility = rimVis;
+
+        CalendarSurface.Background = surfaceBg;
+        CalendarSurface.BorderBrush = borderBrush;
+        CalendarGlisseRim.Visibility = rimVis;
+
+        VolumeSurface.Background = surfaceBg;
+        VolumeSurface.BorderBrush = borderBrush;
+        VolumeGlisseRim.Visibility = rimVis;
+
+        NetworkSurface.Background = surfaceBg;
+        NetworkSurface.BorderBrush = borderBrush;
+        NetworkGlisseRim.Visibility = rimVis;
+
+        BluetoothSurface.Background = surfaceBg;
+        BluetoothSurface.BorderBrush = borderBrush;
+        BluetoothGlisseRim.Visibility = rimVis;
+
+        QuickPanelSurface.Background = surfaceBg;
+        QuickPanelSurface.BorderBrush = borderBrush;
+        QuickPanelGlisseRim.Visibility = rimVis;
+
+        ImeSurface.Background = surfaceBg;
+        ImeSurface.BorderBrush = borderBrush;
+        ImeGlisseRim.Visibility = rimVis;
     }
 
     private void UpdateStatusHints(AppRuntimeStatus status)

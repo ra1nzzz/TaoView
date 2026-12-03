@@ -76,6 +76,19 @@
     <SolidColorBrush x:Key="TaoTextSecondaryBrush" Color="{StaticResource TaoTextSecondaryColor}" />
     <SolidColorBrush x:Key="TaoTextMutedBrush" Color="{StaticResource TaoTextMutedColor}" />
 
+    <!-- Semantic Theme State Brushes (dynamically swapped by ThemeManager) -->
+    <SolidColorBrush x:Key="TaoAccentSoftBgBrush" Color="#403D7FFF" />
+    <SolidColorBrush x:Key="TaoAccentSoftBorderBrush" Color="#883D7FFF" />
+    <SolidColorBrush x:Key="TaoAccentHoverBgBrush" Color="#283D7FFF" />
+    <SolidColorBrush x:Key="TaoAccentSelectedBgBrush" Color="#243D7FFF" />
+    <SolidColorBrush x:Key="TaoAccentSelectedBorderBrush" Color="#443D7FFF" />
+    <SolidColorBrush x:Key="TaoDangerSoftBgBrush" Color="#2EE5484D" />
+    <SolidColorBrush x:Key="TaoDangerSoftBorderBrush" Color="#75E5484D" />
+    <LinearGradientBrush x:Key="TaoContextMenuSurfaceBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#F6202229" Offset="0" />
+        <GradientStop Color="#F215161B" Offset="1" />
+    </LinearGradientBrush>
+
     <!-- Specular Rim Gradients -->
     <LinearGradientBrush x:Key="TaoGlassRimBrush" StartPoint="0,0" EndPoint="0,1">
         <GradientStop Color="#38FFFFFF" Offset="0.0" />
@@ -313,8 +326,8 @@
     </Style>
 
     <Style x:Key="TaoPrimaryButtonStyle" TargetType="Button" BasedOn="{StaticResource TaoGlassButtonStyle}">
-        <Setter Property="Background" Value="#403D7FFF" />
-        <Setter Property="BorderBrush" Value="#883D7FFF" />
+        <Setter Property="Background" Value="{DynamicResource TaoAccentSoftBgBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource TaoAccentSoftBorderBrush}" />
         <Setter Property="Foreground" Value="#FFFFFF" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="motion:TaoMotion.PressScale" Value="0.97" />
@@ -381,8 +394,8 @@
     </Style>
 
     <Style x:Key="TaoDangerButtonStyle" TargetType="Button" BasedOn="{StaticResource TaoGlassButtonStyle}">
-        <Setter Property="Background" Value="#2EE5484D" />
-        <Setter Property="BorderBrush" Value="#75E5484D" />
+        <Setter Property="Background" Value="{DynamicResource TaoDangerSoftBgBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource TaoDangerSoftBorderBrush}" />
         <Setter Property="Foreground" Value="#FFE0E2" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="motion:TaoMotion.PressScale" Value="0.97" />
@@ -478,8 +491,8 @@
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Track" Property="Background" Value="{StaticResource TaoAccentBrush}" />
-                            <Setter TargetName="Track" Property="BorderBrush" Value="#807EB0FF" />
+                            <Setter TargetName="Track" Property="Background" Value="{DynamicResource TaoAccentBrush}" />
+                            <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource TaoAccentSoftBorderBrush}" />
                             <Setter TargetName="Thumb" Property="Background" Value="#FFFFFF" />
                         </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
@@ -510,7 +523,7 @@
                                 <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
                                     <RepeatButton.Template>
                                         <ControlTemplate TargetType="RepeatButton">
-                                            <Border Height="4" CornerRadius="2" Background="{StaticResource TaoAccentBrush}" />
+                                            <Border Height="4" CornerRadius="2" Background="{DynamicResource TaoAccentBrush}" />
                                         </ControlTemplate>
                                     </RepeatButton.Template>
                                 </RepeatButton>
@@ -528,7 +541,7 @@
                                 <Thumb Width="14" Height="14">
                                     <Thumb.Template>
                                         <ControlTemplate TargetType="Thumb">
-                                            <Ellipse x:Name="Dot" Fill="#FFFFFF" Stroke="{StaticResource TaoAccentBrush}" StrokeThickness="2" RenderTransformOrigin="0.5,0.5">
+                                            <Ellipse x:Name="Dot" Fill="#FFFFFF" Stroke="{DynamicResource TaoAccentBrush}" StrokeThickness="2" RenderTransformOrigin="0.5,0.5">
                                                 <Ellipse.RenderTransform>
                                                     <ScaleTransform x:Name="ThumbScale" ScaleX="1" ScaleY="1" />
                                                 </Ellipse.RenderTransform>
@@ -689,8 +702,8 @@
                             <Border Margin="0,4,0,0"
                                     MinWidth="{TemplateBinding ActualWidth}"
                                     MaxHeight="220"
-                                    Background="#F2161618"
-                                    BorderBrush="#38FFFFFF"
+                                    Background="{DynamicResource TaoGlassPopupBrush}"
+                                    BorderBrush="{DynamicResource TaoGlassModalBorderBrush}"
                                     BorderThickness="1"
                                     CornerRadius="12"
                                     Padding="4">
@@ -717,10 +730,10 @@
                                 </Border>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsHighlighted" Value="True">
-                                        <Setter TargetName="Bd" Property="Background" Value="#283D7FFF" />
+                                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource TaoAccentHoverBgBrush}" />
                                     </Trigger>
                                     <Trigger Property="IsSelected" Value="True">
-                                        <Setter TargetName="Bd" Property="Background" Value="#403D7FFF" />
+                                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource TaoAccentSoftBgBrush}" />
                                     </Trigger>
                                 </ControlTemplate.Triggers>
                             </ControlTemplate>
@@ -756,7 +769,7 @@
                                     CornerRadius="1.5"
                                     HorizontalAlignment="Left"
                                     Margin="-8,0,0,0"
-                                    Background="{StaticResource TaoAccentBrush}"
+                                    Background="{DynamicResource TaoAccentBrush}"
                                     Visibility="Collapsed" />
                             <ContentPresenter VerticalAlignment="Center" />
                         </Grid>
@@ -767,8 +780,8 @@
                             <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="#243D7FFF" />
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="#443D7FFF" />
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource TaoAccentSelectedBgBrush}" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource TaoAccentSelectedBorderBrush}" />
                             <Setter TargetName="ActiveBar" Property="Visibility" Value="Visible" />
                             <Setter Property="Foreground" Value="#FFFFFF" />
                             <Setter Property="FontWeight" Value="SemiBold" />
@@ -781,15 +794,8 @@
 
     <!-- ==================== Honor MagicView Frosted Glass ContextMenu & MenuItem ==================== -->
     <Style x:Key="TaoContextMenuStyle" TargetType="ContextMenu">
-        <Setter Property="Background">
-            <Setter.Value>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                    <GradientStop Color="#F6202229" Offset="0" />
-                    <GradientStop Color="#F215161B" Offset="1" />
-                </LinearGradientBrush>
-            </Setter.Value>
-        </Setter>
-        <Setter Property="BorderBrush" Value="#29FFFFFF" />
+        <Setter Property="Background" Value="{DynamicResource TaoContextMenuSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource TaoGlassBorderSubtleBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
         <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
@@ -802,7 +808,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ContextMenu">
-                    <Border Background="#F51C1C20"
+                    <Border Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="16"

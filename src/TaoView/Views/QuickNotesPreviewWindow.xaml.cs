@@ -216,6 +216,9 @@ public partial class QuickNotesPreviewWindow : Window
         _services.AgentClis.Changed += OnAgentClisChanged;
 
         TaoMotion.ApplyHighContrastFallback(RootSurface);
+        PreviewGlisseRim.Visibility = TaoView.Services.ThemeManager.CurrentIsLiquidGlass
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         ApplyModeVisuals();
         ApplyAiSidebarVisuals();
         ApplyRightTabVisuals();

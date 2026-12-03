@@ -15,7 +15,7 @@
         TextOptions.TextRenderingMode="ClearType"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True">
-    <Border BorderBrush="#29FFFFFF"
+    <Border BorderBrush="{DynamicResource TaoGlassModalBorderBrush}"
             BorderThickness="1"
             Background="#1C1C20"
             Padding="8">

@@ -28,6 +28,17 @@
             <!-- Subtle frosted monochrome noise layer -->
             <Border x:Name="ModalNoiseLayer" CornerRadius="12" IsHitTestVisible="False" />
 
+            <!-- Glissé Liquid Glass Optical Rim Overlay -->
+            <controls:GlisseRimOverlay x:Name="SettingsGlisseRim"
+                                       Panel.ZIndex="99"
+                                       CornerRadius="12"
+                                       Exponent="2.8"
+                                       Shine="0.40"
+                                       Dispersion="0.58"
+                                       EdgeAlpha="0.22"
+                                       DrawTopDomeSheen="False"
+                                       Visibility="Collapsed" />
+
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="224" />
@@ -35,7 +46,8 @@
                 </Grid.ColumnDefinitions>
 
                 <!-- ==================== LEFT SIDEBAR (#0CFFFFFF subtle overlay) ==================== -->
-                <Border Grid.Column="0"
+                <Border x:Name="SettingsSidebarBorder"
+                        Grid.Column="0"
                         Background="#0CFFFFFF"
                         BorderBrush="#1AFFFFFF"
                         BorderThickness="0,0,1,0"
@@ -203,6 +215,18 @@
                                 <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
                                     <StackPanel>
                                         <TextBlock Text="外观与流光色板" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" Margin="0,0,0,12" />
+                                        <DockPanel Margin="0,4,0,2">
+                                            <TextBlock Text="界面主题" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <ComboBox x:Name="CmbAppTheme" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbAppTheme_SelectionChanged">
+                                                <ComboBoxItem Content="MagicTheme（经典深炭 · 默认）" Tag="MagicTheme" />
+                                                <ComboBoxItem Content="LiquidGlass（Glissé 液态玻璃）" Tag="LiquidGlass" />
+                                            </ComboBox>
+                                        </DockPanel>
+                                        <TextBlock x:Name="LblAppThemeHint"
+                                                   Text="MagicTheme：经典中性深炭磨砂玻璃与单点流光高亮"
+                                                   FontSize="11"
+                                                   Foreground="#8CFFFFFF"
+                                                   Margin="130,3,0,10" />
                                         <DockPanel Margin="0,4">
                                             <TextBlock x:Name="LblGlassOpacity" DockPanel.Dock="Right" Text="72%" Width="44" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
                                             <TextBlock Text="玻璃不透明度" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
@@ -861,7 +885,7 @@
 
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                             <TextBlock Text="TAOVIEW" FontSize="22" FontWeight="Bold" Foreground="#FFFFFFFF" />
-                                            <TextBlock x:Name="AboutVersionText" Text="版本 2.4.8" FontSize="12.5" Foreground="#B3FFFFFF" Margin="0,4,0,0" />
+                                            <TextBlock x:Name="AboutVersionText" Text="版本 2.4.9" FontSize="12.5" Foreground="#B3FFFFFF" Margin="0,4,0,0" />
                                             <TextBlock Text="原生 Windows 11 轻量桌面套件"
                                                        FontSize="12" Foreground="#73FFFFFF" Margin="0,6,0,0" />
                                         </StackPanel>

@@ -66,6 +66,8 @@ public partial class MagicStudioWindow : Window
         InitializeComponent();
 
         ModalNoiseLayer.Background = FrostedNoiseHelper.NoiseBrush;
+        ModalNoiseLayer.Opacity = TaoView.Services.ThemeManager.CurrentIsLiquidGlass ? 0.35 : 1.0;
+        StudioGlisseRim.Visibility = TaoView.Services.ThemeManager.CurrentIsLiquidGlass ? Visibility.Visible : Visibility.Collapsed;
         TaoMotion.ApplyHighContrastFallback(StudioRootBorder);
 
         Loaded += (_, _) =>
