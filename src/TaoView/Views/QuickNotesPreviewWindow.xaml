@@ -24,7 +24,7 @@
     </WindowChrome.WindowChrome>
 
     <Border x:Name="RootSurface"
-            Margin="10"
+            Margin="18,14,18,22"
             CornerRadius="16"
             Background="{DynamicResource TaoGlassElevatedBrush}"
             BorderBrush="{DynamicResource TaoGlassModalBorderBrush}"
@@ -43,12 +43,12 @@
             <controls:GlisseRimOverlay x:Name="PreviewGlisseRim"
                                        Grid.RowSpan="5"
                                        Panel.ZIndex="99"
-                                       CornerRadius="16"
+                                       CornerRadius="22"
                                        Exponent="2.8"
-                                       Shine="0.40"
-                                       Dispersion="0.55"
-                                       EdgeAlpha="0.20"
-                                       DrawTopDomeSheen="False"
+                                       Shine="0.46"
+                                       Dispersion="0.62"
+                                       EdgeAlpha="0.22"
+                                       DrawTopDomeSheen="True"
                                        Visibility="Collapsed" />
 
             <!-- Specular top hairline -->

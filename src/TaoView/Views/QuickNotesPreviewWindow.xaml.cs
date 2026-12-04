@@ -210,15 +210,14 @@ public partial class QuickNotesPreviewWindow : Window
         Loaded += OnWindowLoaded;
         Closed += OnWindowClosed;
 
+        _services.Config.ConfigChanged += OnConfigChanged;
         _services.Notes.ActiveNoteChanged += OnNotesActiveChanged;
         _services.Notes.HistoryChanged += OnNotesHistoryChanged;
         _services.Notes.SyncStateChanged += OnNotesSyncStateChanged;
         _services.AgentClis.Changed += OnAgentClisChanged;
 
         TaoMotion.ApplyHighContrastFallback(RootSurface);
-        PreviewGlisseRim.Visibility = TaoView.Services.ThemeManager.CurrentIsLiquidGlass
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        ApplyThemeVisuals(_services.Config.Current);
         ApplyModeVisuals();
         ApplyAiSidebarVisuals();
         ApplyRightTabVisuals();
@@ -270,10 +269,25 @@ public partial class QuickNotesPreviewWindow : Window
         _saveIconResetTimer.Stop();
         _copyIconResetTimer.Stop();
 
+        _services.Config.ConfigChanged -= OnConfigChanged;
         _services.Notes.ActiveNoteChanged -= OnNotesActiveChanged;
         _services.Notes.HistoryChanged -= OnNotesHistoryChanged;
         _services.Notes.SyncStateChanged -= OnNotesSyncStateChanged;
         _services.AgentClis.Changed -= OnAgentClisChanged;
+    }
+
+    private void OnConfigChanged(TaoViewConfig _) =>
+        Dispatcher.BeginInvoke(() => ApplyThemeVisuals(_services.Config.Current));
+
+    private void ApplyThemeVisuals(TaoViewConfig cfg)
+    {
+        bool isLiquid = TaoView.Services.ThemeManager.IsLiquidGlass(cfg);
+        RootSurface.CornerRadius = isLiquid ? new CornerRadius(22) : new CornerRadius(16);
+        RootSurface.Background = FrostedNoiseHelper.GetL3ModalSurfaceBrush(isLiquid, cfg.General.GlassOpacity);
+        RootSurface.BorderBrush = isLiquid
+            ? FrostedNoiseHelper.GetL1RimBrush(true)
+            : Freeze(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+        PreviewGlisseRim.Visibility = isLiquid ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public void BringToFrontAndFocus()

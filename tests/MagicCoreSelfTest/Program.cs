@@ -3424,6 +3424,33 @@ finally
         hasTopLeftCoolDispersion &&
         ReferenceEquals(cached1, cached2),
         $"centerA={centerAlpha}, tl={sumTopLeft}, br={sumBotRight}, tr={sumTopRight}, disp={hasTopLeftCoolDispersion}");
+
+    // LiquidGlass L3 modal translucency & glassOpacity parity + unclipped shadow gutter check
+    var modalLow = FrostedNoiseHelper.GetL3ModalSurfaceBrush(true, 0.45) as System.Windows.Media.LinearGradientBrush;
+    var modalMid = FrostedNoiseHelper.GetL3ModalSurfaceBrush(true, 0.72) as System.Windows.Media.LinearGradientBrush;
+    var modalHigh = FrostedNoiseHelper.GetL3ModalSurfaceBrush(true, 0.95) as System.Windows.Media.LinearGradientBrush;
+    Check("FrostedNoiseHelper.GetL3ModalSurfaceBrush produces frozen translucent LiquidGlass gradient scaling monotonically with glassOpacity",
+        modalLow != null && modalLow.IsFrozen &&
+        modalMid != null && modalMid.IsFrozen && modalMid.GradientStops.Count == 3 &&
+        modalHigh != null && modalHigh.IsFrozen &&
+        modalMid.GradientStops[0].Color.A >= 0x70 && modalMid.GradientStops[0].Color.A <= 0xBC &&
+        modalLow.GradientStops[0].Color.A < modalMid.GradientStops[0].Color.A &&
+        modalMid.GradientStops[0].Color.A < modalHigh.GradientStops[0].Color.A);
+
+    string repoRootForModals = Path.GetFullPath(AppContext.BaseDirectory);
+    while (!File.Exists(Path.Combine(repoRootForModals, "TaoView.sln")))
+    {
+        var p = Directory.GetParent(repoRootForModals);
+        if (p is null) break;
+        repoRootForModals = p.FullName;
+    }
+    string settingsXaml = File.ReadAllText(Path.Combine(repoRootForModals, "src", "TaoView", "Views", "SettingsWindow.xaml"));
+    string magicStudioXaml = File.ReadAllText(Path.Combine(repoRootForModals, "src", "TaoView", "Views", "Magic", "MagicStudioWindow.xaml"));
+    Check("SettingsWindow & MagicStudioWindow reserve unclipped bottom shadow gutter (>=34px) and enable Glisse DrawTopDomeSheen",
+        settingsXaml.Contains("Margin=\"28,20,28,38\"", StringComparison.Ordinal) &&
+        settingsXaml.Contains("DrawTopDomeSheen=\"True\"", StringComparison.Ordinal) &&
+        magicStudioXaml.Contains("Margin=\"28,20,28,38\"", StringComparison.Ordinal) &&
+        magicStudioXaml.Contains("DrawTopDomeSheen=\"True\"", StringComparison.Ordinal));
 }
 
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");

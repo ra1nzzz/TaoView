@@ -244,7 +244,7 @@ public partial class SettingsWindow : Window
             // General
             string themeKey = ThemeManager.NormalizeThemeKey(cfg.General.Theme);
             SelectComboByTag(CmbAppTheme, themeKey);
-            ApplyThemeVisuals(themeKey);
+            ApplyThemeVisuals(cfg);
             ChkAutoStart.IsChecked = cfg.General.AutoStart;
             ChkPauseFullscreen.IsChecked = cfg.General.PauseOnFullscreen;
             ChkHideNativeTaskbar.IsChecked = cfg.General.HideNativeTaskbar;
@@ -714,16 +714,26 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void ApplyThemeVisuals(string themeKey)
+    private void ApplyThemeVisuals(TaoViewConfig cfg)
     {
+        string themeKey = ThemeManager.NormalizeThemeKey(cfg.General.Theme);
         bool isLiquid = string.Equals(themeKey, ThemeManager.LiquidGlassId, StringComparison.Ordinal);
-        SettingsRootBorder.Background = FrostedNoiseHelper.GetL3ModalSurfaceBrush(isLiquid);
+
+        CornerRadius rootRadius = isLiquid ? new CornerRadius(24) : new CornerRadius(12);
+        SettingsRootBorder.CornerRadius = rootRadius;
+        ModalNoiseLayer.CornerRadius = rootRadius;
+        SettingsSidebarBorder.CornerRadius = isLiquid ? new CornerRadius(24, 0, 0, 24) : new CornerRadius(12, 0, 0, 12);
+
+        SettingsRootBorder.Background = FrostedNoiseHelper.GetL3ModalSurfaceBrush(isLiquid, cfg.General.GlassOpacity);
         SettingsRootBorder.BorderBrush = isLiquid
-            ? FreezeBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF))
+            ? FrostedNoiseHelper.GetL1RimBrush(true)
             : FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
         SettingsSidebarBorder.Background = FrostedNoiseHelper.GetL3SidebarSurfaceBrush(isLiquid);
+        SettingsSidebarBorder.BorderBrush = isLiquid
+            ? FreezeBrush(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF))
+            : FreezeBrush(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
         SettingsGlisseRim.Visibility = isLiquid ? Visibility.Visible : Visibility.Collapsed;
-        ModalNoiseLayer.Opacity = isLiquid ? 0.35 : 1.0;
+        ModalNoiseLayer.Opacity = isLiquid ? 0.18 : 1.0;
         LblAppThemeHint.Text = isLiquid
             ? "Glissé 液态玻璃：通透折光材质、对角方向高光与微距色散边缘"
             : "MagicTheme：经典中性深炭磨砂玻璃与单点流光高亮";

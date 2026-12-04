@@ -353,18 +353,18 @@ public partial class TopBarWindow : Window
             : FreezeBrush(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF));
         BarLiquidOverlay.Visibility = isLiquid ? Visibility.Visible : Visibility.Collapsed;
         BarNoiseLayer.Opacity = isLiquid ? 0.35 : 1.0;
-        ApplyTopBarPopupTheme(isLiquid);
+        ApplyTopBarPopupTheme(isLiquid, cfg.General.GlassOpacity);
         TaoMotion.ApplyHighContrastFallback(BarSurface);
 
         SyncClockTimer();
         UpdateAdaptiveActiveWindowBounds();
     }
 
-    private void ApplyTopBarPopupTheme(bool isLiquid)
+    private void ApplyTopBarPopupTheme(bool isLiquid, double glassOpacity)
     {
-        Brush surfaceBg = FrostedNoiseHelper.GetL3PopupSurfaceBrush(isLiquid);
+        Brush surfaceBg = FrostedNoiseHelper.GetL3PopupSurfaceBrush(isLiquid, glassOpacity);
         Brush borderBrush = isLiquid
-            ? FreezeBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF))
+            ? FrostedNoiseHelper.GetL1RimBrush(true)
             : FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
         Visibility rimVis = isLiquid ? Visibility.Visible : Visibility.Collapsed;
 

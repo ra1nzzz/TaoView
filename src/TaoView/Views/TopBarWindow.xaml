@@ -315,7 +315,7 @@
                     BorderThickness="1"
                     CornerRadius="16"
                     Padding="10"
-                    Margin="8,4,12,12"
+                    Margin="16,6,16,22"
                     Effect="{StaticResource TaoPopupShadow}">
                 <Grid>
                     <controls:GlisseRimOverlay x:Name="BrandMenuGlisseRim"
@@ -337,7 +337,7 @@
                         <controls:FluidOrbControl x:Name="HubFluidOrb" Width="40" Height="40" Margin="0,0,12,0" IsAnimating="False" Cursor="Hand" ToolTip="点击随机切换 Orbit Wave 动态壁纸与随机配色" MouseLeftButtonUp="HubFluidOrb_Click" />
                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
                             <TextBlock x:Name="PopupBrandTitle" Text="TAOVIEW" FontSize="14.5" FontWeight="Bold" Foreground="#FFFFFFFF" />
-                            <TextBlock x:Name="PopupStatusSub" Text="v2.4.9" FontSize="11" Foreground="#73FFFFFF" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0" />
+                            <TextBlock x:Name="PopupStatusSub" Text="v2.4.10" FontSize="11" Foreground="#73FFFFFF" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0" />
                         </StackPanel>
                     </Grid>
                     <Border Height="1" Background="#1AFFFFFF" Margin="4,0,4,6" />
@@ -401,7 +401,7 @@
                     BorderThickness="1"
                     CornerRadius="16"
                     Padding="14"
-                    Margin="10,4,10,14"
+                    Margin="16,6,16,22"
                     Effect="{StaticResource TaoPopupShadow}">
                 <Grid>
                     <controls:GlisseRimOverlay x:Name="CalendarGlisseRim"
@@ -481,7 +481,7 @@
                     BorderThickness="1"
                     CornerRadius="16"
                     Padding="12,10"
-                    Margin="10,4,10,14"
+                    Margin="16,6,16,22"
                     Effect="{StaticResource TaoPopupShadow}">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -540,7 +540,7 @@
                     BorderThickness="1"
                     CornerRadius="16"
                     Padding="14"
-                    Margin="10,4,10,14"
+                    Margin="16,6,16,22"
                     Effect="{StaticResource TaoPopupShadow}">
                 <Grid>
                     <controls:GlisseRimOverlay x:Name="NetworkGlisseRim"
@@ -646,7 +646,7 @@
                     BorderThickness="1"
                     CornerRadius="16"
                     Padding="14"
-                    Margin="10,4,10,14"
+                    Margin="16,6,16,22"
                     Effect="{StaticResource TaoPopupShadow}">
                 <Grid>
                     <controls:GlisseRimOverlay x:Name="BluetoothGlisseRim"
@@ -763,7 +763,7 @@
                     BorderThickness="1"
                     CornerRadius="16"
                     Padding="14"
-                    Margin="10,4,10,14"
+                    Margin="16,6,16,22"
                     Effect="{StaticResource TaoPopupShadow}">
                 <Grid>
                     <controls:GlisseRimOverlay x:Name="QuickPanelGlisseRim"
@@ -997,7 +997,7 @@
                     BorderThickness="1"
                     CornerRadius="16"
                     Padding="12"
-                    Margin="10,4,10,14"
+                    Margin="16,6,16,22"
                     Effect="{StaticResource TaoPopupShadow}">
                 <Grid>
                     <controls:GlisseRimOverlay x:Name="ImeGlisseRim"

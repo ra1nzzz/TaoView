@@ -56,8 +56,10 @@ public static class ThemeManager
 
             SetColorAndBrush(res, "TaoGlassBgColor", "TaoGlassBgBrush", Color.FromArgb(0x78, 0x22, 0x26, 0x2E));
             SetColorAndBrush(res, "TaoGlassCardColor", "TaoGlassCardBrush", Color.FromArgb(0x82, 0x26, 0x2A, 0x34));
-            SetColorAndBrush(res, "TaoGlassElevatedColor", "TaoGlassElevatedBrush", Color.FromArgb(0xDC, 0x1B, 0x1E, 0x26));
-            SetColorAndBrush(res, "TaoGlassPopupColor", "TaoGlassPopupBrush", Color.FromArgb(0xE0, 0x1C, 0x1F, 0x28));
+            res["TaoGlassElevatedColor"] = Color.FromArgb(0xA4, 0x26, 0x2A, 0x34);
+            res["TaoGlassElevatedBrush"] = FrostedNoiseHelper.GetL3ModalSurfaceBrush(true, glassOpacity);
+            res["TaoGlassPopupColor"] = Color.FromArgb(0xB4, 0x26, 0x2A, 0x34);
+            res["TaoGlassPopupBrush"] = FrostedNoiseHelper.GetL3PopupSurfaceBrush(true, glassOpacity);
 
             SetColorAndBrush(res, "TaoGlassHoverColor", "TaoGlassHoverBrush", Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
             SetColorAndBrush(res, "TaoGlassPressedColor", "TaoGlassPressedBrush", Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));

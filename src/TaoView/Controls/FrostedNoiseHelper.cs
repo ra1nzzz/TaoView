@@ -25,9 +25,7 @@ public static class FrostedNoiseHelper
     private static SolidColorBrush? _l1OuterMagic;
     private static SolidColorBrush? _l1OuterLiquid;
     private static SolidColorBrush? _l3PopupMagic;
-    private static LinearGradientBrush? _l3PopupLiquid;
     private static SolidColorBrush? _l3ModalMagic;
-    private static LinearGradientBrush? _l3ModalLiquid;
     private static SolidColorBrush? _l3SidebarMagic;
     private static SolidColorBrush? _l3SidebarLiquid;
 
@@ -78,23 +76,7 @@ public static class FrostedNoiseHelper
                 Color.FromArgb(0xC4, 0x12, 0x12, 0x14));
         }
 
-        double op = double.IsFinite(glassOpacity) ? Math.Clamp(glassOpacity, 0.45, 0.95) : 0.72;
-        double scale = Math.Clamp(op / 0.72, 0.70, 1.25);
-        byte aTop = (byte)Math.Clamp((int)Math.Round(0x88 * scale), 92, 198);
-        byte aMid = (byte)Math.Clamp((int)Math.Round(0x6A * scale), 72, 168);
-        byte aBot = (byte)Math.Clamp((int)Math.Round(0x7E * scale), 86, 186);
-
-        // Translucent Glissé crystal charcoal-silver glass with subtle top dome sheen
-        var g = new LinearGradientBrush
-        {
-            StartPoint = new Point(0.15, 0.0),
-            EndPoint = new Point(0.85, 1.0)
-        };
-        g.GradientStops.Add(new GradientStop(Color.FromArgb(aTop, 0x2A, 0x2E, 0x38), 0.0));
-        g.GradientStops.Add(new GradientStop(Color.FromArgb(aMid, 0x1C, 0x20, 0x28), 0.46));
-        g.GradientStops.Add(new GradientStop(Color.FromArgb(aBot, 0x26, 0x2A, 0x34), 1.0));
-        g.Freeze();
-        return g;
+        return BuildCrystalSurfaceBrush(glassOpacity, 0x88, 0x6A, 0x7E, 72, 198);
     }
 
     public static LinearGradientBrush GetL1RimBrush(bool isLiquidGlass)
@@ -172,30 +154,24 @@ public static class FrostedNoiseHelper
             Color.FromArgb(aBot, 0x18, 0x1C, 0x25));
     }
 
-    public static Brush GetL3PopupSurfaceBrush(bool isLiquidGlass)
+    public static Brush GetL3PopupSurfaceBrush(bool isLiquidGlass, double glassOpacity = 0.72)
     {
         if (!isLiquidGlass)
         {
             return _l3PopupMagic ??= FreezeSolid(Color.FromArgb(0xF0, 0x16, 0x16, 0x18));
         }
 
-        return _l3PopupLiquid ??= BuildDiagonalGradient(
-            Color.FromArgb(0xE0, 0x24, 0x28, 0x33),
-            Color.FromArgb(0xD8, 0x1A, 0x1D, 0x26),
-            Color.FromArgb(0xE2, 0x20, 0x24, 0x2F));
+        return BuildCrystalSurfaceBrush(glassOpacity, 0xB4, 0x98, 0xAC, 104, 224);
     }
 
-    public static Brush GetL3ModalSurfaceBrush(bool isLiquidGlass)
+    public static Brush GetL3ModalSurfaceBrush(bool isLiquidGlass, double glassOpacity = 0.72)
     {
         if (!isLiquidGlass)
         {
             return _l3ModalMagic ??= FreezeSolid(Color.FromArgb(0xEC, 0x16, 0x16, 0x18));
         }
 
-        return _l3ModalLiquid ??= BuildDiagonalGradient(
-            Color.FromArgb(0xDC, 0x20, 0x24, 0x2E),
-            Color.FromArgb(0xD4, 0x17, 0x1A, 0x23),
-            Color.FromArgb(0xDE, 0x1C, 0x20, 0x2A));
+        return BuildCrystalSurfaceBrush(glassOpacity, 0xA4, 0x88, 0x9C, 92, 212);
     }
 
     public static Brush GetL3SidebarSurfaceBrush(bool isLiquidGlass)
@@ -204,7 +180,33 @@ public static class FrostedNoiseHelper
         {
             return _l3SidebarMagic ??= FreezeSolid(Color.FromArgb(0x0C, 0xFF, 0xFF, 0xFF));
         }
-        return _l3SidebarLiquid ??= FreezeSolid(Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF));
+        return _l3SidebarLiquid ??= FreezeSolid(Color.FromArgb(0x24, 0x12, 0x16, 0x20));
+    }
+
+    private static LinearGradientBrush BuildCrystalSurfaceBrush(
+        double glassOpacity,
+        byte baseTop,
+        byte baseMid,
+        byte baseBot,
+        byte minAlpha,
+        byte maxAlpha)
+    {
+        double op = double.IsFinite(glassOpacity) ? Math.Clamp(glassOpacity, 0.45, 0.95) : 0.72;
+        double scale = Math.Clamp(op / 0.72, 0.70, 1.25);
+        byte aTop = (byte)Math.Clamp((int)Math.Round(baseTop * scale), minAlpha, maxAlpha);
+        byte aMid = (byte)Math.Clamp((int)Math.Round(baseMid * scale), minAlpha, maxAlpha);
+        byte aBot = (byte)Math.Clamp((int)Math.Round(baseBot * scale), minAlpha, maxAlpha);
+
+        var g = new LinearGradientBrush
+        {
+            StartPoint = new Point(0.15, 0.0),
+            EndPoint = new Point(0.85, 1.0)
+        };
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(aTop, 0x2A, 0x2E, 0x38), 0.0));
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(aMid, 0x1C, 0x20, 0x28), 0.46));
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(aBot, 0x26, 0x2A, 0x34), 1.0));
+        g.Freeze();
+        return g;
     }
 
     private static ImageBrush BuildNoiseBrush()

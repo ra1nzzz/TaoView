@@ -454,9 +454,9 @@ public partial class WidgetsWindow : Window
         _lastAppliedTheme = themeKey;
         _lastAppliedGlassOpacity = cfg.General.GlassOpacity;
 
-        Brush popupBg = FrostedNoiseHelper.GetL3PopupSurfaceBrush(isLiquid);
+        Brush popupBg = FrostedNoiseHelper.GetL3PopupSurfaceBrush(isLiquid, cfg.General.GlassOpacity);
         Brush popupBorder = isLiquid
-            ? FreezeBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF))
+            ? FrostedNoiseHelper.GetL1RimBrush(true)
             : FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
         Visibility rimVis = isLiquid ? Visibility.Visible : Visibility.Collapsed;
 

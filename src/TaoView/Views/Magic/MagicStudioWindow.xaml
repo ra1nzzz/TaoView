@@ -3,8 +3,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:TaoView.Controls"
         Title="魔法面板"
-        Width="880" Height="610"
-        MinWidth="760" MinHeight="460"
+        Width="908" Height="640"
+        MinWidth="788" MinHeight="490"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
@@ -15,9 +15,9 @@
         UseLayoutRounding="True"
         SnapsToDevicePixels="True">
 
-    <!-- L3 Neutral Smoked Charcoal / LiquidGlass Modal -->
+    <!-- L3 Modal: Margin >= 28/20/28/38 prevents TaoCardShadow (Blur=26, Depth=8) bottom/side clipping -->
     <Border x:Name="StudioRootBorder"
-            Margin="14"
+            Margin="28,20,28,38"
             CornerRadius="12"
             Background="{DynamicResource TaoGlassElevatedBrush}"
             BorderBrush="{DynamicResource TaoGlassModalBorderBrush}"
@@ -27,12 +27,12 @@
             <Border x:Name="ModalNoiseLayer" CornerRadius="12" IsHitTestVisible="False" />
             <controls:GlisseRimOverlay x:Name="StudioGlisseRim"
                                        Panel.ZIndex="99"
-                                       CornerRadius="12"
+                                       CornerRadius="24"
                                        Exponent="2.8"
-                                       Shine="0.40"
-                                       Dispersion="0.58"
+                                       Shine="0.48"
+                                       Dispersion="0.65"
                                        EdgeAlpha="0.22"
-                                       DrawTopDomeSheen="False"
+                                       DrawTopDomeSheen="True"
                                        Visibility="Collapsed" />
 
             <Grid>
@@ -44,7 +44,7 @@
                 <!-- Title Bar -->
                 <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown" Margin="20,0,14,0">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <controls:MorphIcon IconName="Sparkles" IconSize="16" Foreground="#3D7FFF" Margin="0,0,9,0" />
+                        <controls:MorphIcon IconName="Sparkles" IconSize="16" Foreground="{DynamicResource TaoAccentBrush}" Margin="0,0,9,0" />
                         <TextBlock x:Name="StudioHeaderTitle" Text="魔法面板" FontSize="15.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
                     </StackPanel>
                     <Button Style="{StaticResource TaoCloseButtonStyle}"
@@ -206,8 +206,8 @@
                         <StackPanel Grid.Row="5">
                             <Border x:Name="ProgressBanner"
                                     Visibility="Collapsed"
-                                    Background="#183D7FFF"
-                                    BorderBrush="#553D7FFF"
+                                    Background="{DynamicResource TaoAccentSelectedBgBrush}"
+                                    BorderBrush="{DynamicResource TaoAccentSelectedBorderBrush}"
                                     BorderThickness="1"
                                     CornerRadius="8"
                                     Padding="10,7"
@@ -248,7 +248,8 @@
                     </Grid>
 
                     <!-- ==================== RIGHT: 1:1 LIVE SANDBOX PREVIEW & CONFIRM ==================== -->
-                    <Border Grid.Column="2"
+                    <Border x:Name="StudioPreviewPaneBorder"
+                            Grid.Column="2"
                             Background="#0CFFFFFF"
                             BorderBrush="#1EFFFFFF"
                             BorderThickness="1"
@@ -286,7 +287,7 @@
                                               HorizontalScrollBarVisibility="Auto">
                                     <Border x:Name="PreviewGlassFrame"
                                             CornerRadius="20"
-                                            Background="{StaticResource TaoGlassSurfaceGradient}"
+                                            Background="{DynamicResource TaoGlassSurfaceGradient}"
                                             BorderBrush="#33FFFFFF"
                                             BorderThickness="1"
                                             Padding="12,10"
@@ -300,7 +301,8 @@
                                             VerticalAlignment="Center"
                                             HorizontalAlignment="Stretch"
                                             Margin="4,0">
-                                    <Border Height="32"
+                                    <Border x:Name="PreviewTopBarFrame"
+                                            Height="32"
                                             CornerRadius="8"
                                             Background="#CC141416"
                                             BorderBrush="#2CFFFFFF"
@@ -322,7 +324,8 @@
                                             Visibility="Collapsed"
                                             VerticalAlignment="Center"
                                             HorizontalAlignment="Center">
-                                    <Border Background="#CC161618"
+                                    <Border x:Name="PreviewDockFrame"
+                                            Background="#CC161618"
                                             BorderBrush="#33FFFFFF"
                                             BorderThickness="1"
                                             CornerRadius="18"

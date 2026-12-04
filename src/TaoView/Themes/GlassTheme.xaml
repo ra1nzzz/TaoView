@@ -126,9 +126,9 @@
     </LinearGradientBrush>
 
     <!-- ==================== Soft Shadows (ONLY for L2 Dock & L3 Popups, NEVER L1 cards) ==================== -->
-    <DropShadowEffect x:Key="TaoCardShadow" Color="#000000" BlurRadius="26" ShadowDepth="8" Opacity="0.48" Direction="270" />
+    <DropShadowEffect x:Key="TaoCardShadow" Color="#000000" BlurRadius="26" ShadowDepth="8" Opacity="0.46" Direction="270" />
     <DropShadowEffect x:Key="TaoDockShadow" Color="#000000" BlurRadius="24" ShadowDepth="6" Opacity="0.46" Direction="270" />
-    <DropShadowEffect x:Key="TaoPopupShadow" Color="#000000" BlurRadius="20" ShadowDepth="6" Opacity="0.48" Direction="270" />
+    <DropShadowEffect x:Key="TaoPopupShadow" Color="#000000" BlurRadius="16" ShadowDepth="4" Opacity="0.44" Direction="270" />
 
     <!-- ==================== Button Styles (Unified Radius Ladder: 8 / 12 / 18-20 DIP) ==================== -->
     <Style x:Key="TaoTopBarButtonStyle" TargetType="Button">

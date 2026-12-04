@@ -66,8 +66,7 @@ public partial class MagicStudioWindow : Window
         InitializeComponent();
 
         ModalNoiseLayer.Background = FrostedNoiseHelper.NoiseBrush;
-        ModalNoiseLayer.Opacity = TaoView.Services.ThemeManager.CurrentIsLiquidGlass ? 0.35 : 1.0;
-        StudioGlisseRim.Visibility = TaoView.Services.ThemeManager.CurrentIsLiquidGlass ? Visibility.Visible : Visibility.Collapsed;
+        ApplyThemeVisuals(_services.Config.Current);
         TaoMotion.ApplyHighContrastFallback(StudioRootBorder);
 
         Loaded += (_, _) =>
@@ -84,6 +83,7 @@ public partial class MagicStudioWindow : Window
         };
 
         BuildIdeaChips();
+        _services.Config.ConfigChanged += OnConfigChanged;
         _services.AgentClis.Changed += OnClisChanged;
 
         ApplyLaunchContext(launch);
@@ -160,9 +160,44 @@ public partial class MagicStudioWindow : Window
         _elapsedTimer.Stop();
         try { _genCts?.Cancel(); } catch { }
         _genCts?.Dispose();
+        _services.Config.ConfigChanged -= OnConfigChanged;
         _services.AgentClis.Changed -= OnClisChanged;
         ClearPreview(discardDraft: true);
         base.OnClosed(e);
+    }
+
+    private void OnConfigChanged(TaoViewConfig _) =>
+        Dispatcher.BeginInvoke(() => ApplyThemeVisuals(_services.Config.Current));
+
+    private void ApplyThemeVisuals(TaoViewConfig cfg)
+    {
+        bool isLiquid = ThemeManager.IsLiquidGlass(cfg);
+        CornerRadius rootRadius = isLiquid ? new CornerRadius(24) : new CornerRadius(12);
+
+        StudioRootBorder.CornerRadius = rootRadius;
+        ModalNoiseLayer.CornerRadius = rootRadius;
+        StudioRootBorder.Background = FrostedNoiseHelper.GetL3ModalSurfaceBrush(isLiquid, cfg.General.GlassOpacity);
+        StudioRootBorder.BorderBrush = isLiquid
+            ? FrostedNoiseHelper.GetL1RimBrush(true)
+            : Freeze(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+        StudioGlisseRim.Visibility = isLiquid ? Visibility.Visible : Visibility.Collapsed;
+        ModalNoiseLayer.Opacity = isLiquid ? 0.18 : 1.0;
+
+        StudioPreviewPaneBorder.CornerRadius = isLiquid ? new CornerRadius(16) : new CornerRadius(12);
+        StudioPreviewPaneBorder.Background = isLiquid
+            ? Freeze(Color.FromArgb(0x22, 0x12, 0x16, 0x20))
+            : Freeze(Color.FromArgb(0x0C, 0xFF, 0xFF, 0xFF));
+        StudioPreviewPaneBorder.BorderBrush = isLiquid
+            ? Freeze(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF))
+            : Freeze(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF));
+
+        PreviewGlassFrame.CornerRadius = isLiquid ? new CornerRadius(24) : new CornerRadius(20);
+        PreviewGlassFrame.Background = FrostedNoiseHelper.GetL1CardSurfaceBrush(isLiquid, cfg.General.GlassOpacity);
+        PreviewGlassFrame.BorderBrush = FrostedNoiseHelper.GetL1RimBrush(isLiquid);
+
+        PreviewTopBarFrame.Background = FrostedNoiseHelper.GetL2TopBarSurfaceBrush(isLiquid, cfg.General.GlassOpacity);
+        PreviewDockFrame.CornerRadius = isLiquid ? new CornerRadius(24) : new CornerRadius(18);
+        PreviewDockFrame.Background = FrostedNoiseHelper.GetL2DockSurfaceBrush(isLiquid, cfg.General.GlassOpacity);
     }
 
     private void BuildIdeaChips()
