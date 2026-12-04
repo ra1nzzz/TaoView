@@ -77,9 +77,13 @@ public static class ThemeManager
             res["TaoAccentSelectedBorderBrush"] = FreezeSolid(Color.FromArgb(0x55, 0x00, 0x91, 0xFF));
             res["TaoDangerSoftBgBrush"] = FreezeSolid(Color.FromArgb(0x32, 0xFF, 0x42, 0x45));
             res["TaoDangerSoftBorderBrush"] = FreezeSolid(Color.FromArgb(0x7C, 0xFF, 0x42, 0x45));
-            res["TaoContextMenuSurfaceBrush"] = FreezeGradient(
-                Color.FromArgb(0xE6, 0x22, 0x26, 0x30),
-                Color.FromArgb(0xDE, 0x18, 0x1B, 0x23));
+            res["TaoContextMenuSurfaceBrush"] = FrostedNoiseHelper.GetL3PopupSurfaceBrush(true, glassOpacity);
+            res["TaoContextMenuBorderBrush"] = FrostedNoiseHelper.GetL1RimBrush(true);
+            res["TaoContextMenuCornerRadius"] = new CornerRadius(18);
+            res["TaoContextMenuGlisseCornerRadius"] = 18.0;
+            res["TaoGlisseOverlayVisibility"] = Visibility.Visible;
+            res["TaoMenuItemHoverBgBrush"] = FreezeSolid(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF));
+            res["TaoMenuItemHoverBorderBrush"] = FreezeSolid(Color.FromArgb(0x36, 0xFF, 0xFF, 0xFF));
 
             res["TaoGlassRimBrush"] = FrostedNoiseHelper.GetL1RimBrush(true);
             res["TaoSpecularTopHighlightBrush"] = FrostedNoiseHelper.GetSpecularTopRimBrush(true);
@@ -122,6 +126,12 @@ public static class ThemeManager
             res["TaoContextMenuSurfaceBrush"] = FreezeGradient(
                 Color.FromArgb(0xF6, 0x20, 0x22, 0x29),
                 Color.FromArgb(0xF2, 0x15, 0x16, 0x1B));
+            res["TaoContextMenuBorderBrush"] = FreezeSolid(Color.FromArgb(0x29, 0xFF, 0xFF, 0xFF));
+            res["TaoContextMenuCornerRadius"] = new CornerRadius(16);
+            res["TaoContextMenuGlisseCornerRadius"] = 16.0;
+            res["TaoGlisseOverlayVisibility"] = Visibility.Collapsed;
+            res["TaoMenuItemHoverBgBrush"] = FreezeSolid(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF));
+            res["TaoMenuItemHoverBorderBrush"] = FreezeSolid(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF));
 
             res["TaoGlassRimBrush"] = FrostedNoiseHelper.GetL1RimBrush(false);
             res["TaoSpecularTopHighlightBrush"] = FrostedNoiseHelper.GetSpecularTopRimBrush(false);

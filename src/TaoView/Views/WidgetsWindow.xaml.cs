@@ -6259,7 +6259,7 @@ public partial class WidgetsWindow : Window
         var dlg = new Window
         {
             Title = "重命名",
-            Width = 340, Height = 152,
+            Width = 376, Height = 192,
             WindowStyle = WindowStyle.None,
             AllowsTransparency = true,
             Background = Brushes.Transparent,
@@ -6305,15 +6305,40 @@ public partial class WidgetsWindow : Window
         sp.Children.Add(input);
         sp.Children.Add(btns);
 
+        var cfg = _services.Config.Current;
+        bool isLiquid = ThemeManager.IsLiquidGlass(cfg);
+        double corner = isLiquid ? 20 : 12;
+
+        UIElement bodyContent = sp;
+        if (isLiquid)
+        {
+            var host = new Grid();
+            host.Children.Add(sp);
+            host.Children.Add(new GlisseRimOverlay
+            {
+                Margin = new Thickness(-18),
+                CornerRadius = corner,
+                Exponent = 2.8,
+                Shine = 0.46,
+                Dispersion = 0.62,
+                EdgeAlpha = 0.22,
+                DrawTopDomeSheen = true
+            });
+            bodyContent = host;
+        }
+
         var rootBorder = new Border
         {
-            Background = FreezeBrush(Color.FromArgb(0xF0, 0x16, 0x16, 0x18)),
-            BorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
+            Margin = new Thickness(18, 14, 18, 22),
+            Background = FrostedNoiseHelper.GetL3ModalSurfaceBrush(isLiquid, cfg.General.GlassOpacity),
+            BorderBrush = isLiquid
+                ? FrostedNoiseHelper.GetL1RimBrush(true)
+                : FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
+            CornerRadius = new CornerRadius(corner),
             Padding = new Thickness(18),
             Effect = DialogShadow,
-            Child = sp
+            Child = bodyContent
         };
         TaoMotion.ApplyHighContrastFallback(rootBorder);
         dlg.Content = rootBorder;
@@ -6530,7 +6555,7 @@ public partial class WidgetsWindow : Window
 
     private static DropShadowEffect FreezeDialogShadow()
     {
-        var s = new DropShadowEffect { Color = Color.FromRgb(0, 0, 0), BlurRadius = 22, ShadowDepth = 6, Opacity = 0.45, Direction = 270 };
+        var s = new DropShadowEffect { Color = Color.FromRgb(0, 0, 0), BlurRadius = 16, ShadowDepth = 4, Opacity = 0.44, Direction = 270 };
         s.Freeze();
         return s;
     }

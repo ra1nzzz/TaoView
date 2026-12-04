@@ -15,9 +15,9 @@
         UseLayoutRounding="True"
         SnapsToDevicePixels="True">
 
-    <!-- L3 Modal: Margin >= 28/20/28/38 prevents TaoCardShadow (Blur=26, Depth=8) bottom/side clipping -->
+    <!-- L3 Modal: Margin >= 28/22/28/38 prevents TaoCardShadow (Blur=22, Depth=6) bottom/side clipping -->
     <Border x:Name="StudioRootBorder"
-            Margin="28,20,28,38"
+            Margin="28,22,28,38"
             CornerRadius="12"
             Background="{DynamicResource TaoGlassElevatedBrush}"
             BorderBrush="{DynamicResource TaoGlassModalBorderBrush}"

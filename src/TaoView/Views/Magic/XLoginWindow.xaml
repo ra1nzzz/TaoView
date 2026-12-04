@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:TaoView.Controls"
         Title="X (Twitter) 外部授权"
-        Width="440" Height="250"
+        Width="456" Height="270"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
@@ -11,22 +11,31 @@
         FontFamily="{StaticResource TaoFontFamily}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True">
-    <Border Margin="12"
-            CornerRadius="16"
-            Background="#F416171C"
-            BorderBrush="#36FFFFFF"
+    <Border Margin="18,14,18,22"
+            CornerRadius="{DynamicResource TaoContextMenuCornerRadius}"
+            Background="{DynamicResource TaoGlassElevatedBrush}"
+            BorderBrush="{DynamicResource TaoContextMenuBorderBrush}"
             BorderThickness="1"
             Effect="{StaticResource TaoPopupShadow}">
-        <Grid Margin="18,16">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
+        <Grid>
+            <controls:GlisseRimOverlay Panel.ZIndex="99"
+                                       CornerRadius="{DynamicResource TaoContextMenuGlisseCornerRadius}"
+                                       Exponent="2.8"
+                                       Shine="0.46"
+                                       Dispersion="0.62"
+                                       EdgeAlpha="0.22"
+                                       DrawTopDomeSheen="True"
+                                       Visibility="{DynamicResource TaoGlisseOverlayVisibility}" />
+            <Grid Margin="18,16">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
 
-            <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown">
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <controls:MorphIcon IconName="Globe" IconSize="15" Foreground="#59A4FF" Margin="0,0,8,0" VerticalAlignment="Center" />
+                <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <controls:MorphIcon IconName="Globe" IconSize="15" Foreground="{DynamicResource TaoAccentCyanBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
                     <TextBlock x:Name="StatusTitle" Text="X (Twitter) 外部浏览器登录指引" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
                 </StackPanel>
                 <Button Style="{StaticResource TaoCloseButtonStyle}" HorizontalAlignment="Right" Width="28" Height="28" Padding="0" Click="Close_Click">
@@ -41,10 +50,11 @@
                        Foreground="#CCFFFFFF"
                        Text="TaoView v2.4 已彻底移除内置 WebView2 Chromium 进程，实现百倍减重与极速冷启。点击下方按钮将在系统默认浏览器中打开 X 主页，已有时间线缓存与 RSS 资讯源可继续离线/原生同步。" />
 
-            <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="关闭" Style="{StaticResource TaoGlassButtonStyle}" Height="32" Padding="14,0" Margin="0,0,8,0" Click="Close_Click" />
-                <Button Content="在浏览器打开 X" Style="{StaticResource TaoPrimaryButtonStyle}" Height="32" Padding="14,0" Click="OpenBrowser_Click" />
-            </StackPanel>
+                <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Content="关闭" Style="{StaticResource TaoGlassButtonStyle}" Height="32" Padding="14,0" Margin="0,0,8,0" Click="Close_Click" />
+                    <Button Content="在浏览器打开 X" Style="{StaticResource TaoPrimaryButtonStyle}" Height="32" Padding="14,0" Click="OpenBrowser_Click" />
+                </StackPanel>
+            </Grid>
         </Grid>
     </Border>
 </Window>

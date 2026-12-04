@@ -46,8 +46,8 @@
 
     <DropShadowEffect x:Key="TaoFloatShadow"
                       Color="#000000"
-                      BlurRadius="24"
-                      ShadowDepth="8"
+                      BlurRadius="16"
+                      ShadowDepth="4"
                       Direction="270"
                       Opacity="0.40" />
 

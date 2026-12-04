@@ -66,8 +66,8 @@
                             <Setter TargetName="Bd" Property="Background" Value="#20FFFFFF" />
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="#2E3D7FFF" />
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="#993D7FFF" />
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource TaoAccentSelectedBgBrush}" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource TaoAccentSoftBorderBrush}" />
                             <Setter Property="Foreground" Value="#FFFFFFFF" />
                             <Setter Property="FontWeight" Value="SemiBold" />
                         </Trigger>
@@ -100,8 +100,8 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Box" Property="Background" Value="#3D7FFF" />
-                            <Setter TargetName="Box" Property="BorderBrush" Value="#66A3FF" />
+                            <Setter TargetName="Box" Property="Background" Value="{DynamicResource TaoAccentBrush}" />
+                            <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource TaoAccentSoftBorderBrush}" />
                             <Setter TargetName="Tick" Property="Visibility" Value="Visible" />
                         </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">

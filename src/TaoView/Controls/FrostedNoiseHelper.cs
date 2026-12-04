@@ -32,6 +32,8 @@ public static class FrostedNoiseHelper
     private static bool _activeLiquidGlass;
     private static double _activeGlassOpacity = 0.72;
 
+    public static double ActiveGlassOpacity => _activeGlassOpacity;
+
     public static void SetTheme(bool isLiquidGlass, double glassOpacity)
     {
         _activeLiquidGlass = isLiquidGlass;

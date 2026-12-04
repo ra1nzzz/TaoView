@@ -3447,10 +3447,29 @@ finally
     string settingsXaml = File.ReadAllText(Path.Combine(repoRootForModals, "src", "TaoView", "Views", "SettingsWindow.xaml"));
     string magicStudioXaml = File.ReadAllText(Path.Combine(repoRootForModals, "src", "TaoView", "Views", "Magic", "MagicStudioWindow.xaml"));
     Check("SettingsWindow & MagicStudioWindow reserve unclipped bottom shadow gutter (>=34px) and enable Glisse DrawTopDomeSheen",
-        settingsXaml.Contains("Margin=\"28,20,28,38\"", StringComparison.Ordinal) &&
+        settingsXaml.Contains("Margin=\"28,22,28,38\"", StringComparison.Ordinal) &&
         settingsXaml.Contains("DrawTopDomeSheen=\"True\"", StringComparison.Ordinal) &&
-        magicStudioXaml.Contains("Margin=\"28,20,28,38\"", StringComparison.Ordinal) &&
+        magicStudioXaml.Contains("Margin=\"28,22,28,38\"", StringComparison.Ordinal) &&
         magicStudioXaml.Contains("DrawTopDomeSheen=\"True\"", StringComparison.Ordinal));
+
+    FrostedNoiseHelper.SetTheme(true, 0.65);
+    Check("FrostedNoiseHelper.ActiveGlassOpacity tracks SetTheme",
+        Math.Abs(FrostedNoiseHelper.ActiveGlassOpacity - 0.65) < 1e-6);
+    FrostedNoiseHelper.SetTheme(false, 0.72);
+
+    string glassThemeXaml = File.ReadAllText(Path.Combine(repoRootForModals, "src", "TaoView", "Themes", "GlassTheme.xaml"));
+    string magicWidgetsXaml = File.ReadAllText(Path.Combine(repoRootForModals, "src", "TaoView", "Themes", "MagicWidgets.xaml"));
+    int subMenuIdx = glassThemeXaml.IndexOf("x:Name=\"SubMenuPopup\"", StringComparison.Ordinal);
+    int subMenuEnd = subMenuIdx >= 0 ? glassThemeXaml.IndexOf("</Popup>", subMenuIdx, StringComparison.Ordinal) : -1;
+    string subMenuSlice = (subMenuIdx >= 0 && subMenuEnd > subMenuIdx) ? glassThemeXaml[subMenuIdx..subMenuEnd] : "";
+    Check("ContextMenu, SubMenuPopup & MagicWidgets follow active theme tokens without clipped margins",
+        glassThemeXaml.Contains("Margin=\"20,16,20,24\"", StringComparison.Ordinal) &&
+        glassThemeXaml.Contains("TaoContextMenuSurfaceBrush", StringComparison.Ordinal) &&
+        subMenuSlice.Contains("Margin=\"20,16,20,24\"", StringComparison.Ordinal) &&
+        subMenuSlice.Contains("TaoContextMenuSurfaceBrush", StringComparison.Ordinal) &&
+        subMenuSlice.Contains("TaoGlisseOverlayVisibility", StringComparison.Ordinal) &&
+        !magicWidgetsXaml.Contains("#2E3D7FFF", StringComparison.Ordinal) &&
+        !magicWidgetsXaml.Contains("#3D7FFF", StringComparison.Ordinal));
 }
 
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");

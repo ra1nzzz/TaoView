@@ -35,8 +35,8 @@ public sealed class MagicInspectDialog : Window
     public MagicInspectDialog(MagicInspection info)
     {
         Title = $"组件详情与权限 · {info.Entry.Title}";
-        Width = 600;
-        Height = 500;
+        Width = 612;
+        Height = 516;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -210,16 +210,38 @@ public sealed class MagicInspectDialog : Window
         Grid.SetRow(footer, 3);
         rootGrid.Children.Add(footer);
 
+        bool isLiquid = TaoView.Services.ThemeManager.CurrentIsLiquidGlass;
+        double corner = isLiquid ? 20 : 12;
+        UIElement bodyContent = rootGrid;
+        if (isLiquid)
+        {
+            var host = new Grid();
+            host.Children.Add(rootGrid);
+            host.Children.Add(new GlisseRimOverlay
+            {
+                Margin = new Thickness(-18, -16, -18, -16),
+                CornerRadius = corner,
+                Exponent = 2.8,
+                Shine = 0.46,
+                Dispersion = 0.62,
+                EdgeAlpha = 0.22,
+                DrawTopDomeSheen = true
+            });
+            bodyContent = host;
+        }
+
         var shellBorder = new Border
         {
-            Margin = new Thickness(12),
-            Background = Freeze(Color.FromArgb(0xF0, 0x16, 0x16, 0x18)),
-            BorderBrush = Freeze(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
+            Margin = new Thickness(18, 14, 18, 22),
+            Background = FrostedNoiseHelper.GetL3ModalSurfaceBrush(isLiquid, FrostedNoiseHelper.ActiveGlassOpacity),
+            BorderBrush = isLiquid
+                ? FrostedNoiseHelper.GetL1RimBrush(true)
+                : Freeze(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
+            CornerRadius = new CornerRadius(corner),
             Padding = new Thickness(18, 16, 18, 16),
             Effect = TryFindResource("TaoPopupShadow") as System.Windows.Media.Effects.Effect,
-            Child = rootGrid
+            Child = bodyContent
         };
         TaoMotion.ApplyHighContrastFallback(shellBorder);
         Content = shellBorder;
