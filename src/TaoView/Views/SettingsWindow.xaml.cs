@@ -34,6 +34,7 @@ public partial class SettingsWindow : Window
     private bool _isBinding;
     private SettingsTab _currentTab = SettingsTab.General;
     private string? _recordingHotkeyActionId;
+    private bool _isDiagnosticsExpanded;
 
     private static readonly Brush RowBg = FreezeBrush(Color.FromArgb(0x0E, 0xFF, 0xFF, 0xFF));
     private static readonly Brush RowBorder = FreezeBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF));
@@ -628,6 +629,7 @@ public partial class SettingsWindow : Window
     private void RenderDiagnostics(AppRuntimeStatus st)
     {
         AboutVersionText.Text = $"版本 {st.Version}";
+        DiagnosticsMemorySummaryText.Text = $"内存 {st.WorkingSetMb:F1} MB";
         var sb = new StringBuilder();
         sb.AppendLine($"内存占用      : {st.WorkingSetMb:F1} MB");
         sb.AppendLine($"顶部工作区    : {(st.IsAppBarRegistered ? "已预留" : "未预留")}");
@@ -641,6 +643,32 @@ public partial class SettingsWindow : Window
             sb.AppendLine($"  • {d.DeviceName} {(d.IsPrimary ? "[主屏]" : "")} — {d.BoundsPx.Width:0}×{d.BoundsPx.Height:0} px @ {d.DpiScaleX * 100:0}% DPI");
         }
         DiagnosticsTextBlock.Text = sb.ToString().TrimEnd();
+    }
+
+    private void ToggleDiagnostics_Click(object sender, RoutedEventArgs e)
+    {
+        _isDiagnosticsExpanded = !_isDiagnosticsExpanded;
+        DiagnosticsDetailsHost.Visibility = _isDiagnosticsExpanded ? Visibility.Visible : Visibility.Collapsed;
+        DiagnosticsToggleText.Text = _isDiagnosticsExpanded ? "收起详情" : "展开详情";
+        DiagnosticsToggleIcon.IconName = _isDiagnosticsExpanded ? "ChevronUp" : "ChevronDown";
+    }
+
+    private void AuthorGitHub_Click(object sender, RoutedEventArgs e) => OpenExternalHttpsUrl(AppVersionInfo.AuthorGitHubUrl);
+    private void AuthorX_Click(object sender, RoutedEventArgs e) => OpenExternalHttpsUrl(AppVersionInfo.AuthorXUrl);
+    private void AuthorWebsite_Click(object sender, RoutedEventArgs e) => OpenExternalHttpsUrl(AppVersionInfo.AuthorWebsiteUrl);
+
+    private static void OpenExternalHttpsUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch { }
     }
 
     // ==================== EVENT HANDLERS ====================

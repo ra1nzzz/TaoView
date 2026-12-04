@@ -7,8 +7,14 @@ namespace TaoView.Models;
 /// </summary>
 public static class AppVersionInfo
 {
-    public const string DefaultRepository = "ra1nzzz/TaoView";
-    public const string ReleasesWebUrl = "https://github.com/ra1nzzz/TaoView/releases";
+    public const string DefaultRepository = "ra1nzzz/TaoView-RC";
+    public const string RepositoryWebUrl = "https://github.com/ra1nzzz/TaoView-RC";
+    public const string ReleasesWebUrl = "https://github.com/ra1nzzz/TaoView-RC/releases";
+
+    public const string AuthorName = "弈韬";
+    public const string AuthorGitHubUrl = "https://github.com/ra1nzzz";
+    public const string AuthorXUrl = "https://x.com/yitaoreal";
+    public const string AuthorWebsiteUrl = "https://ytaiv.com";
 
     public static string CurrentVersion { get; } = ResolveCurrentVersion();
 

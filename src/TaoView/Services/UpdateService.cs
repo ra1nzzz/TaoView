@@ -11,12 +11,13 @@ using TaoView.Models;
 namespace TaoView.Services;
 
 /// <summary>
-/// Checks GitHub Releases (ra1nzzz/TaoView) for newer versions, verifies SHA-256 digests against
+/// Checks GitHub Releases (ra1nzzz/TaoView-RC) for newer versions, verifies SHA-256 digests against
 /// SHA256SUMS.txt, and downloads/launches the signed/trusted NSIS setup installer cleanly.
 /// </summary>
 public sealed class UpdateService : IUpdateService, IDisposable
 {
     private const string LatestReleaseApiUrl = $"https://api.github.com/repos/{AppVersionInfo.DefaultRepository}/releases/latest";
+    internal static string LatestReleaseApiEndpoint => LatestReleaseApiUrl;
     private static readonly int[] LocalProxyPorts = { 7897, 7890, 7891, 10808, 10809, 1080, 20171 };
     private static readonly HashSet<string> TrustedHosts = new(StringComparer.OrdinalIgnoreCase)
     {

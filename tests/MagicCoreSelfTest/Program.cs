@@ -3470,6 +3470,22 @@ finally
         subMenuSlice.Contains("TaoGlisseOverlayVisibility", StringComparison.Ordinal) &&
         !magicWidgetsXaml.Contains("#2E3D7FFF", StringComparison.Ordinal) &&
         !magicWidgetsXaml.Contains("#3D7FFF", StringComparison.Ordinal));
+
+    Check("Release channel & auto-update point to ra1nzzz/TaoView-RC with Author metadata",
+        AppVersionInfo.DefaultRepository == "ra1nzzz/TaoView-RC" &&
+        AppVersionInfo.ReleasesWebUrl == "https://github.com/ra1nzzz/TaoView-RC/releases" &&
+        UpdateService.LatestReleaseApiEndpoint == "https://api.github.com/repos/ra1nzzz/TaoView-RC/releases/latest" &&
+        AppVersionInfo.AuthorName == "弈韬" &&
+        AppVersionInfo.AuthorGitHubUrl == "https://github.com/ra1nzzz" &&
+        AppVersionInfo.AuthorXUrl == "https://x.com/yitaoreal" &&
+        AppVersionInfo.AuthorWebsiteUrl == "https://ytaiv.com");
+
+    Check("SettingsWindow About tab has Author section and collapsed diagnostics summary",
+        settingsXaml.Contains("Text=\"弈韬\"", StringComparison.Ordinal) &&
+        settingsXaml.Contains("https://x.com/yitaoreal", StringComparison.Ordinal) &&
+        settingsXaml.Contains("https://ytaiv.com", StringComparison.Ordinal) &&
+        settingsXaml.Contains("x:Name=\"DiagnosticsMemorySummaryText\"", StringComparison.Ordinal) &&
+        settingsXaml.Contains("x:Name=\"DiagnosticsDetailsHost\" Visibility=\"Collapsed\"", StringComparison.Ordinal));
 }
 
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");
