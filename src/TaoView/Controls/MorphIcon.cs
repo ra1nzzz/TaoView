@@ -886,11 +886,15 @@ public static class MorphIconCatalog
         },
         "ethernet" => new()
         {
-            RoundedRect(3.5, 4.0, 17.0, 15.6, 2.2),
-            Poly((8.2, 4.0), (8.2, 8.4), (15.8, 8.4), (15.8, 4.0)),
-            Line(8.5, 13.4, 8.5, 16.4),
-            Line(12.0, 13.4, 12.0, 16.4),
-            Line(15.5, 13.4, 15.5, 16.4)
+            // Upper centered Globe (地球)
+            Circle(12.0, 9.0, 6.2),
+            Line(5.8, 9.0, 18.2, 9.0),
+            Poly((12.0, 2.8), (14.1, 5.6), (14.6, 9.0), (14.1, 12.4), (12.0, 15.2), (9.9, 12.4), (9.4, 9.0), (9.9, 5.6), (12.0, 2.8)),
+            // Bottom wired LAN drop stem + RJ45 connector node + horizontal cable (网线)
+            Line(12.0, 15.2, 12.0, 17.6),
+            RoundedRect(9.8, 17.6, 4.4, 3.6, 1.0),
+            Line(3.2, 19.4, 9.8, 19.4),
+            Line(14.2, 19.4, 20.8, 19.4)
         },
         "bluetooth" => new()
         {

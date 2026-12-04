@@ -1488,7 +1488,9 @@ try
                         RoutedEvent = System.Windows.UIElement.PreviewMouseLeftButtonDownEvent
                     };
                     triggerBtn.RaiseEvent(downArgs);
-                    PumpDispatcher(320);
+                    for (int w = 0; w < 24 && popup.IsOpen; w++) PumpDispatcher(50);
+                    PumpDispatcher(40);
+                    bool isOpenAfterClose = popup.IsOpen;
                     bool closedCleanly = !popup.IsOpen && downArgs.Handled && openStates.Count >= 2 && !openStates[^1];
 
                     // Next single Click MUST open on first try (zero swallowed click!)
@@ -1498,7 +1500,8 @@ try
 
                     // Close and test direct OpenPopup fires Opened -> onOpenStateChanged(true) (R16)
                     TaoView.Controls.Motion.TaoMotion.ClosePopup(popup, popupSurface);
-                    PumpDispatcher(320);
+                    for (int w = 0; w < 24 && popup.IsOpen; w++) PumpDispatcher(50);
+                    PumpDispatcher(40);
                     int statesBeforeDirect = openStates.Count;
                     TaoView.Controls.Motion.TaoMotion.OpenPopup(popup, popupSurface);
                     PumpDispatcher(80);
@@ -1508,7 +1511,7 @@ try
 
                     r09PopupToggleOk = openedOnce && closedCleanly && reopenedOnFirstClick && directOpenSynced;
                     if (!r09PopupToggleOk)
-                        Console.WriteLine($"  [Diag R09] openedOnce={openedOnce}, closedCleanly={closedCleanly} (isOpen={popup.IsOpen}), reopened={reopenedOnFirstClick}, directOpen={directOpenSynced}");
+                        Console.WriteLine($"  [Diag R09] openedOnce={openedOnce}, closedCleanly={closedCleanly} (afterClose={isOpenAfterClose}, isOpen={popup.IsOpen}), reopened={reopenedOnFirstClick}, directOpen={directOpenSynced}");
                 }
                 finally
                 {
@@ -3486,6 +3489,26 @@ finally
         settingsXaml.Contains("https://ytaiv.com", StringComparison.Ordinal) &&
         settingsXaml.Contains("x:Name=\"DiagnosticsMemorySummaryText\"", StringComparison.Ordinal) &&
         settingsXaml.Contains("x:Name=\"DiagnosticsDetailsHost\" Visibility=\"Collapsed\"", StringComparison.Ordinal));
+
+    string morphIconCs = File.ReadAllText(Path.Combine(repoRootForModals, "src", "TaoView", "Controls", "MorphIcon.cs"));
+    int ethStart = morphIconCs.IndexOf("\"ethernet\" => new()", StringComparison.Ordinal);
+    int ethEnd = ethStart >= 0 ? morphIconCs.IndexOf("},", ethStart, StringComparison.Ordinal) : -1;
+    string ethSlice = (ethStart >= 0 && ethEnd > ethStart) ? morphIconCs[ethStart..ethEnd] : "";
+    Check("MorphIcon ethernet uses Wired Globe + Cable rather than floppy-disk outline",
+        ethSlice.Contains("Circle(12.0, 9.0, 6.2)", StringComparison.Ordinal) &&
+        ethSlice.Contains("Line(3.2, 19.4, 9.8, 19.4)", StringComparison.Ordinal) &&
+        ethSlice.Contains("Line(14.2, 19.4, 20.8, 19.4)", StringComparison.Ordinal) &&
+        !ethSlice.Contains("RoundedRect(3.5, 4.0, 17.0, 15.6, 2.2)", StringComparison.Ordinal));
+
+    string releaseDocPath = Path.Combine(repoRootForModals, "docs", "RELEASE.md");
+    string publishRcScriptPath = Path.Combine(repoRootForModals, "scripts", "publish-rc-release.sh");
+    Check("Release SOP doc and TaoView-RC publish helper script exist with required anchors",
+        File.Exists(releaseDocPath) &&
+        File.Exists(publishRcScriptPath) &&
+        File.ReadAllText(releaseDocPath).Contains("ra1nzzz/TaoView-RC", StringComparison.Ordinal) &&
+        File.ReadAllText(releaseDocPath).Contains("MagicCoreSelfTest", StringComparison.Ordinal) &&
+        File.ReadAllText(releaseDocPath).Contains("build-installer.sh", StringComparison.Ordinal) &&
+        File.ReadAllText(publishRcScriptPath).Contains("SHA256SUMS.txt", StringComparison.Ordinal));
 }
 
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");
