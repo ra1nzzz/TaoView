@@ -4008,6 +4008,71 @@ finally
     }
 }
 
+// ==================== 40. Native + Local AI Subscription Quota (Zero Herdr) & TopBar Component ====================
+{
+    var defAiCfg = DefaultConfigFactory.CreateDefault();
+    var nativeCard = defAiCfg.Widgets.Cards.FirstOrDefault(c => c.Type == WidgetCardType.NativeAiQuota);
+    Check("NativeAiQuota is strictly opt-in by default (AiQuota.Enabled=false, TopBar.ShowAiQuota=false, card disabled)",
+        !defAiCfg.AiQuota.Enabled &&
+        !defAiCfg.TopBar.ShowAiQuota &&
+        nativeCard is not null && !nativeCard.Enabled &&
+        !NativeAiQuotaService.IsFeatureActive(defAiCfg));
+
+    var nowUtc = new DateTimeOffset(2026, 12, 7, 1, 0, 0, TimeSpan.Zero);
+    var claudeWin = NativeAiQuotaService.ParseClaudeUsageJson("""{"five_hour":{"utilization":0.32,"resets_at":"2026-12-07T04:30:00Z"},"seven_day":{"utilization":45.0,"resets_at":"2026-12-10T00:00:00Z"}}""");
+    var (codexPlan, codexWin) = NativeAiQuotaService.ParseCodexUsageJson("""{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":20,"reset_after_seconds":3600}}}""", nowUtc);
+    var (copPlan, copWin) = NativeAiQuotaService.ParseCopilotUsageJson("""{"copilot_plan":"individual","quota_snapshots":{"premium_interactions":{"percent_remaining":78.5}}}""");
+    var (ocPlan, ocWin) = NativeAiQuotaService.ParseOpenCodeUsageJson("""{"plan":"go","rolling5h":{"usagePercent":15,"resetInSec":1800}}""", nowUtc);
+    var (curPlan, curWin) = NativeAiQuotaService.ParseCursorUsageJson("""{"membershipType":"pro","individualUsage":{"plan":{"totalPercentUsed":40}}}""");
+    var (dsBal, _) = NativeAiQuotaService.ParseDeepSeekBalanceJson("""{"balance_infos":[{"currency":"USD","total_balance":"12.34"}]}""");
+    var (kimiBal, kimiDet) = NativeAiQuotaService.ParseKimiBalanceJson("""{"code":0,"data":{"available_balance":56.78,"cash_balance":50.0,"voucher_balance":6.78}}""");
+    var (orBal, orRatio, _) = NativeAiQuotaService.ParseOpenRouterCreditsJson("""{"data":{"total_credits":20.0,"total_usage":5.0}}""");
+
+    Check("NativeAiQuotaService parses all 8 providers cleanly",
+        claudeWin.Count == 2 && Math.Abs(claudeWin[0].RemainingPercent - 68.0) < 0.01 && Math.Abs(claudeWin[1].RemainingPercent - 55.0) < 0.01 &&
+        codexPlan == "Pro" && codexWin.Count == 1 && Math.Abs(codexWin[0].RemainingPercent - 80.0) < 0.01 &&
+        copPlan == "Individual" && copWin.Count == 1 && Math.Abs(copWin[0].RemainingPercent - 78.5) < 0.01 &&
+        ocPlan == "Go" && ocWin.Count == 1 && Math.Abs(ocWin[0].RemainingPercent - 85.0) < 0.01 &&
+        curPlan == "Pro" && curWin.Count == 1 && Math.Abs(curWin[0].RemainingPercent - 60.0) < 0.01 &&
+        dsBal == "$12.34" &&
+        kimiBal == "¥56.78" && kimiDet.Count == 2 &&
+        orBal == "$15.00" && Math.Abs((orRatio ?? 0) - 0.75) < 0.01);
+
+    // 30-minute stale TTL preserves unexpired windows and prunes expired ones
+    var prevQ = new NativeAiProviderQuota
+    {
+        ProviderId = "claude",
+        HasCredential = true,
+        DataAtUtc = nowUtc.AddMinutes(-10),
+        Windows = new[]
+        {
+            new NativeAiQuotaWindow("5h", 40, nowUtc.AddMinutes(-1)), // expired
+            new NativeAiQuotaWindow("7d", 30, nowUtc.AddDays(2))     // still active
+        }
+    };
+    var nextFail = new NativeAiProviderQuota { ProviderId = "claude", HasCredential = true, ErrorCode = "network" };
+    var mergedQ = NativeAiQuotaService.MergeProviderSnapshot(prevQ, nextFail, nowUtc);
+    string encKey = NativeAiQuotaService.EncryptSecretBase64("sk-test-secret-123");
+    string? decKey = NativeAiQuotaService.DecryptSecretBase64(encKey);
+
+    string repoRoot40 = AppContext.BaseDirectory;
+    while (!string.IsNullOrEmpty(repoRoot40) && !Directory.Exists(Path.Combine(repoRoot40, "src", "TaoView")))
+        repoRoot40 = Directory.GetParent(repoRoot40)?.FullName ?? string.Empty;
+    string topBarXaml = File.ReadAllText(Path.Combine(repoRoot40, "src", "TaoView", "Views", "TopBarWindow.xaml"));
+    string settingsXaml40 = File.ReadAllText(Path.Combine(repoRoot40, "src", "TaoView", "Views", "SettingsWindow.xaml"));
+
+    Check("NativeAiQuotaService enforces 30m stale TTL, DPAPI round-trip, MaskEmail & TopBar/Settings UI hooks",
+        mergedQ.IsStale && mergedQ.Windows.Count == 1 && mergedQ.Windows[0].Label == "7d" &&
+        decKey == "sk-test-secret-123" &&
+        NativeAiQuotaService.MaskEmail("alice@example.com") == "a***@example.com" &&
+        NativeAiQuotaService.FormatResetCountdown(nowUtc.AddHours(2).AddMinutes(15), nowUtc) == "2h 15m" &&
+        topBarXaml.Contains("x:Name=\"AiQuotaButton\"", StringComparison.Ordinal) &&
+        topBarXaml.Contains("x:Name=\"AiQuotaPopup\"", StringComparison.Ordinal) &&
+        topBarXaml.Contains("x:Name=\"AiQuotaGlisseRim\"", StringComparison.Ordinal) &&
+        settingsXaml40.Contains("x:Name=\"ChkTbAiQuota\"", StringComparison.Ordinal) &&
+        settingsXaml40.Contains("x:Name=\"ChkAiQuotaEnabled\"", StringComparison.Ordinal));
+}
+
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");
 return failed == 0 ? 0 : 1;
 

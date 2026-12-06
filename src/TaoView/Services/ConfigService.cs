@@ -334,7 +334,7 @@ public sealed class ConfigService : IConfigService
             // Ensure opt-in AI/Herdr & MagicCreator widgets exist in config (strictly disabled by default) without disturbing existing layout
             foreach (var defCard in DefaultConfigFactory.CreateDefaultV2Cards())
             {
-                if (defCard.Type is WidgetCardType.HerdrQuota or WidgetCardType.HerdrAgents or WidgetCardType.CodingTokens or WidgetCardType.MagicCreator)
+                if (defCard.Type is WidgetCardType.HerdrQuota or WidgetCardType.HerdrAgents or WidgetCardType.CodingTokens or WidgetCardType.NativeAiQuota or WidgetCardType.MagicCreator)
                 {
                     if (!cardsCopy.Any(c => c.Type == defCard.Type))
                     {
@@ -353,6 +353,12 @@ public sealed class ConfigService : IConfigService
         // GPT P2: System.Text.Json deserializes dictionaries with default case-sensitive comparer;
         // always restore OrdinalIgnoreCase so Windows file-path keys never split across case variants!
         cfg.DesktopZones.ItemZoneAssignments = EnsureIgnoreCaseDictionary(cfg.DesktopZones.ItemZoneAssignments);
+
+        cfg.AiQuota ??= new AiQuotaSettings();
+        cfg.AiQuota.EnabledProviders ??= new List<string> { "claude", "codex", "copilot" };
+        cfg.AiQuota.DisplayMode = string.Equals(cfg.AiQuota.DisplayMode, "Used", StringComparison.OrdinalIgnoreCase) ? "Used" : "Remaining";
+        cfg.AiQuota.PollIntervalSeconds = Math.Clamp(cfg.AiQuota.PollIntervalSeconds <= 0 ? 300 : cfg.AiQuota.PollIntervalSeconds, 60, 1800);
+        cfg.AiQuota.EncryptedApiKeysBase64 = EnsureIgnoreCaseDictionary(cfg.AiQuota.EncryptedApiKeysBase64);
         cfg.DesktopZones.IconGridPositions = EnsureIgnoreCaseDictionary(cfg.DesktopZones.IconGridPositions);
         cfg.DesktopZones.FileCards ??= new List<DesktopFileCardConfig>();
         cfg.DesktopZones.FileCards.RemoveAll(f => f is null);

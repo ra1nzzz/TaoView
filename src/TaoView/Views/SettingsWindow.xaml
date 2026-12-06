@@ -353,6 +353,7 @@
                                             <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbSeconds" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="显示秒数" Foreground="#CCFFFFFF" VerticalAlignment="Center" /></DockPanel>
                                         </StackPanel>
                                         <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbStats" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="CPU / 内存占用" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
+                                        <DockPanel Margin="0,6" ToolTip="不依赖 Herdr，读取本机 CLI 或加密 API Key 显示订阅剩余额度"><CheckBox x:Name="ChkTbAiQuota" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="AI 订阅额度（原生本地）" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
                                         <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbNetwork" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="网络状态" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
                                         <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbBluetooth" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="蓝牙状态" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
                                         <DockPanel Margin="0,6" ToolTip="支持滚轮调节音量、中键静音"><CheckBox x:Name="ChkTbVolume" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="快捷音量" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
@@ -445,6 +446,50 @@
                                             <TextBlock Text="内置小组件" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <StackPanel x:Name="WidgetCardsListPanel" />
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Native + Local AI Subscription Quota (Zero Herdr Dependency) -->
+                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,2,0,4">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button x:Name="BtnAiQuotaRefreshNow" Content="立即刷新" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="11.5" Margin="0,0,8,0" Click="AiQuotaRefreshNow_Click" />
+                                                <CheckBox x:Name="ChkAiQuotaEnabled" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveAiQuotaToggle_Click" />
+                                            </StackPanel>
+                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="原生 AI 订阅额度（不依赖 Herdr）" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
+                                                <TextBlock Text="参考 OpenTaskbar 实现：自动发现本机 Claude / Codex / Copilot / OpenCode 凭证，或在本机 DPAPI 加密保存 API Key" FontSize="11" Foreground="#8CFFFFFF" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                            </StackPanel>
+                                        </DockPanel>
+
+                                        <DockPanel Margin="0,10,0,6">
+                                            <CheckBox x:Name="ChkAiQuotaTopBar" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveAiQuotaTopBarMirror_Click" />
+                                            <TextBlock Text="在顶部状态栏显示 AI 额度组件" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                        </DockPanel>
+
+                                        <Grid Margin="0,6,0,10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="130" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="14" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="显示模式" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <ComboBox x:Name="CmbAiQuotaDisplayMode" Grid.Column="1" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbAiQuotaOptions_SelectionChanged">
+                                                <ComboBoxItem Content="显示剩余额度 (%)" Tag="Remaining" />
+                                                <ComboBoxItem Content="显示已用额度 (%)" Tag="Used" />
+                                            </ComboBox>
+                                            <TextBlock Grid.Column="3" Text="轮询周期" Foreground="#B3FFFFFF" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <ComboBox x:Name="CmbAiQuotaPollInterval" Grid.Column="4" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbAiQuotaOptions_SelectionChanged">
+                                                <ComboBoxItem Content="3 分钟" Tag="180" />
+                                                <ComboBoxItem Content="5 分钟（推荐）" Tag="300" />
+                                                <ComboBoxItem Content="10 分钟" Tag="600" />
+                                            </ComboBox>
+                                        </Grid>
+
+                                        <StackPanel x:Name="AiQuotaProvidersPanel" />
                                     </StackPanel>
                                 </Border>
 
@@ -969,7 +1014,7 @@
 
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                             <TextBlock Text="TAOVIEW" FontSize="22" FontWeight="Bold" Foreground="#FFFFFFFF" />
-                                            <TextBlock x:Name="AboutVersionText" Text="版本 2.4.16" FontSize="12.5" Foreground="#B3FFFFFF" Margin="0,4,0,0" />
+                                            <TextBlock x:Name="AboutVersionText" Text="版本 2.4.17" FontSize="12.5" Foreground="#B3FFFFFF" Margin="0,4,0,0" />
                                             <TextBlock Text="原生 Windows 11 轻量桌面套件"
                                                        FontSize="12" Foreground="#73FFFFFF" Margin="0,6,0,0" />
                                         </StackPanel>

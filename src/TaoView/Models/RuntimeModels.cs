@@ -554,3 +554,73 @@ public sealed record UpdateStatusSnapshot(
     double DownloadProgress = 0.0,
     string? DownloadedInstallerPath = null,
     DateTimeOffset? CheckedAtUtc = null);
+
+public enum NativeAiAuthSource
+{
+    None,
+    Env,
+    CliFile,
+    Dpapi
+}
+
+public sealed record NativeAiProviderDescriptor(
+    string Id,
+    string Name,
+    string ShortName,
+    string DashboardUrl,
+    string SignInHint,
+    string EnvVarHint,
+    bool SupportsLocalCli,
+    bool SupportsBalanceOnly);
+
+public sealed record NativeAiAuthProbe(
+    string ProviderId,
+    NativeAiAuthSource Source,
+    bool CliInstalled,
+    bool HasCredential,
+    string EnvVarHint,
+    string SignInHint,
+    string? MaskedAccount = null,
+    string? PlanHint = null);
+
+public sealed record NativeAiQuotaWindow(
+    string Label,
+    double UsedPercent,
+    DateTimeOffset? ResetsAtUtc = null,
+    string FallbackResetText = "—")
+{
+    public double RemainingPercent => Math.Clamp(100.0 - UsedPercent, 0.0, 100.0);
+}
+
+public sealed record NativeAiProviderQuota
+{
+    public string ProviderId { get; init; } = string.Empty;
+    public string DisplayName { get; init; } = string.Empty;
+    public string ShortName { get; init; } = string.Empty;
+    public string DashboardUrl { get; init; } = string.Empty;
+    public string SignInHint { get; init; } = string.Empty;
+    public NativeAiAuthSource AuthSource { get; init; }
+    public bool HasCredential { get; init; }
+    public bool CliInstalled { get; init; }
+    public string? PlanLabel { get; init; }
+    public string? MaskedAccount { get; init; }
+    public string? BalanceText { get; init; }
+    public double? CreditRatio { get; init; }
+    public IReadOnlyList<NativeAiQuotaWindow> Windows { get; init; } = Array.Empty<NativeAiQuotaWindow>();
+    public IReadOnlyList<(string Label, string Value)> BalanceDetails { get; init; } = Array.Empty<(string, string)>();
+    public string? ErrorCode { get; init; }
+    public string? ErrorMessage { get; init; }
+    public DateTimeOffset? UpdatedAtUtc { get; init; }
+    public DateTimeOffset? DataAtUtc { get; init; }
+    public int? RetryAfterSeconds { get; init; }
+    public bool IsStale { get; init; }
+    public bool HasReadings => Windows.Count > 0 || !string.IsNullOrWhiteSpace(BalanceText) || CreditRatio.HasValue;
+}
+
+public sealed record NativeAiQuotaSnapshot(
+    bool IsEnabled,
+    bool IsRefreshing,
+    string DisplayMode,
+    IReadOnlyList<NativeAiProviderQuota> Providers,
+    NativeAiProviderQuota? PrimaryProvider,
+    DateTime Timestamp);

@@ -39,6 +39,7 @@ public enum WidgetCardType
     HerdrQuota,     // 17x8 (295x139 DIP) Herdr provider quota rings (requires Herdr installed)
     HerdrAgents,    // 17x8 (295x139 DIP) Herdr live working agents & TOK/S (requires Herdr installed)
     CodingTokens,   // 17x8 (295x139 DIP) Local all-agent token usage: today/month/total (independent of Herdr)
+    NativeAiQuota,  // 17x8 (295x139 DIP) Native + local AI subscription quota rings (independent of Herdr)
 
     // Legacy v1 compatibility aliases
     ClockCalendar,
@@ -104,6 +105,17 @@ public sealed class TaoViewConfig
     public LocalApiSettings LocalApi { get; set; } = new();
     public SilentConsoleSettings SilentConsole { get; set; } = new();
     public ExtensionsSettings Extensions { get; set; } = new();
+    public AiQuotaSettings AiQuota { get; set; } = new();
+}
+
+public sealed class AiQuotaSettings
+{
+    public bool Enabled { get; set; } = false;
+    public List<string> EnabledProviders { get; set; } = new() { "claude", "codex", "copilot" };
+    public string DisplayMode { get; set; } = "Remaining"; // "Remaining" | "Used"
+    public int PollIntervalSeconds { get; set; } = 300;
+    public string PinnedTopBarProviderId { get; set; } = string.Empty;
+    public Dictionary<string, string> EncryptedApiKeysBase64 { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class ExtensionsSettings
@@ -173,6 +185,7 @@ public sealed class TopBarSettings
     public bool ShowActiveWindow { get; set; } = true;
     public bool ShowImeIndicator { get; set; } = true;
     public bool ShowSystemStats { get; set; } = true;
+    public bool ShowAiQuota { get; set; } = false;
     public bool ShowVolume { get; set; } = true;
     public bool ShowNetwork { get; set; } = true;
     public bool ShowBluetooth { get; set; } = true;
@@ -394,6 +407,7 @@ public static class DefaultConfigFactory
         new() { Id = "card-herdr-quota", Type = WidgetCardType.HerdrQuota, Enabled = false, PageId = 0, Col = -19, Row = 30, SpanCols = 19, SpanRows = 9, Width = 304, Height = 144, Opacity = 0.80 },
         new() { Id = "card-herdr-agents", Type = WidgetCardType.HerdrAgents, Enabled = false, PageId = 0, Col = -19, Row = 40, SpanCols = 19, SpanRows = 9, Width = 304, Height = 144, Opacity = 0.80 },
         new() { Id = "card-coding-tokens", Type = WidgetCardType.CodingTokens, Enabled = false, PageId = 0, Col = -39, Row = 30, SpanCols = 19, SpanRows = 9, Width = 304, Height = 144, Opacity = 0.80 },
+        new() { Id = "card-native-ai-quota", Type = WidgetCardType.NativeAiQuota, Enabled = false, PageId = 0, Col = -39, Row = 40, SpanCols = 19, SpanRows = 9, Width = 304, Height = 144, Opacity = 0.80 },
         // Optional on-desktop Magic Widget creator card (strictly disabled by default)
         new() { Id = "card-magic-creator", Type = WidgetCardType.MagicCreator, Enabled = false, PageId = 0, Col = -39, Row = 20, SpanCols = 19, SpanRows = 9, Width = 304, Height = 144, Opacity = 0.80 }
     };

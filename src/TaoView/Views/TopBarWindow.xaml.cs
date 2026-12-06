@@ -80,6 +80,7 @@ public partial class TopBarWindow : Window
         ApplyMetrics(_services.SystemMonitor.Latest);
         ApplyTopBarStatus(_services.TopBarStatus.Latest);
         ApplyInputMethodSnapshot(_services.InputMethods.Latest);
+        ApplyAiQuotaSnapshot(_services.AiQuota.Latest);
         ApplyActiveWindowIcon(_services.Windows.RunningWindows);
         RebuildTopBarMagicItems(_services.MagicWidgets.Installed);
         UpdateClock();
@@ -92,6 +93,7 @@ public partial class TopBarWindow : Window
 
         _services.Config.ConfigChanged += OnConfigChanged;
         _services.SystemMonitor.MetricsUpdated += OnMetricsUpdated;
+        _services.AiQuota.QuotaUpdated += OnAiQuotaUpdated;
         _services.TopBarStatus.StatusUpdated += OnTopBarStatusUpdated;
         _services.InputMethods.Changed += OnInputMethodsChanged;
         _services.MagicWidgets.InstalledChanged += OnMagicInstalledChanged;
@@ -162,6 +164,14 @@ public partial class TopBarWindow : Window
                 RenderImePopup(snap);
             },
             onOpenStateChanged: open => ImeButton.Background = open ? TriggerActiveBg : Brushes.Transparent);
+
+        TaoMotion.BindPopupToggle(AiQuotaPopup, AiQuotaButton, AiQuotaSurface, offsetY: -5.0,
+            beforeOpen: () =>
+            {
+                CloseAllPopupsExcept(AiQuotaPopup);
+                RenderAiQuotaPopup(_services.AiQuota.Latest);
+            },
+            onOpenStateChanged: open => AiQuotaButton.Background = open ? TriggerActiveBg : Brushes.Transparent);
     }
 
     private void SyncClockTimer()
@@ -274,6 +284,7 @@ public partial class TopBarWindow : Window
         DetachAllMagicTopBarHosts();
         _services.Config.ConfigChanged -= OnConfigChanged;
         _services.SystemMonitor.MetricsUpdated -= OnMetricsUpdated;
+        _services.AiQuota.QuotaUpdated -= OnAiQuotaUpdated;
         _services.TopBarStatus.StatusUpdated -= OnTopBarStatusUpdated;
         _services.InputMethods.Changed -= OnInputMethodsChanged;
         _services.MagicWidgets.InstalledChanged -= OnMagicInstalledChanged;
@@ -322,6 +333,7 @@ public partial class TopBarWindow : Window
         ActiveWindowPanel.Visibility = tb.ShowActiveWindow ? Visibility.Visible : Visibility.Collapsed;
         ActiveWinDivider.Visibility = tb.ShowActiveWindow ? Visibility.Visible : Visibility.Collapsed;
         ClockButton.Visibility = tb.ShowClock ? Visibility.Visible : Visibility.Collapsed;
+        AiQuotaButton.Visibility = tb.ShowAiQuota ? Visibility.Visible : Visibility.Collapsed;
         SystemStatsButton.Visibility = tb.ShowSystemStats ? Visibility.Visible : Visibility.Collapsed;
         NetworkButton.Visibility = tb.ShowNetwork ? Visibility.Visible : Visibility.Collapsed;
         BluetoothButton.Visibility = tb.ShowBluetooth ? Visibility.Visible : Visibility.Collapsed;
@@ -395,6 +407,10 @@ public partial class TopBarWindow : Window
         ImeSurface.Background = surfaceBg;
         ImeSurface.BorderBrush = borderBrush;
         ImeGlisseRim.Visibility = rimVis;
+
+        AiQuotaSurface.Background = surfaceBg;
+        AiQuotaSurface.BorderBrush = borderBrush;
+        AiQuotaGlisseRim.Visibility = rimVis;
     }
 
     private void UpdateStatusHints(AppRuntimeStatus status)
@@ -1106,6 +1122,214 @@ public partial class TopBarWindow : Window
         if (BluetoothPopup != keep && BluetoothPopup.IsOpen) BluetoothPopup.IsOpen = false;
         if (QuickPanelPopup != keep && QuickPanelPopup.IsOpen) QuickPanelPopup.IsOpen = false;
         if (ImePopup != keep && ImePopup.IsOpen) ImePopup.IsOpen = false;
+        if (AiQuotaPopup != keep && AiQuotaPopup.IsOpen) AiQuotaPopup.IsOpen = false;
+    }
+
+    private void OnAiQuotaUpdated(NativeAiQuotaSnapshot snap) => Dispatcher.BeginInvoke(() =>
+    {
+        ApplyAiQuotaSnapshot(snap);
+        if (AiQuotaPopup.IsOpen) RenderAiQuotaPopup(snap);
+    });
+
+    private void ApplyAiQuotaSnapshot(NativeAiQuotaSnapshot snap)
+    {
+        if (!_services.Config.Current.TopBar.ShowAiQuota)
+        {
+            AiQuotaButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+        AiQuotaButton.Visibility = Visibility.Visible;
+
+        bool usedMode = string.Equals(snap.DisplayMode, "Used", StringComparison.OrdinalIgnoreCase);
+        BtnAiQuotaMode.Content = usedMode ? "已用" : "剩余";
+
+        var activeList = snap.Providers.Where(p => p.HasReadings).ToList();
+        if (activeList.Count == 0)
+        {
+            AiQuotaStatusDot.Fill = snap.IsRefreshing ? AccentFg : MutedFg;
+            AiQuotaSummaryText.Text = snap.IsRefreshing ? "AI 同步中" : "AI 额度";
+            AiQuotaButton.ToolTip = "点击查看或配置本机 AI 订阅额度";
+            return;
+        }
+
+        double maxUsed = activeList.SelectMany(p => p.Windows).Select(w => w.UsedPercent).DefaultIfEmpty(0.0).Max();
+        AiQuotaStatusDot.Fill = maxUsed >= 85 ? DangerFg : (maxUsed >= 65 ? WarnFg : MintFg);
+
+        int maxChips = _isCompactTopBar ? 1 : 2;
+        var chips = activeList.Take(maxChips).Select(p =>
+        {
+            if (p.Windows.Count > 0)
+            {
+                var w = p.Windows[0];
+                double val = usedMode ? w.UsedPercent : w.RemainingPercent;
+                return $"{p.ShortName} {val:0}%";
+            }
+            return $"{p.ShortName} {p.BalanceText}";
+        });
+        AiQuotaSummaryText.Text = string.Join(" · ", chips);
+    }
+
+    private void RenderAiQuotaPopup(NativeAiQuotaSnapshot snap)
+    {
+        AiQuotaPopupListPanel.Children.Clear();
+        bool usedMode = string.Equals(snap.DisplayMode, "Used", StringComparison.OrdinalIgnoreCase);
+        BtnAiQuotaMode.Content = usedMode ? "已用" : "剩余";
+
+        if (snap.Providers.Count == 0)
+        {
+            AiQuotaPopupListPanel.Children.Add(new TextBlock
+            {
+                Text = "尚未启用任何 AI 提供商，点击右上角齿轮图标选择启用的 CLI / API。",
+                FontSize = 11.5,
+                Foreground = MutedFg,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(4, 8, 4, 8)
+            });
+        }
+        else
+        {
+            var nowUtc = DateTimeOffset.UtcNow;
+            foreach (var p in snap.Providers)
+            {
+                var card = new Border
+                {
+                    Background = SubtleRowBg,
+                    BorderBrush = SubtleBorder,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(10, 8, 10, 8),
+                    Margin = new Thickness(0, 0, 0, 6)
+                };
+                var stack = new StackPanel();
+
+                var hdr = new DockPanel();
+                var linkBtn = new Border
+                {
+                    Background = Brushes.Transparent,
+                    Cursor = System.Windows.Input.Cursors.Hand,
+                    Padding = new Thickness(4, 1, 0, 1),
+                    Child = new TextBlock { Text = "官网 ↗", FontSize = 10, Foreground = AccentLightFg }
+                };
+                string pid = p.ProviderId;
+                linkBtn.MouseLeftButtonUp += (_, e) => { e.Handled = true; _services.AiQuota.OpenProviderDashboard(pid); };
+                DockPanel.SetDock(linkBtn, Dock.Right);
+                hdr.Children.Add(linkBtn);
+
+                var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                left.Children.Add(new TextBlock { Text = p.DisplayName, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = PrimaryFg });
+                if (!string.IsNullOrWhiteSpace(p.PlanLabel))
+                {
+                    left.Children.Add(new Border
+                    {
+                        Background = AccentTintBg,
+                        CornerRadius = new CornerRadius(4),
+                        Padding = new Thickness(5, 1, 5, 1),
+                        Margin = new Thickness(6, 0, 0, 0),
+                        Child = new TextBlock { Text = p.PlanLabel, FontSize = 9.5, Foreground = AccentLightFg }
+                    });
+                }
+                string srcTag = p.AuthSource switch
+                {
+                    NativeAiAuthSource.CliFile => "本机 CLI",
+                    NativeAiAuthSource.Env => "环境变量",
+                    NativeAiAuthSource.Dpapi => "加密密钥",
+                    _ => "未登录"
+                };
+                left.Children.Add(new TextBlock { Text = $"· {srcTag}", FontSize = 10, Foreground = MutedFg, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+                hdr.Children.Add(left);
+                stack.Children.Add(hdr);
+
+                if (p.Windows.Count > 0)
+                {
+                    foreach (var w in p.Windows)
+                    {
+                        double pct = usedMode ? w.UsedPercent : w.RemainingPercent;
+                        string resetText = NativeAiQuotaService.FormatResetCountdown(w.ResetsAtUtc, nowUtc);
+                        var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+                        var rightTb = new TextBlock
+                        {
+                            Text = $"{pct:0}% · {resetText}",
+                            FontSize = 10.5,
+                            Foreground = SecondaryFg,
+                            VerticalAlignment = VerticalAlignment.Center
+                        };
+                        System.Windows.Documents.Typography.SetNumeralAlignment(rightTb, FontNumeralAlignment.Tabular);
+                        DockPanel.SetDock(rightTb, Dock.Right);
+                        row.Children.Add(rightTb);
+                        row.Children.Add(new TextBlock { Text = w.Label, FontSize = 10.5, Foreground = MutedFg, Width = 34, VerticalAlignment = VerticalAlignment.Center });
+
+                        var barTrack = new Border
+                        {
+                            Height = 5,
+                            CornerRadius = new CornerRadius(2.5),
+                            Background = SubtleBg,
+                            Margin = new Thickness(6, 0, 8, 0),
+                            VerticalAlignment = VerticalAlignment.Center,
+                            ClipToBounds = true
+                        };
+                        double ratio = Math.Clamp(pct / 100.0, 0.0, 1.0);
+                        Brush barBrush = w.UsedPercent >= 85 ? DangerFg : (w.UsedPercent >= 65 ? WarnFg : MintFg);
+                        barTrack.Child = new Border
+                        {
+                            Background = barBrush,
+                            CornerRadius = new CornerRadius(2.5),
+                            HorizontalAlignment = HorizontalAlignment.Left,
+                            Width = Math.Max(4.0, 130.0 * ratio)
+                        };
+                        row.Children.Add(barTrack);
+                        stack.Children.Add(row);
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(p.BalanceText))
+                {
+                    var balRow = new DockPanel { Margin = new Thickness(0, 5, 0, 0) };
+                    var balVal = new TextBlock { Text = p.BalanceText, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = MintFg };
+                    System.Windows.Documents.Typography.SetNumeralAlignment(balVal, FontNumeralAlignment.Tabular);
+                    DockPanel.SetDock(balVal, Dock.Right);
+                    balRow.Children.Add(balVal);
+                    balRow.Children.Add(new TextBlock { Text = "可用余额", FontSize = 10.5, Foreground = MutedFg, VerticalAlignment = VerticalAlignment.Center });
+                    stack.Children.Add(balRow);
+                }
+                else
+                {
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = string.IsNullOrWhiteSpace(p.ErrorMessage) ? $"请在终端登录（{p.SignInHint}）" : p.ErrorMessage,
+                        FontSize = 10.5,
+                        Foreground = p.HasCredential ? WarnFg : MutedFg,
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 4, 0, 0)
+                    });
+                }
+
+                card.Child = stack;
+                AiQuotaPopupListPanel.Children.Add(card);
+            }
+        }
+
+        AiQuotaFooterTimeText.Text = $"更新于 {snap.Timestamp:HH:mm:ss}";
+        var tok = _services.CodingTokens.Latest;
+        AiQuotaFooterTokensText.Text = tok.TodayTokens > 0
+            ? $"今日编码 {tok.TodayTokens / 1000.0:F1}K Tokens"
+            : "原生独立采集 · 不依赖 Herdr";
+    }
+
+    private void AiQuotaRefresh_Click(object sender, RoutedEventArgs e) => _services.AiQuota.RefreshNow(force: true);
+
+    private void AiQuotaToggleMode_Click(object sender, RoutedEventArgs e)
+    {
+        _services.Config.Update(c =>
+        {
+            c.AiQuota ??= new AiQuotaSettings();
+            c.AiQuota.DisplayMode = string.Equals(c.AiQuota.DisplayMode, "Used", StringComparison.OrdinalIgnoreCase) ? "Remaining" : "Used";
+        });
+        _services.AiQuota.RefreshNow(force: false);
+    }
+
+    private void AiQuotaOpenSettings_Click(object sender, RoutedEventArgs e)
+    {
+        TaoMotion.ClosePopup(AiQuotaPopup, AiQuotaSurface);
+        _services.Shell.OpenSettings(SettingsTab.Widgets);
     }
 
     // ==================== Event Handlers ====================

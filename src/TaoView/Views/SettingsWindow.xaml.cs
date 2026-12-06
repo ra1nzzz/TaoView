@@ -294,6 +294,7 @@ public partial class SettingsWindow : Window
             ChkTb24Hour.IsChecked = cfg.TopBar.Clock24Hour;
             ChkTbSeconds.IsChecked = cfg.TopBar.ClockShowSeconds;
             ChkTbStats.IsChecked = cfg.TopBar.ShowSystemStats;
+            ChkTbAiQuota.IsChecked = cfg.TopBar.ShowAiQuota;
             ChkTbNetwork.IsChecked = cfg.TopBar.ShowNetwork;
             ChkTbBluetooth.IsChecked = cfg.TopBar.ShowBluetooth;
             ChkTbVolume.IsChecked = cfg.TopBar.ShowVolume;
@@ -327,6 +328,7 @@ public partial class SettingsWindow : Window
             }
             UpdateWeatherCityWatermark();
             RebuildWidgetCardsList(cfg);
+            BindAiQuotaSection(cfg);
             SelectComboByTag(CmbMagicProvider, string.IsNullOrWhiteSpace(cfg.MagicWidgets?.PreferredProvider) ? "auto" : cfg.MagicWidgets.PreferredProvider);
 
             // QuickNotes GitHub Sync
@@ -449,12 +451,14 @@ public partial class SettingsWindow : Window
                 WidgetCardType.HerdrQuota => "AI 订阅额度",
                 WidgetCardType.HerdrAgents => "Herdr Agent 协作",
                 WidgetCardType.CodingTokens => "Token 消耗",
+                WidgetCardType.NativeAiQuota => "原生 AI 订阅额度（不依赖 Herdr）",
                 WidgetCardType.MagicCreator => "魔法面板造物卡",
                 _ => cItem.Id
             };
             string tip = cItem.Type switch
             {
                 WidgetCardType.HerdrQuota or WidgetCardType.HerdrAgents => $"{cItem.SpanCols}×{cItem.SpanRows} · 需本机安装 Herdr",
+                WidgetCardType.NativeAiQuota => $"{cItem.SpanCols}×{cItem.SpanRows} · 自动读取本机 CLI 或加密密钥",
                 WidgetCardType.MagicCreator => $"{cItem.SpanCols}×{cItem.SpanRows} · 桌面输入指令生成桌面/顶栏/Dock 组件",
                 _ => $"{cItem.SpanCols}×{cItem.SpanRows}"
             };
@@ -481,6 +485,10 @@ public partial class SettingsWindow : Window
                 else if (on && cItem.Type == WidgetCardType.CodingTokens)
                 {
                     _services.CodingTokens.RefreshNow();
+                }
+                else if (on && cItem.Type == WidgetCardType.NativeAiQuota)
+                {
+                    _services.AiQuota.RefreshNow(force: true);
                 }
 
                 _services.Config.Update(c =>
@@ -921,6 +929,7 @@ public partial class SettingsWindow : Window
             c.TopBar.Clock24Hour = ChkTb24Hour.IsChecked == true;
             c.TopBar.ClockShowSeconds = ChkTbSeconds.IsChecked == true;
             c.TopBar.ShowSystemStats = ChkTbStats.IsChecked == true;
+            c.TopBar.ShowAiQuota = ChkTbAiQuota.IsChecked == true;
             c.TopBar.ShowNetwork = ChkTbNetwork.IsChecked == true;
             c.TopBar.ShowBluetooth = ChkTbBluetooth.IsChecked == true;
             c.TopBar.ShowVolume = ChkTbVolume.IsChecked == true;
@@ -3299,5 +3308,215 @@ public partial class SettingsWindow : Window
         dp.Children.Add(info);
         row.Child = dp;
         return row;
+    }
+
+    // ==================== Native Local AI Quota Settings ====================
+
+    private void BindAiQuotaSection(TaoViewConfig cfg)
+    {
+        ChkAiQuotaEnabled.IsChecked = cfg.AiQuota.Enabled;
+        ChkAiQuotaTopBar.IsChecked = cfg.TopBar.ShowAiQuota;
+        SelectComboByTag(CmbAiQuotaDisplayMode, cfg.AiQuota.DisplayMode);
+        SelectComboByTag(CmbAiQuotaPollInterval, cfg.AiQuota.PollIntervalSeconds.ToString());
+        RebuildAiQuotaProvidersList(cfg);
+    }
+
+    private void RebuildAiQuotaProvidersList(TaoViewConfig cfg)
+    {
+        AiQuotaProvidersPanel.Children.Clear();
+        var enabledSet = new HashSet<string>(cfg.AiQuota.EnabledProviders ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+
+        foreach (var desc in _services.AiQuota.SupportedProviders)
+        {
+            var probe = _services.AiQuota.ProbeProviderAuth(desc.Id);
+            bool isOn = enabledSet.Contains(desc.Id);
+            bool hasDpapi = _services.AiQuota.HasProviderApiKey(desc.Id);
+
+            var card = new Border
+            {
+                Background = RowBg,
+                BorderBrush = isOn ? InfoBannerBorder : RowBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+
+            var stack = new StackPanel();
+            var top = new DockPanel();
+
+            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var testBtn = new Button
+            {
+                Content = "测试",
+                Style = (Style)FindResource("TaoGlassButtonStyle"),
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            var dashBtn = new Button
+            {
+                Content = "官网 ↗",
+                Style = (Style)FindResource("TaoGlassButtonStyle"),
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 8, 0),
+                ToolTip = desc.DashboardUrl
+            };
+            string pid = desc.Id;
+            dashBtn.Click += (_, _) => _services.AiQuota.OpenProviderDashboard(pid);
+
+            var toggle = new CheckBox
+            {
+                IsChecked = isOn,
+                Style = (Style)FindResource("TaoToggleSwitchStyle")
+            };
+            toggle.Click += (_, _) =>
+            {
+                bool check = toggle.IsChecked == true;
+                _services.Config.Update(c =>
+                {
+                    c.AiQuota ??= new AiQuotaSettings();
+                    c.AiQuota.EnabledProviders.RemoveAll(x => x.Equals(pid, StringComparison.OrdinalIgnoreCase));
+                    if (check) c.AiQuota.EnabledProviders.Add(pid);
+                });
+                if (check && _services.AiQuota.IsActive) _services.AiQuota.RefreshNow(force: true);
+            };
+
+            right.Children.Add(testBtn);
+            right.Children.Add(dashBtn);
+            right.Children.Add(toggle);
+            DockPanel.SetDock(right, Dock.Right);
+            top.Children.Add(right);
+
+            var titleStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            titleStack.Children.Add(new TextBlock { Text = desc.Name, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = TextPrimary, VerticalAlignment = VerticalAlignment.Center });
+
+            string srcLabel = probe.Source switch
+            {
+                NativeAiAuthSource.CliFile => "本机 CLI",
+                NativeAiAuthSource.Env => $"环境变量 ({probe.EnvVarHint})",
+                NativeAiAuthSource.Dpapi => "加密密钥",
+                _ => probe.CliInstalled ? "已装 CLI 未登录" : "未配置"
+            };
+            titleStack.Children.Add(new Border
+            {
+                Background = probe.HasCredential ? MintBadgeBg : MutedBadgeBg,
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 1.5, 6, 1.5),
+                Margin = new Thickness(8, 0, 0, 0),
+                Child = new TextBlock { Text = srcLabel, FontSize = 10, Foreground = probe.HasCredential ? MintTextBrush : TextMuted }
+            });
+            if (!string.IsNullOrWhiteSpace(probe.MaskedAccount))
+            {
+                titleStack.Children.Add(new TextBlock { Text = probe.MaskedAccount, FontSize = 10.5, Foreground = TextMuted, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            }
+            top.Children.Add(titleStack);
+            stack.Children.Add(top);
+
+            var statusTb = new TextBlock { Text = string.Empty, FontSize = 10.5, Foreground = TextMuted, Margin = new Thickness(0, 4, 0, 0), Visibility = Visibility.Collapsed };
+            testBtn.Click += async (_, _) =>
+            {
+                testBtn.IsEnabled = false;
+                statusTb.Visibility = Visibility.Visible;
+                statusTb.Foreground = TextMuted;
+                statusTb.Text = "正在测试连接…";
+                try
+                {
+                    var (ok, summary) = await _services.AiQuota.TestProviderConnectionAsync(pid);
+                    statusTb.Foreground = ok ? MintTextBrush : AmberTextBrush;
+                    statusTb.Text = summary;
+                }
+                finally
+                {
+                    testBtn.IsEnabled = true;
+                }
+            };
+
+            var keyRow = new DockPanel { Margin = new Thickness(0, 7, 0, 0) };
+            var keyActions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 0, 0, 0) };
+            var pwd = new PasswordBox
+            {
+                Style = (Style)FindResource("TaoGlassPasswordBoxStyle"),
+                ToolTip = hasDpapi ? "已保存本机 DPAPI 加密密钥，输入新密钥可覆盖" : $"可选：输入 {desc.EnvVarHint}（本机 DPAPI 加密保存）"
+            };
+            var saveKeyBtn = new Button { Content = "保存", Style = (Style)FindResource("TaoGlassButtonStyle"), Padding = new Thickness(9, 4, 9, 4), FontSize = 11 };
+            var clearKeyBtn = new Button { Content = "清除", Style = (Style)FindResource("TaoGlassButtonStyle"), Padding = new Thickness(8, 4, 8, 4), FontSize = 11, Margin = new Thickness(4, 0, 0, 0), IsEnabled = hasDpapi };
+            saveKeyBtn.Click += (_, _) =>
+            {
+                if (_services.AiQuota.SaveProviderApiKey(pid, pwd.Password))
+                {
+                    pwd.Password = string.Empty;
+                    statusTb.Visibility = Visibility.Visible;
+                    statusTb.Foreground = MintTextBrush;
+                    statusTb.Text = "密钥已在本机 DPAPI 加密保存";
+                }
+            };
+            clearKeyBtn.Click += (_, _) =>
+            {
+                _services.AiQuota.ClearProviderApiKey(pid);
+                pwd.Password = string.Empty;
+                statusTb.Visibility = Visibility.Visible;
+                statusTb.Foreground = TextMuted;
+                statusTb.Text = "已清除本机保存的密钥";
+            };
+            keyActions.Children.Add(saveKeyBtn);
+            keyActions.Children.Add(clearKeyBtn);
+            DockPanel.SetDock(keyActions, Dock.Right);
+            keyRow.Children.Add(keyActions);
+            keyRow.Children.Add(pwd);
+            stack.Children.Add(keyRow);
+            stack.Children.Add(statusTb);
+
+            card.Child = stack;
+            AiQuotaProvidersPanel.Children.Add(card);
+        }
+    }
+
+    private void SaveAiQuotaToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        bool on = ChkAiQuotaEnabled.IsChecked == true;
+        _services.Config.Update(c =>
+        {
+            c.AiQuota ??= new AiQuotaSettings();
+            c.AiQuota.Enabled = on;
+        });
+        if (on) _services.AiQuota.RefreshNow(force: true);
+    }
+
+    private void SaveAiQuotaTopBarMirror_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        bool on = ChkAiQuotaTopBar.IsChecked == true;
+        _services.Config.Update(c =>
+        {
+            c.TopBar.ShowAiQuota = on;
+            if (on)
+            {
+                c.AiQuota ??= new AiQuotaSettings();
+                c.AiQuota.Enabled = true;
+            }
+        });
+        if (on) _services.AiQuota.RefreshNow(force: true);
+    }
+
+    private void CmbAiQuotaOptions_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        string mode = (CmbAiQuotaDisplayMode.SelectedItem as ComboBoxItem)?.Tag as string ?? "Remaining";
+        int interval = int.TryParse((CmbAiQuotaPollInterval.SelectedItem as ComboBoxItem)?.Tag as string, out int s) ? s : 300;
+        _services.Config.Update(c =>
+        {
+            c.AiQuota ??= new AiQuotaSettings();
+            c.AiQuota.DisplayMode = mode;
+            c.AiQuota.PollIntervalSeconds = Math.Clamp(interval, 60, 1800);
+        });
+    }
+
+    private void AiQuotaRefreshNow_Click(object sender, RoutedEventArgs e)
+    {
+        _services.AiQuota.RefreshNow(force: true);
+        TaoMotion.FlashButtonFeedback(BtnAiQuotaRefreshNow, "已刷新");
     }
 }

@@ -32,6 +32,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     private readonly WeatherService _weatherService;
     private readonly HerdrService _herdrService;
     private readonly CodingTokenUsageService _codingTokenUsageService;
+    private readonly NativeAiQuotaService _nativeAiQuotaService;
     private readonly AgentStageService _agentStageService;
     private readonly HotkeyService _hotkeyService;
     private readonly GitHubNotesSyncService _gitHubNotesSyncService;
@@ -58,6 +59,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     public IWeatherService Weather => _weatherService;
     public IHerdrService Herdr => _herdrService;
     public ICodingTokenUsageService CodingTokens => _codingTokenUsageService;
+    public INativeAiQuotaService AiQuota => _nativeAiQuotaService;
     public IAgentStageService AgentStage => _agentStageService;
     public IHotkeyService Hotkeys => _hotkeyService;
     public INotesService Notes => _notesService;
@@ -177,6 +179,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _weatherService = new WeatherService();
         _herdrService = new HerdrService(_configService);
         _codingTokenUsageService = new CodingTokenUsageService(_configService);
+        _nativeAiQuotaService = new NativeAiQuotaService(_configService);
         _agentStageService = new AgentStageService(_configService, _herdrService, _codingTokenUsageService);
         _hotkeyService = new HotkeyService(_configService, _shellCoordinator, _systemMonitorService);
         _notesService = new NotesService(_configService, _gitHubNotesSyncService);
@@ -227,6 +230,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _agentStageService.Dispose();
         _herdrService.Dispose();
         _codingTokenUsageService.Dispose();
+        _nativeAiQuotaService.Dispose();
         _systemTrayService.Dispose();
         _windowTrackerService.Dispose();
         _desktopItemsService.Dispose();

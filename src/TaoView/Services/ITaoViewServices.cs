@@ -21,6 +21,7 @@ public interface ITaoViewServices
     IWeatherService Weather { get; }
     IHerdrService Herdr { get; }
     ICodingTokenUsageService CodingTokens { get; }
+    INativeAiQuotaService AiQuota { get; }
     IAgentStageService AgentStage { get; }
     IHotkeyService Hotkeys { get; }
     INotesService Notes { get; }

@@ -152,6 +152,8 @@ public partial class WidgetsWindow : Window
     private TextBlock? _tokensTotalText;
     private Grid? _tokensBarGrid;
     private WrapPanel? _tokensLegendPanel;
+    private UniformGrid? _nativeAiQuotaGrid;
+    private TextBlock? _nativeAiQuotaStatusText;
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Color, SolidColorBrush> FrozenBrushCache = new();
 
@@ -308,6 +310,7 @@ public partial class WidgetsWindow : Window
         _services.DesktopItems.ItemsChanged += OnDesktopItemsChanged;
         _services.SystemMonitor.MetricsUpdated += OnMetricsUpdated;
         _services.Herdr.QuotaUpdated += OnHerdrQuotaUpdated;
+        _services.AiQuota.QuotaUpdated += OnNativeAiQuotaUpdated;
         _services.AgentStage.StageUpdated += OnAgentStageUpdated;
         _services.AgentStage.FlowPulseEmitted += OnAgentFlowPulseEmitted;
         _services.CodingTokens.UsageUpdated += OnCodingTokensUpdated;
@@ -420,6 +423,7 @@ public partial class WidgetsWindow : Window
         _services.DesktopItems.ItemsChanged -= OnDesktopItemsChanged;
         _services.SystemMonitor.MetricsUpdated -= OnMetricsUpdated;
         _services.Herdr.QuotaUpdated -= OnHerdrQuotaUpdated;
+        _services.AiQuota.QuotaUpdated -= OnNativeAiQuotaUpdated;
         _services.AgentStage.StageUpdated -= OnAgentStageUpdated;
         _services.AgentStage.FlowPulseEmitted -= OnAgentFlowPulseEmitted;
         _services.CodingTokens.UsageUpdated -= OnCodingTokensUpdated;
@@ -547,6 +551,7 @@ public partial class WidgetsWindow : Window
     });
     private void OnMetricsUpdated(SystemMetrics metrics) => Dispatcher.BeginInvoke(() => UpdateMetricsWidgets(metrics));
     private void OnHerdrQuotaUpdated(HerdrQuotaSnapshot snap) => Dispatcher.BeginInvoke(() => UpdateHerdrQuotaCard(snap));
+    private void OnNativeAiQuotaUpdated(NativeAiQuotaSnapshot snap) => Dispatcher.BeginInvoke(() => UpdateNativeAiQuotaCard(snap));
     private void OnAgentStageUpdated(AgentStageSnapshot snap) => Dispatcher.BeginInvoke(() => UpdateAgentStageCard(snap));
     private void OnAgentFlowPulseEmitted(AgentFlowPulse pulse) => Dispatcher.BeginInvoke(() => HandleAgentFlowPulse(pulse));
     private void OnCodingTokensUpdated(CodingTokenUsageSnapshot snap) => Dispatcher.BeginInvoke(() => UpdateCodingTokensCard(snap));
@@ -757,6 +762,7 @@ public partial class WidgetsWindow : Window
         UpdateMetricsWidgets(_services.SystemMonitor.Latest);
         if (_latestWeather != null) ApplyWeatherToUi(_latestWeather);
         if (_herdrQuotaGrid != null) UpdateHerdrQuotaCard(_services.Herdr.LatestQuota);
+        if (_nativeAiQuotaGrid != null) UpdateNativeAiQuotaCard(_services.AiQuota.Latest);
         if (_stageRoleSprites.Count > 0) UpdateAgentStageCard(_services.AgentStage.Latest);
         if (_tokensTodayText != null) UpdateCodingTokensCard(_services.CodingTokens.Latest);
     }
@@ -2196,6 +2202,11 @@ public partial class WidgetsWindow : Window
                 content = BuildHerdrQuotaWideCard();
                 break;
 
+            case WidgetCardType.NativeAiQuota:
+                padding = new Thickness(12, 11, 12, 10);
+                content = BuildNativeAiQuotaWideCard();
+                break;
+
             case WidgetCardType.HerdrAgents:
                 padding = new Thickness(10, 7, 10, 6);
                 content = BuildHerdrAgentsWideCard(cardW, cardH);
@@ -3622,6 +3633,150 @@ public partial class WidgetsWindow : Window
         Grid.SetRow(_herdrQuotaGrid, 1);
         grid.Children.Add(_herdrQuotaGrid);
         return grid;
+    }
+
+    // ---------- Native Local AI Subscription Quota Card (zero Herdr dependency) ----------
+    private UIElement BuildNativeAiQuotaWideCard()
+    {
+        var grid = new Grid();
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var header = new DockPanel { Margin = new Thickness(2, 0, 2, 6) };
+        var rightActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        var cfgHit = new Border
+        {
+            Background = Brushes.Transparent,
+            Padding = new Thickness(4, 1, 4, 1),
+            Cursor = Cursors.Hand,
+            Child = new TextBlock { Text = "配置 ↗", FontSize = 10.5, Foreground = AccentBlue }
+        };
+        cfgHit.MouseLeftButtonUp += (_, e) => { e.Handled = true; _services.Shell.OpenSettings(SettingsTab.Widgets); };
+
+        var refreshBtn = new Button
+        {
+            Style = (Style)FindResource("TaoTopBarButtonStyle"),
+            Width = 20, Height = 20, Padding = new Thickness(0), Margin = new Thickness(2, 0, 0, 0),
+            ToolTip = "刷新原生 AI 订阅额度",
+            Content = new MorphIcon { IconName = "RefreshCw", IconSize = 11, Foreground = SecondaryText }
+        };
+        refreshBtn.Click += (_, _) => _services.AiQuota.RefreshNow(force: true);
+
+        rightActions.Children.Add(cfgHit);
+        rightActions.Children.Add(refreshBtn);
+        DockPanel.SetDock(rightActions, Dock.Right);
+        header.Children.Add(rightActions);
+
+        var leftTitle = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        leftTitle.Children.Add(new TextBlock { Text = "原生 AI 订阅额度", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText });
+        _nativeAiQuotaStatusText = new TextBlock { Text = "", FontSize = 10, Foreground = MutedText, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        leftTitle.Children.Add(_nativeAiQuotaStatusText);
+        header.Children.Add(leftTitle);
+
+        Grid.SetRow(header, 0);
+        grid.Children.Add(header);
+
+        _nativeAiQuotaGrid = new UniformGrid { Columns = 6, Rows = 1, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetRow(_nativeAiQuotaGrid, 1);
+        grid.Children.Add(_nativeAiQuotaGrid);
+        return grid;
+    }
+
+    private void UpdateNativeAiQuotaCard(NativeAiQuotaSnapshot snap)
+    {
+        if (_nativeAiQuotaGrid == null) return;
+        _nativeAiQuotaGrid.Children.Clear();
+
+        if (snap.Providers.Count == 0)
+        {
+            _nativeAiQuotaGrid.Columns = 1;
+            if (_nativeAiQuotaStatusText != null) _nativeAiQuotaStatusText.Text = "未配置";
+            var hint = new Border
+            {
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = "点击“配置 ↗”勾选本机 CLI 或填入 API Key", FontSize = 11.5, Foreground = AccentBlue }
+            };
+            hint.MouseLeftButtonUp += (_, e) => { e.Handled = true; _services.Shell.OpenSettings(SettingsTab.Widgets); };
+            _nativeAiQuotaGrid.Children.Add(hint);
+            return;
+        }
+
+        bool usedMode = string.Equals(snap.DisplayMode, "Used", StringComparison.OrdinalIgnoreCase);
+        var providers = snap.Providers.Take(6).ToList();
+        _nativeAiQuotaGrid.Columns = Math.Max(1, providers.Count);
+        if (_nativeAiQuotaStatusText != null)
+            _nativeAiQuotaStatusText.Text = snap.IsRefreshing ? "同步中" : (usedMode ? "已用" : "剩余");
+
+        var nowUtc = DateTimeOffset.UtcNow;
+        foreach (var p in providers)
+        {
+            var col = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand
+            };
+            string pid = p.ProviderId;
+            col.MouseLeftButtonUp += (_, e) => { e.Handled = true; _services.AiQuota.OpenProviderDashboard(pid); };
+
+            var ringBox = new Grid { Width = 38, Height = 38, HorizontalAlignment = HorizontalAlignment.Center };
+            if (p.Windows.Count >= 2)
+            {
+                var wInner = p.Windows[0];
+                var wOuter = p.Windows[1];
+                double innerPct = usedMode ? wInner.UsedPercent : wInner.RemainingPercent;
+                double outerPct = usedMode ? wOuter.UsedPercent : wOuter.RemainingPercent;
+                ringBox.Children.Add(new RingProgressControl { Width = 38, Height = 38, StrokeThickness = 3.0, Percentage = outerPct, AccentBrush = GetQuotaBrush(wOuter.UsedPercent) });
+                ringBox.Children.Add(new RingProgressControl { Width = 28, Height = 28, StrokeThickness = 2.6, Percentage = innerPct, AccentBrush = GetQuotaBrush(wInner.UsedPercent, isInner: true) });
+                var tb = new TextBlock { Text = $"{innerPct:0}", FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
+                ringBox.Children.Add(tb);
+            }
+            else if (p.Windows.Count == 1)
+            {
+                var w0 = p.Windows[0];
+                double pct = usedMode ? w0.UsedPercent : w0.RemainingPercent;
+                ringBox.Children.Add(new RingProgressControl { Width = 38, Height = 38, StrokeThickness = 3.4, Percentage = pct, AccentBrush = GetQuotaBrush(w0.UsedPercent) });
+                var tb = new TextBlock { Text = $"{pct:0}", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
+                ringBox.Children.Add(tb);
+            }
+            else if (!string.IsNullOrWhiteSpace(p.BalanceText))
+            {
+                double pct = p.CreditRatio.HasValue ? p.CreditRatio.Value * 100.0 : 100.0;
+                ringBox.Children.Add(new RingProgressControl { Width = 38, Height = 38, StrokeThickness = 3.4, Percentage = pct, AccentBrush = SuccessMint });
+                var tb = new TextBlock { Text = p.BalanceText.Length > 5 ? "余额" : p.BalanceText, FontSize = 8.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
+                ringBox.Children.Add(tb);
+            }
+            else
+            {
+                ringBox.Children.Add(new RingProgressControl { Width = 38, Height = 38, StrokeThickness = 3.2, Percentage = 0, AccentBrush = MutedText });
+                ringBox.Children.Add(new TextBlock { Text = p.HasCredential ? "…" : "--", FontSize = 9.5, Foreground = MutedText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+            }
+
+            col.Children.Add(ringBox);
+            col.Children.Add(new TextBlock
+            {
+                Text = p.ShortName,
+                FontSize = 10,
+                FontWeight = FontWeights.Medium,
+                Foreground = p.HasReadings ? SecondaryText : MutedText,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 4, 0, 0)
+            });
+
+            string resetHint = p.Windows.FirstOrDefault()?.ResetsAtUtc is DateTimeOffset rUtc
+                ? $"{NativeAiQuotaService.FormatResetCountdown(rUtc, nowUtc)} 重置"
+                : (p.BalanceText ?? (p.ErrorMessage ?? p.SignInHint));
+            col.ToolTip = $"{p.DisplayName}{(string.IsNullOrWhiteSpace(p.PlanLabel) ? "" : $" ({p.PlanLabel})")}\n{resetHint}\n点击打开用量主页 ↗";
+            _nativeAiQuotaGrid.Children.Add(col);
+        }
     }
 
     private void UpdateHerdrQuotaCard(HerdrQuotaSnapshot snap)
