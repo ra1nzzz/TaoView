@@ -155,6 +155,7 @@ public partial class SettingsWindow : Window
         _services.Extensions.CatalogChanged -= OnExtensionsCatalogChanged;
         _services.IconPacks.ActivePackChanged -= OnIconPackChanged;
         base.OnClosed(e);
+        _ = Task.Run(MemoryCleaner.TrimCurrentProcessWorkingSetSafe);
     }
 
     public void SelectTab(SettingsTab tab)
@@ -266,6 +267,9 @@ public partial class SettingsWindow : Window
             string themeKey = ThemeManager.NormalizeThemeKey(cfg.General.Theme);
             SelectComboByTag(CmbAppTheme, themeKey);
             ApplyThemeVisuals(cfg);
+            string iconStyle = IconRenderStyles.Normalize(cfg.General.IconStyle);
+            SelectComboByTag(CmbIconStyle, iconStyle);
+            UpdateIconStyleHint(iconStyle);
             ChkAutoStart.IsChecked = cfg.General.AutoStart;
             ChkPauseFullscreen.IsChecked = cfg.General.PauseOnFullscreen;
             ChkHideNativeTaskbar.IsChecked = cfg.General.HideNativeTaskbar;
@@ -761,6 +765,27 @@ public partial class SettingsWindow : Window
             string themeKey = ThemeManager.NormalizeThemeKey(rawTheme);
             _services.Config.Update(c => c.General.Theme = themeKey);
         }
+    }
+
+    private void CmbIconStyle_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        if (CmbIconStyle.SelectedItem is ComboBoxItem item && item.Tag is string rawStyle)
+        {
+            string styleKey = IconRenderStyles.Normalize(rawStyle);
+            UpdateIconStyleHint(styleKey);
+            _services.Config.Update(c => c.General.IconStyle = styleKey);
+        }
+    }
+
+    private void UpdateIconStyleHint(string iconStyle)
+    {
+        LblIconStyleHint.Text = IconRenderStyles.Normalize(iconStyle) switch
+        {
+            IconRenderStyles.DarkObsidian => "深色黑曜石：为所有原生与第三方应用统一黑曜石圆角底座与品牌微光，免重启实时生效",
+            IconRenderStyles.NativeBare => "极简无底板：移除方框底座，保留大尺寸清晰剪影与柔和投影",
+            _ => "液态玻璃：经典中性磨砂折光底座，统一所有桌面与 Dock 图标"
+        };
     }
 
     private void ApplyThemeVisuals(TaoViewConfig cfg)
@@ -3035,12 +3060,16 @@ public partial class SettingsWindow : Window
     {
         string name = inst?.Manifest.Name ?? cat?.Name ?? id;
         string version = inst?.Manifest.Version ?? cat?.Version ?? "1.0.0";
-        string author = inst?.Manifest.Author ?? cat?.Author ?? string.Empty;
-        string desc = inst?.Manifest.Description ?? cat?.Description ?? string.Empty;
+        string author = !string.IsNullOrWhiteSpace(inst?.Manifest.Author) ? inst!.Manifest.Author : (cat?.Author ?? string.Empty);
+        string repositoryUrl = !string.IsNullOrWhiteSpace(inst?.Manifest.RepositoryUrl) ? inst!.Manifest.RepositoryUrl : (cat?.RepositoryUrl ?? string.Empty);
+        string license = !string.IsNullOrWhiteSpace(inst?.Manifest.License) ? inst!.Manifest.License : (cat?.License ?? string.Empty);
+        string desc = !string.IsNullOrWhiteSpace(inst?.Manifest.Description) ? inst!.Manifest.Description : (cat?.Description ?? string.Empty);
         bool isInstalled = inst is not null;
         bool isEnabled = inst?.IsEnabled == true;
         bool hasUpdate = inst is not null && cat is not null &&
             UpdateService.CompareSemVer(cat.Version, inst.Manifest.Version) > 0;
+        bool hasValidRepo = Uri.TryCreate(repositoryUrl, UriKind.Absolute, out var repoUri) &&
+            string.Equals(repoUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
 
         var row = new Border
         {
@@ -3054,6 +3083,25 @@ public partial class SettingsWindow : Window
 
         var dp = new DockPanel();
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        if (hasValidRepo)
+        {
+            var repoBtn = new Button
+            {
+                Content = "仓库主页 ↗",
+                Style = (Style)FindResource("TaoGlassButtonStyle"),
+                Padding = new Thickness(10, 5, 10, 5),
+                FontSize = 11.5,
+                Margin = new Thickness(0, 0, 6, 0),
+                ToolTip = repositoryUrl
+            };
+            repoBtn.Click += (_, _) =>
+            {
+                try { Process.Start(new ProcessStartInfo(repositoryUrl) { UseShellExecute = true }); }
+                catch { }
+            };
+            actions.Children.Add(repoBtn);
+        }
 
         if (!isInstalled && cat is not null)
         {
@@ -3146,10 +3194,26 @@ public partial class SettingsWindow : Window
                 Foreground = isEnabled ? MintTextBrush : TextMuted
             }
         });
+        if (!string.IsNullOrWhiteSpace(license))
+        {
+            titleRow.Children.Add(new Border
+            {
+                Background = MutedBadgeBg,
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 1.5, 6, 1.5),
+                Margin = new Thickness(6, 0, 0, 0),
+                Child = new TextBlock
+                {
+                    Text = license,
+                    FontSize = 10,
+                    Foreground = TextMuted
+                }
+            });
+        }
         info.Children.Add(titleRow);
 
         var metaParts = new List<string> { $"v{version}" };
-        if (!string.IsNullOrWhiteSpace(author)) metaParts.Add($"作者 {author}");
+        if (!string.IsNullOrWhiteSpace(author)) metaParts.Add($"原作者 {author}");
         int iconCount = inst?.IconCount ?? cat?.IconCount ?? 0;
         if (iconCount > 0) metaParts.Add($"{iconCount} 枚图标");
         long sizeBytes = inst?.DiskSizeBytes ?? cat?.SizeBytes ?? 0;
@@ -3173,6 +3237,25 @@ public partial class SettingsWindow : Window
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 3, 0, 0)
             });
+        }
+
+        if (hasValidRepo)
+        {
+            var repoLink = new TextBlock
+            {
+                Text = $"开源仓库：{repositoryUrl}",
+                FontSize = 10.5,
+                Foreground = TextMuted,
+                Cursor = Cursors.Hand,
+                Margin = new Thickness(0, 3, 0, 0),
+                ToolTip = $"在浏览器打开 {repositoryUrl}"
+            };
+            repoLink.MouseLeftButtonUp += (_, _) =>
+            {
+                try { Process.Start(new ProcessStartInfo(repositoryUrl) { UseShellExecute = true }); }
+                catch { }
+            };
+            info.Children.Add(repoLink);
         }
 
         if (isInstalled && string.Equals(kind, ExtensionKinds.IconPack, StringComparison.OrdinalIgnoreCase))

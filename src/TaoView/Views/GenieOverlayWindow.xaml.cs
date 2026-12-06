@@ -467,6 +467,23 @@ public partial class GenieOverlayWindow : Window
         {
             try { completedCb(); } catch { }
         }
+
+        // Debounced post-animation working-set trim so transientGenie bitmaps don't linger in RAM
+        ScheduleWorkingSetTrim();
+    }
+
+    private long _lastTrimTickMs;
+
+    private void ScheduleWorkingSetTrim()
+    {
+        long now = Environment.TickCount64;
+        if (now - _lastTrimTickMs < 2500) return;
+        _lastTrimTickMs = now;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(2000).ConfigureAwait(false);
+            MemoryCleaner.TrimCurrentProcessWorkingSetSafe();
+        });
     }
 
     private static double Lerp(double a, double b, double t) => a + (b - a) * t;

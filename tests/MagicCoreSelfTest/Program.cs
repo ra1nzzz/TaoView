@@ -3707,6 +3707,166 @@ finally
         File.Exists(pubExtScriptPath) &&
         File.ReadAllText(extDocPath).Contains("extensions", StringComparison.Ordinal) &&
         File.ReadAllText(pubExtScriptPath).Contains("extensions-catalog.json", StringComparison.Ordinal));
+
+    // ---- Global IconRenderStyles & DarkObsidian / NativeBare Compositing ----
+    Check("IconRenderStyles.Normalize maps LiquidGlass, DarkObsidian, NativeBare & defaults cleanly",
+        IconRenderStyles.Normalize(null) == IconRenderStyles.LiquidGlass &&
+        IconRenderStyles.Normalize("darkobsidian") == IconRenderStyles.DarkObsidian &&
+        IconRenderStyles.Normalize("ios18") == IconRenderStyles.DarkObsidian &&
+        IconRenderStyles.Normalize("nativebare") == IconRenderStyles.NativeBare &&
+        IconRenderStyles.Normalize("unknown") == IconRenderStyles.LiquidGlass &&
+        IconPackService.DefaultIconPackId == "tao-obsidian");
+
+    string styleCfgDir = Path.Combine(Path.GetTempPath(), "taoview_style_cfg_" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var styleCfgSvc = new ConfigService(styleCfgDir);
+        bool defIsGlass = styleCfgSvc.Current.General.IconStyle == IconRenderStyles.LiquidGlass;
+        styleCfgSvc.Update(c => c.General.IconStyle = IconRenderStyles.DarkObsidian);
+        var styleCfgReload = new ConfigService(styleCfgDir);
+        bool darkPersisted = styleCfgReload.Current.General.IconStyle == IconRenderStyles.DarkObsidian;
+        styleCfgReload.Update(c => c.General.IconStyle = IconRenderStyles.NativeBare);
+        var styleCfgBare = new ConfigService(styleCfgDir);
+        bool barePersisted = styleCfgBare.Current.General.IconStyle == IconRenderStyles.NativeBare;
+        Check("ConfigService defaults General.IconStyle=LiquidGlass and persists DarkObsidian/NativeBare",
+            defIsGlass && darkPersisted && barePersisted);
+    }
+    finally
+    {
+        try { if (Directory.Exists(styleCfgDir)) Directory.Delete(styleCfgDir, recursive: true); } catch { }
+    }
+
+    // Create 96x96 dark glyph (center 48x48 dark charcoal, outer transparent) & test all 3 compositor styles
+    byte[] rawPx = new byte[96 * 96 * 4];
+    for (int y = 24; y < 72; y++)
+    {
+        for (int x = 24; x < 72; x++)
+        {
+            int p = (y * 96 + x) * 4;
+            rawPx[p] = 18; rawPx[p + 1] = 18; rawPx[p + 2] = 18; rawPx[p + 3] = 255;
+        }
+    }
+    var rawSrc = System.Windows.Media.Imaging.BitmapSource.Create(
+        96, 96, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, rawPx, 96 * 4);
+    rawSrc.Freeze();
+
+    var compGlass = IconCompositor.Composite(rawSrc, 128, isDock: true, IconRenderStyles.LiquidGlass);
+    var compObsidian = IconCompositor.Composite(rawSrc, 128, isDock: true, IconRenderStyles.DarkObsidian);
+    var compBare = IconCompositor.Composite(rawSrc, 128, isDock: true, IconRenderStyles.NativeBare);
+
+    byte[] obsPx = new byte[128 * 128 * 4];
+    compObsidian.CopyPixels(obsPx, 128 * 4, 0);
+    byte[] barePx = new byte[128 * 128 * 4];
+    compBare.CopyPixels(barePx, 128 * 4, 0);
+
+    // DarkObsidian tile at (20,20) inside squircle is opaque dark obsidian (alpha >= 220); NativeBare outer corner (10,10) has alpha == 0
+    byte obsTileAlpha = obsPx[(20 * 128 + 20) * 4 + 3];
+    byte bareCornerAlpha = barePx[(10 * 128 + 10) * 4 + 3];
+    Check("IconCompositor renders distinct frozen outputs for LiquidGlass, DarkObsidian & NativeBare",
+        compGlass.IsFrozen && compObsidian.IsFrozen && compBare.IsFrozen &&
+        obsTileAlpha >= 220 && bareCornerAlpha == 0 &&
+        settingsXaml.Contains("x:Name=\"CmbIconStyle\"", StringComparison.Ordinal));
+}
+
+// ==================== 38. AnalyticSpring1D, Analytical Dock Fisheye & Ray-lea/Argus Extension ====================
+{
+    // 38.1 AnalyticSpring1D: underdamped, critically damped, overdamped convergence + interruptible retarget + Reduce Motion
+    var springCrit = TaoView.Controls.Motion.AnalyticSpring1D.Normalized(0.0);
+    springCrit.Retarget(1.0);
+    for (int i = 0; i < 60 && !springCrit.IsSettled; i++)
+        springCrit.Step(TaoView.Controls.Motion.TaoMotion.SpringDockAutoHide, 1.0 / 60.0);
+
+    var springUnder = TaoView.Controls.Motion.AnalyticSpring1D.Normalized(0.0);
+    springUnder.Retarget(1.0);
+    for (int i = 0; i < 12; i++)
+        springUnder.Step(TaoView.Controls.Motion.TaoMotion.SpringDockEnvelope, 1.0 / 60.0);
+    double midVel = springUnder.Vel;
+    springUnder.Retarget(0.0); // mid-flight reversal must preserve non-zero velocity
+    bool preservedVel = Math.Abs(springUnder.Vel - midVel) < 1e-9 && !springUnder.IsSettled;
+    for (int i = 0; i < 90 && !springUnder.IsSettled; i++)
+        springUnder.Step(TaoView.Controls.Motion.TaoMotion.SpringDockEnvelope, 1.0 / 60.0);
+
+    var springOver = TaoView.Controls.Motion.AnalyticSpring1D.Normalized(0.0);
+    springOver.Retarget(1.0);
+    var overSpec = new TaoView.Controls.Motion.SpringSpec(0.35, -0.20);
+    for (int i = 0; i < 120 && !springOver.IsSettled; i++)
+        springOver.Step(overSpec, 1.0 / 60.0);
+
+    var springRm = TaoView.Controls.Motion.AnalyticSpring1D.Normalized(0.0);
+    springRm.SetTargetWithMotion(1.0, motionEnabled: false);
+
+    Check("AnalyticSpring1D converges cleanly across all damping regimes and preserves velocity on retarget",
+        springCrit.IsSettled && Math.Abs(springCrit.Pos - 1.0) < 1e-6 &&
+        preservedVel && springUnder.IsSettled && Math.Abs(springUnder.Pos - 0.0) < 1e-6 &&
+        springOver.IsSettled && Math.Abs(springOver.Pos - 1.0) < 1e-6 &&
+        springRm.IsSettled && Math.Abs(springRm.Pos - 1.0) < 1e-6);
+
+    // 38.2 Dock analytical integral fisheye math & 2-hop bounce
+    double dZero = TaoView.Views.DockWindow.FisheyeDisplacementKernel(0.0, 140.0);
+    double dPosR = TaoView.Views.DockWindow.FisheyeDisplacementKernel(140.0, 140.0);
+    double dNegR = TaoView.Views.DockWindow.FisheyeDisplacementKernel(-140.0, 140.0);
+    bool monotonicOk = true;
+    double prevX = double.NegativeInfinity;
+    for (int slot = 0; slot < 10; slot++)
+    {
+        double u0 = slot * 52.0;
+        double u1 = u0 + 52.0;
+        double x0 = TaoView.Views.DockWindow.FisheyeMapX(u0, 234.0, 1.0, 0.30, 137.8);
+        double x1 = TaoView.Views.DockWindow.FisheyeMapX(u1, 234.0, 1.0, 0.30, 137.8);
+        if (x1 <= x0 || x0 < prevX - 1e-9) monotonicOk = false;
+        prevX = x1;
+    }
+    double bounceHop1 = TaoView.Views.DockWindow.EvaluateLaunchBounceOffsetY(0.17);
+    double bounceHop2 = TaoView.Views.DockWindow.EvaluateLaunchBounceOffsetY(0.46);
+    double bounceEnd = TaoView.Views.DockWindow.EvaluateLaunchBounceOffsetY(0.60);
+    Check("DockWindow analytical fisheye has zero slip, zero far drift, monotonic slots & 2-hop bounce",
+        Math.Abs(dZero) < 1e-9 &&
+        Math.Abs(dPosR - 70.0) < 1e-6 &&
+        Math.Abs(dNegR + 70.0) < 1e-6 &&
+        monotonicOk &&
+        bounceHop1 < -10.0 && bounceHop2 < -3.0 && Math.Abs(bounceEnd) < 1e-9);
+
+    // 38.3 Curated Ray-lea/Argus extension metadata & upstream asset selection
+    var curated = ExtensionManagerService.CreateBuiltInCuratedCatalog();
+    var argus = curated.FirstOrDefault(e => e.Id == "argus-taskmgr");
+    const string fakeArgusRelease = """
+        {
+          "tag_name": "v0.7.0",
+          "assets": [
+            { "name": "Argus_0.7.0_arm64.exe", "size": 31000000, "browser_download_url": "https://github.com/Ray-lea/Argus/releases/download/v0.7.0/Argus_0.7.0_arm64.exe", "url": "https://api.github.com/repos/Ray-lea/Argus/releases/assets/1" },
+            { "name": "Argus_0.7.0_x64-setup.exe", "size": 25000000, "browser_download_url": "https://github.com/Ray-lea/Argus/releases/download/v0.7.0/Argus_0.7.0_x64-setup.exe", "url": "https://api.github.com/repos/Ray-lea/Argus/releases/assets/2" },
+            { "name": "Argus_0.7.0_x64.exe", "size": 32303104, "browser_download_url": "https://github.com/Ray-lea/Argus/releases/download/v0.7.0/Argus_0.7.0_x64.exe", "url": "https://api.github.com/repos/Ray-lea/Argus/releases/assets/3" }
+          ]
+        }
+        """;
+    var argusSums = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Argus_0.7.0_x64.exe"] = "aab5684c060dbc1b5c0b484f1f2ffd3f479a34a2e5abd0d725035f9f32ccd4a6"
+    };
+    bool parsedArgus = ExtensionManagerService.TryParseUpstreamReleaseAsset(
+        fakeArgusRelease,
+        "Argus_*_x64.exe",
+        argusSums,
+        out string argVer,
+        out string argAsset,
+        out string argDl,
+        out string? argApi,
+        out long argSz,
+        out string argSha);
+
+    Check("Argus extension preserves Ray-lea attribution, AGPL-3.0 license & selects portable x64 asset",
+        argus is not null &&
+        argus.Author == "Ray-lea" &&
+        argus.RepositoryUrl == "https://github.com/Ray-lea/Argus" &&
+        argus.License == "AGPL-3.0" &&
+        argus.Capabilities.Contains(ExtensionCapabilities.TaskManager) &&
+        parsedArgus &&
+        argVer == "0.7.0" &&
+        argAsset == "Argus_0.7.0_x64.exe" &&
+        argDl.EndsWith("/Argus_0.7.0_x64.exe", StringComparison.Ordinal) &&
+        argApi == "/repos/Ray-lea/Argus/releases/assets/3" &&
+        argSz == 32303104 &&
+        argSha == "aab5684c060dbc1b5c0b484f1f2ffd3f479a34a2e5abd0d725035f9f32ccd4a6");
 }
 
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");

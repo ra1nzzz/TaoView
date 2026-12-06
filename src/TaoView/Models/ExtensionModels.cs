@@ -24,6 +24,8 @@ public sealed class ExtensionManifest
     public string Name { get; set; } = string.Empty;
     public string Version { get; set; } = "1.0.0";
     public string Author { get; set; } = string.Empty;
+    public string RepositoryUrl { get; set; } = string.Empty;
+    public string License { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string MinAppVersion { get; set; } = "2.4.14";
     public string Arch { get; set; } = "any";
@@ -71,6 +73,8 @@ public sealed class ExtensionCatalogItem
     public string Name { get; set; } = string.Empty;
     public string Version { get; set; } = "1.0.0";
     public string Author { get; set; } = string.Empty;
+    public string RepositoryUrl { get; set; } = string.Empty;
+    public string License { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string MinAppVersion { get; set; } = "2.4.14";
     public string Arch { get; set; } = "any";
@@ -79,6 +83,10 @@ public sealed class ExtensionCatalogItem
     public long SizeBytes { get; set; }
     public string Sha256 { get; set; } = string.Empty;
     public int IconCount { get; set; }
+    public string SourceRepository { get; set; } = string.Empty;
+    public string AssetPattern { get; set; } = string.Empty;
+    public string InstallFormat { get; set; } = "zip";
+    public string TargetExecutableName { get; set; } = string.Empty;
 
     [JsonIgnore]
     public string? DownloadUrl { get; set; }

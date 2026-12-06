@@ -10,8 +10,10 @@ public sealed class SystemMonitorService : ISystemMonitorService, IDisposable
     private readonly ISystemMetricsCollector _collector;
     private readonly IWindowEnumerator _windowEnumerator;
     private readonly Func<string, string?, bool>? _capabilityLauncher;
+    private readonly Func<bool>? _isFullscreenProvider;
     private readonly System.Threading.Timer _timer;
     private int _polling;
+    private int _fullscreenSkipCounter;
     private int _memCleaning;
     private int _diskCleaning;
 
@@ -22,12 +24,14 @@ public sealed class SystemMonitorService : ISystemMonitorService, IDisposable
         IConfigService config,
         ISystemMetricsCollector collector,
         IWindowEnumerator windowEnumerator,
-        Func<string, string?, bool>? capabilityLauncher = null)
+        Func<string, string?, bool>? capabilityLauncher = null,
+        Func<bool>? isFullscreenProvider = null)
     {
         _config = config;
         _collector = collector;
         _windowEnumerator = windowEnumerator;
         _capabilityLauncher = capabilityLauncher;
+        _isFullscreenProvider = isFullscreenProvider;
         _timer = new System.Threading.Timer(_ => PollSafe(), null, 300, 1500);
     }
 
@@ -169,6 +173,10 @@ public sealed class SystemMonitorService : ISystemMonitorService, IDisposable
 
     private void PollSafe()
     {
+        // Adaptive fullscreen backoff: skip 2/3 ticks (~4.5s cadence) while a fullscreen game/video is active
+        if (_isFullscreenProvider?.Invoke() == true && (Interlocked.Increment(ref _fullscreenSkipCounter) % 3) != 0)
+            return;
+
         if (Interlocked.Exchange(ref _polling, 1) == 1) return;
         try
         {

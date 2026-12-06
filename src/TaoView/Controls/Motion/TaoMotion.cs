@@ -30,6 +30,149 @@ public enum TaoDuration
 }
 
 /// <summary>
+/// Closed-form damped harmonic oscillator specification (calibrated to WWDC25 Liquid Glass springs).
+/// </summary>
+public readonly record struct SpringSpec(double DurationSeconds, double Bounce)
+{
+    public double Omega => DurationSeconds > 1e-6 ? (2.0 * Math.PI / DurationSeconds) : 0.0;
+
+    public double Zeta => Bounce >= 0.0
+        ? Math.Max(0.05, 1.0 - Bounce)
+        : 1.0 / Math.Max(0.05, 1.0 + Bounce);
+
+    public (double NextPos, double NextVel) Sample(double pos, double vel, double target, double dt)
+    {
+        if (DurationSeconds <= 1e-6) return (target, 0.0);
+        if (dt <= 0.0) return (pos, vel);
+
+        double w = Omega;
+        double zeta = Zeta;
+        double x0 = pos - target;
+        double x, v;
+
+        if (Math.Abs(zeta - 1.0) < 1e-4)
+        {
+            double e = Math.Exp(-w * dt);
+            double c = vel + w * x0;
+            x = (x0 + c * dt) * e;
+            v = (vel - w * c * dt) * e;
+        }
+        else if (zeta < 1.0)
+        {
+            double wd = w * Math.Sqrt(1.0 - zeta * zeta);
+            double e = Math.Exp(-zeta * w * dt);
+            double b = (vel + zeta * w * x0) / wd;
+            double cos = Math.Cos(wd * dt);
+            double sin = Math.Sin(wd * dt);
+            x = e * (x0 * cos + b * sin);
+            v = e * ((b * wd - x0 * zeta * w) * cos - (x0 * wd + b * zeta * w) * sin);
+        }
+        else
+        {
+            double s = Math.Sqrt(zeta * zeta - 1.0);
+            double r1 = -w * (zeta - s);
+            double r2 = -w * (zeta + s);
+            double c2 = (vel - r1 * x0) / (r2 - r1);
+            double c1 = x0 - c2;
+            double e1 = Math.Exp(r1 * dt);
+            double e2 = Math.Exp(r2 * dt);
+            x = c1 * e1 + c2 * e2;
+            v = c1 * r1 * e1 + c2 * r2 * e2;
+        }
+
+        return (target + x, v);
+    }
+}
+
+/// <summary>
+/// Interruptible 1D analytical spring state preserving velocity on mid-flight retargeting
+/// and settling cleanly to exact target with zero idle CPU wakeups.
+/// </summary>
+public struct AnalyticSpring1D
+{
+    public double Pos { get; private set; }
+    public double Vel { get; private set; }
+    public double Target { get; private set; }
+    public bool IsSettled { get; private set; }
+    public double PosEps { get; }
+    public double VelEps { get; }
+
+    private AnalyticSpring1D(double value, double posEps, double velEps)
+    {
+        Pos = value;
+        Vel = 0.0;
+        Target = value;
+        IsSettled = true;
+        PosEps = posEps;
+        VelEps = velEps;
+    }
+
+    public static AnalyticSpring1D Create(double value, double posEps = 0.05, double velEps = 0.5) =>
+        new(value, posEps, velEps);
+
+    public static AnalyticSpring1D Normalized(double value) =>
+        new(value, 0.0015, 0.015);
+
+    public void Snap(double value)
+    {
+        Pos = value;
+        Vel = 0.0;
+        Target = value;
+        IsSettled = true;
+    }
+
+    public void Retarget(double target)
+    {
+        Target = target;
+        if (Math.Abs(Pos - target) > PosEps || Math.Abs(Vel) > VelEps)
+        {
+            IsSettled = false;
+        }
+        else
+        {
+            Pos = target;
+            Vel = 0.0;
+            IsSettled = true;
+        }
+    }
+
+    public bool Step(SpringSpec spring, double dt)
+    {
+        if (IsSettled || dt <= 0.0) return false;
+        var (nextPos, nextVel) = spring.Sample(Pos, Vel, Target, dt);
+        if (Math.Abs(nextPos - Target) <= PosEps && Math.Abs(nextVel) <= VelEps)
+        {
+            Pos = Target;
+            Vel = 0.0;
+            IsSettled = true;
+        }
+        else
+        {
+            Pos = nextPos;
+            Vel = nextVel;
+        }
+        return true;
+    }
+
+    public void SetTargetWithMotion(double target, bool motionEnabled)
+    {
+        if (!motionEnabled) Snap(target);
+        else Retarget(target);
+    }
+
+    public bool StepWithMotion(SpringSpec spring, double dt, bool motionEnabled)
+    {
+        if (!motionEnabled)
+        {
+            bool changed = !IsSettled || Math.Abs(Pos - Target) > 0.0 || Vel != 0.0;
+            Snap(Target);
+            return changed;
+        }
+        return Step(spring, dt);
+    }
+}
+
+/// <summary>
 /// Unified Apple-grade GPU-composited motion &amp; micro-interaction kernel for TaoView (#258 / Wave 4 Round 2 hardened):
 /// - Thread-safe Reduce Motion caching (_cachedMotionEnabled) so ThreadPool callers never allocate implicit Dispatchers.
 /// - Single source of truth for duration tokens (120/190/260/420ms) and frozen easing curves.
@@ -160,6 +303,15 @@ public static class TaoMotion
     public static IEasingFunction EaseOut => FrozenEaseOut;
     public static IEasingFunction EaseIn => FrozenEaseIn;
     public static IEasingFunction SpringSoft => FrozenSpringSoft;
+
+    // WWDC25 calibrated analytic spring presets (aligned with macOS 27 / WindowsEx)
+    public static readonly SpringSpec SpringDockEnvelope = new(0.16, 0.05);
+    public static readonly SpringSpec SpringDockAutoHide = new(0.26, 0.0);
+    public static readonly SpringSpec SpringDockTooltipGlide = new(0.14, 0.0);
+    public static readonly SpringSpec SpringPanelPop = new(0.20, 0.08);
+    public static readonly SpringSpec SpringPressDown = new(0.10, 0.0);
+    public static readonly SpringSpec SpringPressRelease = new(0.090, 0.0);
+    public const int ReduceMotionFadeMs = 75;
 
     private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)
     {
@@ -437,9 +589,9 @@ public static class TaoMotion
             return;
         }
 
-        var dur = TimeSpan.FromMilliseconds(160);
-        var animX = new DoubleAnimation(1.0, dur) { EasingFunction = SpringSoft };
-        var animY = new DoubleAnimation(1.0, dur) { EasingFunction = SpringSoft };
+        var dur = TimeSpan.FromMilliseconds(145);
+        var animX = new DoubleAnimation(1.0, dur) { EasingFunction = EaseOut };
+        var animY = new DoubleAnimation(1.0, dur) { EasingFunction = EaseOut };
         animX.Completed += (_, _) =>
         {
             if (!IsTokenCurrent(el, PressTokenProperty, tok)) return;
@@ -1779,6 +1931,37 @@ public static class TaoMotion
             else
                 surface.Dispatcher.BeginInvoke(Apply);
         }
+    }
+
+    /// <summary>
+    /// Container-Leads-Content subtle fade-in (18ms compact menu / 32ms panel lead delay, 110ms critically damped settle).
+    /// Instantly settles under Reduce Motion.
+    /// </summary>
+    public static void AnimateContainerContentFadeIn(UIElement content, bool compactMenu = false)
+    {
+        if (!IsMotionEnabled)
+        {
+            content.BeginAnimation(UIElement.OpacityProperty, null);
+            content.Opacity = 1.0;
+            return;
+        }
+
+        int tok = NextToken(content, OpacityTokenProperty);
+        content.BeginAnimation(UIElement.OpacityProperty, null);
+        content.Opacity = 0.0;
+
+        var fade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(110))
+        {
+            BeginTime = TimeSpan.FromMilliseconds(compactMenu ? 18 : 32),
+            EasingFunction = EaseOut
+        };
+        fade.Completed += (_, _) =>
+        {
+            if (!IsTokenCurrent(content, OpacityTokenProperty, tok)) return;
+            content.BeginAnimation(UIElement.OpacityProperty, null);
+            content.Opacity = 1.0;
+        };
+        content.BeginAnimation(UIElement.OpacityProperty, fade, HandoffBehavior.SnapshotAndReplace);
     }
 
     #endregion

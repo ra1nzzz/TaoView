@@ -275,6 +275,20 @@ public static class MemoryCleaner
         }
     }
 
+    /// <summary>
+    /// Lightweight self-process working-set trim (borrowed from WindowsEx's trim_process_working_set).
+    /// Releases cold startup/shader/bitmap pages back to the OS standby list with zero GC pause.
+    /// </summary>
+    public static void TrimCurrentProcessWorkingSetSafe()
+    {
+        try
+        {
+            using var cur = Process.GetCurrentProcess();
+            EmptyWorkingSet(cur.Handle);
+        }
+        catch { }
+    }
+
     private static (ulong UsedBytes, ulong AvailBytes, ulong TotalBytes) SampleMemoryBytes()
     {
         var ms = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };

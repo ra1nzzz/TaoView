@@ -125,10 +125,29 @@ public sealed class LocalApiSettings
     public int Port { get; set; } = 29760;
 }
 
+public static class IconRenderStyles
+{
+    public const string LiquidGlass = "LiquidGlass";
+    public const string DarkObsidian = "DarkObsidian";
+    public const string NativeBare = "NativeBare";
+
+    public static string Normalize(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return LiquidGlass;
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "darkobsidian" or "obsidian" or "dark" or "ios18" => DarkObsidian,
+            "nativebare" or "native" or "bare" or "minimal" => NativeBare,
+            _ => LiquidGlass
+        };
+    }
+}
+
 public sealed class GeneralSettings
 {
     public bool AutoStart { get; set; } = false;
     public string Theme { get; set; } = "MagicTheme";
+    public string IconStyle { get; set; } = IconRenderStyles.LiquidGlass;
     public double GlassOpacity { get; set; } = 0.72;
     public double GlassCornerRadius { get; set; } = 20;
     public string AccentColor { get; set; } = "#3D7FFF";

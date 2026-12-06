@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using TaoView.Controls;
+using TaoView.Controls.Motion;
 using TaoView.Models;
 using TaoView.Native;
 using Brush = System.Windows.Media.Brush;
@@ -45,6 +47,12 @@ public partial class DockPreviewWindow : Window
     }
 
     private readonly List<ThumbBinding> _bindings = new();
+    private readonly Stopwatch _glideClock = Stopwatch.StartNew();
+    private AnalyticSpring1D _glideXSpring = AnalyticSpring1D.Create(0.0, posEps: 0.25, velEps: 2.0);
+    private bool _isGliding;
+    private bool _hasLastRenderTime;
+    private TimeSpan _lastRenderTime;
+    private double _lastTickSec;
     private string _currentSlotKey = string.Empty;
     private bool _needsThumbUpdate;
 
@@ -94,6 +102,7 @@ public partial class DockPreviewWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        StopGlideLoop();
         UnregisterAllThumbnails();
         base.OnClosed(e);
     }
@@ -106,6 +115,7 @@ public partial class DockPreviewWindow : Window
             return;
         }
 
+        bool wasVisible = IsVisible;
         var visibleWindows = windows.Take(5).ToList();
         bool sameSet = string.Equals(_currentSlotKey, slotKey, StringComparison.Ordinal) &&
                        _bindings.Count == visibleWindows.Count &&
@@ -123,14 +133,28 @@ public partial class DockPreviewWindow : Window
         double targetLeft = iconScreenDip.Left + (iconScreenDip.Width - contentW) * 0.5;
         double minLeft = workAreaDip.Left + 8;
         double maxLeft = Math.Max(minLeft, workAreaDip.Right - contentW - 8);
-        Left = Math.Clamp(targetLeft, minLeft, maxLeft);
+        double clampedLeft = Math.Clamp(targetLeft, minLeft, maxLeft);
 
         double targetTop = Math.Max(workAreaDip.Top + 8, iconScreenDip.Top - contentH - 12);
         Top = targetTop;
 
-        if (!IsVisible)
+        if (!wasVisible || !TaoMotion.IsMotionEnabled)
+        {
+            StopGlideLoop();
+            _glideXSpring.Snap(clampedLeft);
+            Left = clampedLeft;
+        }
+        else
+        {
+            _glideXSpring.Retarget(clampedLeft);
+            if (!_glideXSpring.IsSettled)
+                StartGlideLoop();
+        }
+
+        if (!wasVisible)
         {
             Show();
+            TaoMotion.AnimateContainerContentFadeIn(CardsPanel, compactMenu: true);
         }
         _needsThumbUpdate = true;
         Dispatcher.BeginInvoke(RegisterAndLayoutThumbnails, DispatcherPriority.Loaded);
@@ -138,12 +162,65 @@ public partial class DockPreviewWindow : Window
 
     public void HidePreview()
     {
+        StopGlideLoop();
         IsPointerInside = false;
         _currentSlotKey = string.Empty;
         UnregisterAllThumbnails();
         if (IsVisible)
         {
             Hide();
+        }
+    }
+
+    private void StartGlideLoop()
+    {
+        if (_isGliding) return;
+        _isGliding = true;
+        _hasLastRenderTime = false;
+        _lastTickSec = _glideClock.Elapsed.TotalSeconds;
+        CompositionTarget.Rendering += OnGlideRendering;
+    }
+
+    private void StopGlideLoop()
+    {
+        if (!_isGliding) return;
+        _isGliding = false;
+        _hasLastRenderTime = false;
+        CompositionTarget.Rendering -= OnGlideRendering;
+    }
+
+    private void OnGlideRendering(object? sender, EventArgs e)
+    {
+        if (!_isGliding || !IsVisible)
+        {
+            StopGlideLoop();
+            return;
+        }
+
+        double now = _glideClock.Elapsed.TotalSeconds;
+        double dt;
+        if (e is RenderingEventArgs re)
+        {
+            dt = _hasLastRenderTime ? (re.RenderingTime - _lastRenderTime).TotalSeconds : (now - _lastTickSec);
+            if (dt <= 0.0 || dt > 0.1) dt = now - _lastTickSec;
+            _lastRenderTime = re.RenderingTime;
+            _hasLastRenderTime = true;
+        }
+        else
+        {
+            dt = now - _lastTickSec;
+        }
+        dt = Math.Clamp(dt, 0.001, 0.05);
+        _lastTickSec = now;
+
+        if (_glideXSpring.Step(TaoMotion.SpringDockTooltipGlide, dt))
+        {
+            Left = _glideXSpring.Pos;
+        }
+        if (_glideXSpring.IsSettled)
+        {
+            Left = _glideXSpring.Pos;
+            StopGlideLoop();
         }
     }
 

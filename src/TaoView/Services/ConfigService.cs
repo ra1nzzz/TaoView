@@ -278,6 +278,13 @@ public sealed class ConfigService : IConfigService
             appendedNewDefaults = true;
         }
 
+        string normalizedIconStyle = IconRenderStyles.Normalize(cfg.General.IconStyle);
+        if (!string.Equals(cfg.General.IconStyle, normalizedIconStyle, StringComparison.Ordinal))
+        {
+            cfg.General.IconStyle = normalizedIconStyle;
+            appendedNewDefaults = true;
+        }
+
         if (string.IsNullOrWhiteSpace(cfg.General.AccentColor))
             cfg.General.AccentColor = "#3D7FFF";
 

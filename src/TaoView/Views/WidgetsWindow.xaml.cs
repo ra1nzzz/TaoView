@@ -2524,7 +2524,24 @@ public partial class WidgetsWindow : Window
 
         // Upper: CPU
         var cpuStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        cpuStack.Children.Add(new TextBlock { Text = "CPU", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
+        var cpuHeader = new DockPanel();
+        var taskMgrLaunch = new Border
+        {
+            Background = Brushes.Transparent,
+            Padding = new Thickness(4, 1, 0, 1),
+            Cursor = Cursors.Hand,
+            ToolTip = "打开任务管理器（已启用 Argus 时优先启动 Argus）",
+            Child = new MorphIcon { IconName = "ExternalLink", IconSize = 11, Foreground = MutedText }
+        };
+        taskMgrLaunch.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            _services.SystemMonitor.OpenSystemControl("taskmgr");
+        };
+        DockPanel.SetDock(taskMgrLaunch, Dock.Right);
+        cpuHeader.Children.Add(taskMgrLaunch);
+        cpuHeader.Children.Add(new TextBlock { Text = "CPU", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
+        cpuStack.Children.Add(cpuHeader);
 
         var cpuRow1 = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
         _cpuPctText = new TextBlock { Text = "0%", FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };

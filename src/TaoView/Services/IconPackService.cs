@@ -25,7 +25,7 @@ public interface IIconPackService
 
 public sealed class IconPackService : IIconPackService, IDisposable
 {
-    public const string DefaultIconPackId = "gemini-glass";
+    public const string DefaultIconPackId = "tao-obsidian";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -95,6 +95,9 @@ public sealed class IconPackService : IIconPackService, IDisposable
 
     private void RecompileActivePack(bool notify)
     {
+        string iconStyle = IconRenderStyles.Normalize(_config.Current.General.IconStyle);
+        IconCompositor.SetActiveStyle(iconStyle);
+
         var cfg = _config.Current.Extensions ?? new ExtensionsSettings();
         InstalledExtensionInfo? active = cfg.IconPackEnabled && !string.IsNullOrWhiteSpace(cfg.ActiveIconPackId)
             ? _extensions.Installed.FirstOrDefault(e =>
@@ -104,8 +107,8 @@ public sealed class IconPackService : IIconPackService, IDisposable
             : null;
 
         string stateKey = active is null
-            ? "NONE"
-            : $"{active.Manifest.Id}|{active.Manifest.Version}|{active.InstallDirectory}";
+            ? $"{iconStyle}|NONE"
+            : $"{iconStyle}|{active.Manifest.Id}|{active.Manifest.Version}|{active.InstallDirectory}";
 
         bool changed;
         lock (_compileLock)

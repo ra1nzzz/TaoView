@@ -233,6 +233,19 @@
                                                    FontSize="11"
                                                    Foreground="#8CFFFFFF"
                                                    Margin="130,3,0,10" />
+                                        <DockPanel Margin="0,2,0,2">
+                                            <TextBlock Text="图标风格" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <ComboBox x:Name="CmbIconStyle" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbIconStyle_SelectionChanged">
+                                                <ComboBoxItem Content="液态玻璃底座（默认 · 磨砂折光）" Tag="LiquidGlass" />
+                                                <ComboBoxItem Content="深色黑曜石底座（iOS 18 深色风 · 推荐）" Tag="DarkObsidian" />
+                                                <ComboBoxItem Content="极简无底板（原生大尺寸剪影）" Tag="NativeBare" />
+                                            </ComboBox>
+                                        </DockPanel>
+                                        <TextBlock x:Name="LblIconStyleHint"
+                                                   Text="全局作用于所有本机与第三方应用图标（可与图标包叠加或独立使用）"
+                                                   FontSize="11"
+                                                   Foreground="#8CFFFFFF"
+                                                   Margin="130,3,0,10" />
                                         <DockPanel Margin="0,4">
                                             <TextBlock x:Name="LblGlassOpacity" DockPanel.Dock="Right" Text="72%" Width="44" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
                                             <TextBlock Text="玻璃不透明度" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
@@ -893,7 +906,7 @@
                                             <Button DockPanel.Dock="Right" Content="加速通道设置" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="11.5" Click="OpenNotesRouteSettings_Click" />
                                             <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                                                 <TextBlock Text="扩展中心（按需下载 · 本地直装）" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
-                                                <TextBlock Text="图标包与原生扩展工具默认不随安装包携带，启用时从 ra1nzzz/TaoView-RC 校验下载（复用便签 GitHub 加速通道）" FontSize="11.5" Foreground="#8CFFFFFF" TextWrapping="Wrap" Margin="0,3,0,0" />
+                                                <TextBlock Text="图标包与原生扩展工具默认不随安装包携带，启用时从 ra1nzzz/TaoView-RC 或已标注的开源上游仓库（如 Ray-lea/Argus）校验下载，全程复用便签 GitHub 加速通道" FontSize="11.5" Foreground="#8CFFFFFF" TextWrapping="Wrap" Margin="0,3,0,0" />
                                             </StackPanel>
                                         </DockPanel>
                                         <TextBlock x:Name="LblExtensionsRouteInfo" Text="当前加速策略：自动择优（默认优先）" FontSize="11.5" Foreground="#B3FFFFFF" Margin="0,2,0,10" />
@@ -956,7 +969,7 @@
 
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                             <TextBlock Text="TAOVIEW" FontSize="22" FontWeight="Bold" Foreground="#FFFFFFFF" />
-                                            <TextBlock x:Name="AboutVersionText" Text="版本 2.4.14" FontSize="12.5" Foreground="#B3FFFFFF" Margin="0,4,0,0" />
+                                            <TextBlock x:Name="AboutVersionText" Text="版本 2.4.15" FontSize="12.5" Foreground="#B3FFFFFF" Margin="0,4,0,0" />
                                             <TextBlock Text="原生 Windows 11 轻量桌面套件"
                                                        FontSize="12" Foreground="#73FFFFFF" Margin="0,6,0,0" />
                                         </StackPanel>

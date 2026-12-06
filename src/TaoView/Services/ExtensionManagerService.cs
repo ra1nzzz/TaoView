@@ -70,8 +70,33 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
         ExtensionsDirectory = Path.Combine(_config.DataDirectory, "extensions");
         Directory.CreateDirectory(ExtensionsDirectory);
         _config.ConfigChanged += OnConfigChanged;
+        _catalog = CreateBuiltInCuratedCatalog().ToImmutableArray();
         ReloadInstalled();
     }
+
+    internal static List<ExtensionCatalogItem> CreateBuiltInCuratedCatalog() => new()
+    {
+        new ExtensionCatalogItem
+        {
+            Id = "argus-taskmgr",
+            Kind = ExtensionKinds.NativeTool,
+            Name = "Argus 现代任务管理器",
+            Version = "0.7.0",
+            Author = "Ray-lea",
+            RepositoryUrl = "https://github.com/Ray-lea/Argus",
+            License = "AGPL-3.0",
+            SourceRepository = "Ray-lea/Argus",
+            AssetPattern = "Argus_*_x64.exe",
+            InstallFormat = "portable-exe",
+            TargetExecutableName = "Argus.exe",
+            Description = "由 Ray-lea 开源的 Rust + GPUI 原生现代 Windows 任务管理器（AGPL-3.0）。启用后点击顶栏系统状态或桌面 CPU/GPU 卡片将自动启动 Argus，未安装或停用时自动回退系统任务管理器。",
+            MinAppVersion = "2.4.14",
+            Arch = "win-x64",
+            Capabilities = new List<string> { ExtensionCapabilities.TaskManager },
+            AssetName = "Argus_0.7.0_x64.exe",
+            SizeBytes = 32_303_104
+        }
+    };
 
     private void OnConfigChanged(TaoViewConfig _)
     {
@@ -162,31 +187,44 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
 
             string apiPath = $"/repos/{AppVersionInfo.DefaultRepository}/releases/tags/{ExtensionsReleaseTag}";
             var apiRes = await _gitHub.GetPublicApiJsonAsync(_config.Current.NotesSync, apiPath, ct).ConfigureAwait(false);
-            if (!apiRes.Ok)
-            {
-                string msg = apiRes.StatusCode == HttpStatusCode.NotFound
-                    ? "发布仓库尚未创建扩展目录（extensions）"
-                    : (apiRes.Error ?? $"获取扩展目录失败 (HTTP {(int)apiRes.StatusCode})");
-                PublishStatus(new ExtensionStatusSnapshot(ExtensionOperationState.Error, msg, 0.0, RouteDisplayName: apiRes.RouteDisplayName, UpdatedAtUtc: DateTimeOffset.UtcNow));
-                return _catalog;
-            }
-
-            var (catalogAssetUrl, catalogApiPath, sumsAssetUrl, sumsApiPath) = ExtractCatalogAndChecksumUrls(apiRes.Body);
-            string? catalogJson = null;
-            if (!string.IsNullOrWhiteSpace(catalogAssetUrl))
-            {
-                var catRes = await _gitHub.GetPublicTextAssetAsync(_config.Current.NotesSync, catalogAssetUrl, catalogApiPath, ct: ct).ConfigureAwait(false);
-                if (catRes.Ok) catalogJson = catRes.Body;
-            }
-
             var checksumsMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (!string.IsNullOrWhiteSpace(sumsAssetUrl))
+            var parsed = new List<ExtensionCatalogItem>();
+
+            if (apiRes.Ok)
             {
-                var sumRes = await _gitHub.GetPublicTextAssetAsync(_config.Current.NotesSync, sumsAssetUrl, sumsApiPath, maxBytes: 512 * 1024, ct: ct).ConfigureAwait(false);
-                if (sumRes.Ok) checksumsMap = ParseSha256Sums(sumRes.Body);
+                var (catalogAssetUrl, catalogApiPath, sumsAssetUrl, sumsApiPath) = ExtractCatalogAndChecksumUrls(apiRes.Body);
+                string? catalogJson = null;
+                if (!string.IsNullOrWhiteSpace(catalogAssetUrl))
+                {
+                    var catRes = await _gitHub.GetPublicTextAssetAsync(_config.Current.NotesSync, catalogAssetUrl, catalogApiPath, ct: ct).ConfigureAwait(false);
+                    if (catRes.Ok) catalogJson = catRes.Body;
+                }
+
+                if (!string.IsNullOrWhiteSpace(sumsAssetUrl))
+                {
+                    var sumRes = await _gitHub.GetPublicTextAssetAsync(_config.Current.NotesSync, sumsAssetUrl, sumsApiPath, maxBytes: 512 * 1024, ct: ct).ConfigureAwait(false);
+                    if (sumRes.Ok) checksumsMap = ParseSha256Sums(sumRes.Body);
+                }
+
+                parsed = ParseReleaseAndCatalog(apiRes.Body, catalogJson, checksumsMap);
             }
 
-            var parsed = ParseReleaseAndCatalog(apiRes.Body, catalogJson, checksumsMap);
+            foreach (var curated in CreateBuiltInCuratedCatalog())
+            {
+                if (!parsed.Any(p => p.Id.Equals(curated.Id, StringComparison.OrdinalIgnoreCase)))
+                    parsed.Add(curated);
+            }
+
+            for (int i = 0; i < parsed.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(parsed[i].SourceRepository))
+                {
+                    var resolved = await ResolveUpstreamCatalogItemAsync(parsed[i], ct).ConfigureAwait(false);
+                    if (resolved.Item is not null)
+                        parsed[i] = resolved.Item;
+                }
+            }
+
             lock (_stateLock)
             {
                 _releaseChecksums = checksumsMap;
@@ -195,9 +233,12 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
 
             CatalogChanged?.Invoke(_catalog);
             string routeLabel = string.IsNullOrWhiteSpace(apiRes.RouteDisplayName) ? "默认通道" : apiRes.RouteDisplayName;
+            string statusMsg = apiRes.Ok
+                ? $"已获取 {_catalog.Length} 个可用扩展 · {routeLabel}"
+                : $"已加载 {_catalog.Length} 个内置/上游扩展（主仓库暂不可达：HTTP {(int)apiRes.StatusCode}）";
             PublishStatus(new ExtensionStatusSnapshot(
-                ExtensionOperationState.Ready,
-                $"已获取 {_catalog.Length} 个可用扩展 · {routeLabel}",
+                apiRes.Ok ? ExtensionOperationState.Ready : ExtensionOperationState.Ready,
+                statusMsg,
                 1.0,
                 RouteDisplayName: routeLabel,
                 UpdatedAtUtc: DateTimeOffset.UtcNow));
@@ -232,17 +273,45 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
         }
 
         var item = _catalog.FirstOrDefault(c => c.Id.Equals(extensionId, StringComparison.OrdinalIgnoreCase));
-        if (item is null || string.IsNullOrWhiteSpace(item.DownloadUrl))
+        if (item is null)
             return new ExtensionOperationResult(false, $"扩展目录中未找到 {extensionId}");
+
+        if (string.IsNullOrWhiteSpace(item.SourceRepository) && string.IsNullOrWhiteSpace(item.DownloadUrl))
+            return new ExtensionOperationResult(false, $"扩展目录中未找到 {extensionId} 的下载地址");
 
         if (!IsCompatibleWithCurrentApp(item.MinAppVersion, item.Arch, out string? compatErr))
             return new ExtensionOperationResult(false, compatErr ?? "当前版本不兼容该扩展");
 
         await _opGate.WaitAsync(ct).ConfigureAwait(false);
         string stageRoot = Path.Combine(ExtensionsDirectory, "_staging", $"{item.Id}-{Guid.NewGuid():N}");
-        string zipPartPath = Path.Combine(stageRoot, item.AssetName + ".part");
+        string dlPartPath = string.Empty;
         try
         {
+            if (!string.IsNullOrWhiteSpace(item.SourceRepository) &&
+                (string.IsNullOrWhiteSpace(item.DownloadUrl) || string.IsNullOrWhiteSpace(item.Sha256)))
+            {
+                PublishStatus(new ExtensionStatusSnapshot(
+                    ExtensionOperationState.RefreshingCatalog,
+                    $"正在从 {item.SourceRepository} 获取最新发布信息…",
+                    0.0,
+                    ActiveExtensionId: item.Id,
+                    UpdatedAtUtc: DateTimeOffset.UtcNow));
+
+                var resolved = await ResolveUpstreamCatalogItemAsync(item, ct).ConfigureAwait(false);
+                if (resolved.Item is null || string.IsNullOrWhiteSpace(resolved.Item.DownloadUrl))
+                {
+                    string err = resolved.Error ?? $"未能从 {item.SourceRepository} 获取兼容的可执行文件资源";
+                    PublishStatus(new ExtensionStatusSnapshot(ExtensionOperationState.Error, err, 0.0, item.Id, resolved.RouteDisplayName, DateTimeOffset.UtcNow));
+                    return new ExtensionOperationResult(false, err);
+                }
+                item = resolved.Item;
+                UpdateCatalogItemInCache(item);
+            }
+
+            if (string.IsNullOrWhiteSpace(item.DownloadUrl))
+                return new ExtensionOperationResult(false, $"扩展 {item.Name} 缺少有效的下载地址");
+
+            dlPartPath = Path.Combine(stageRoot, item.AssetName + ".part");
             Directory.CreateDirectory(stageRoot);
             PublishStatus(new ExtensionStatusSnapshot(
                 ExtensionOperationState.Downloading,
@@ -268,7 +337,7 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
                 _config.Current.NotesSync,
                 item.DownloadUrl,
                 item.ApiAssetPath,
-                zipPartPath,
+                dlPartPath,
                 item.SizeBytes,
                 progress,
                 ct).ConfigureAwait(false);
@@ -296,7 +365,7 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
                 return new ExtensionOperationResult(false, "扩展包缺少 SHA-256 校验摘要，已拒绝安装");
             }
 
-            string actualHash = await ComputeSha256HexAsync(zipPartPath, ct).ConfigureAwait(false);
+            string actualHash = await ComputeSha256HexAsync(dlPartPath, ct).ConfigureAwait(false);
             if (!string.Equals(actualHash, expectedHash.Trim(), StringComparison.OrdinalIgnoreCase))
             {
                 PublishStatus(new ExtensionStatusSnapshot(ExtensionOperationState.Error, "SHA-256 校验不匹配，已删除损坏文件", 0.0, item.Id, dl.RouteDisplayName, DateTimeOffset.UtcNow));
@@ -304,7 +373,9 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
             }
 
             PublishStatus(new ExtensionStatusSnapshot(ExtensionOperationState.Installing, $"正在安装 {item.Name}…", 0.97, item.Id, dl.RouteDisplayName, DateTimeOffset.UtcNow));
-            var installRes = InstallFromZipInternal(zipPartPath, enableAfterInstall);
+            var installRes = string.Equals(item.InstallFormat, "portable-exe", StringComparison.OrdinalIgnoreCase)
+                ? InstallFromPortableExeInternal(dlPartPath, item, enableAfterInstall)
+                : InstallFromZipInternal(dlPartPath, enableAfterInstall);
             PublishStatus(new ExtensionStatusSnapshot(
                 installRes.Succeeded ? ExtensionOperationState.Ready : ExtensionOperationState.Error,
                 installRes.Message,
@@ -375,6 +446,55 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
         finally
         {
             TryDeleteDirectorySafe(extractDir);
+        }
+    }
+
+    private ExtensionOperationResult InstallFromPortableExeInternal(
+        string downloadedExePath,
+        ExtensionCatalogItem item,
+        bool enableAfterInstall)
+    {
+        string exeName = string.IsNullOrWhiteSpace(item.TargetExecutableName)
+            ? Path.GetFileName(item.AssetName)
+            : Path.GetFileName(item.TargetExecutableName.Trim());
+        if (string.IsNullOrWhiteSpace(exeName) ||
+            exeName.Contains('\\') ||
+            exeName.Contains('/') ||
+            !exeName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ExtensionOperationResult(false, "扩展可执行文件名无效");
+        }
+
+        string stageDir = Path.Combine(ExtensionsDirectory, "_staging", "exe-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(stageDir);
+            string destExePath = Path.Combine(stageDir, exeName);
+            File.Copy(downloadedExePath, destExePath, overwrite: true);
+
+            var manifest = new ExtensionManifest
+            {
+                SchemaVersion = 1,
+                Id = item.Id,
+                Kind = string.IsNullOrWhiteSpace(item.Kind) ? ExtensionKinds.NativeTool : item.Kind,
+                Name = string.IsNullOrWhiteSpace(item.Name) ? item.Id : item.Name,
+                Version = string.IsNullOrWhiteSpace(item.Version) ? "1.0.0" : item.Version,
+                Author = item.Author ?? string.Empty,
+                RepositoryUrl = item.RepositoryUrl ?? string.Empty,
+                License = item.License ?? string.Empty,
+                Description = item.Description ?? string.Empty,
+                MinAppVersion = string.IsNullOrWhiteSpace(item.MinAppVersion) ? "2.4.14" : item.MinAppVersion,
+                Arch = string.IsNullOrWhiteSpace(item.Arch) ? "win-x64" : item.Arch,
+                Capabilities = item.Capabilities?.ToList() ?? new List<string>(),
+                EntryPoint = exeName
+            };
+
+            File.WriteAllText(Path.Combine(stageDir, "extension.json"), JsonSerializer.Serialize(manifest, JsonOptions));
+            return CommitStagedDirectory(stageDir, enableAfterInstall);
+        }
+        finally
+        {
+            TryDeleteDirectorySafe(stageDir);
         }
     }
 
@@ -803,6 +923,172 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
         }
 
         return items;
+    }
+
+    private async Task<(ExtensionCatalogItem? Item, string? RouteDisplayName, string? Error)> ResolveUpstreamCatalogItemAsync(
+        ExtensionCatalogItem template,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(template.SourceRepository))
+            return (template, null, null);
+
+        string apiPath = $"/repos/{template.SourceRepository.Trim('/')}/releases/latest";
+        var apiRes = await _gitHub.GetPublicApiJsonAsync(_config.Current.NotesSync, apiPath, ct).ConfigureAwait(false);
+        if (!apiRes.Ok)
+        {
+            return (null, apiRes.RouteDisplayName, apiRes.Error ?? $"无法连接 {template.SourceRepository} (HTTP {(int)apiRes.StatusCode})");
+        }
+
+        var (_, _, sumsUrl, sumsApiPath) = ExtractCatalogAndChecksumUrls(apiRes.Body);
+        Dictionary<string, string>? checksums = null;
+        if (!string.IsNullOrWhiteSpace(sumsUrl))
+        {
+            var sumRes = await _gitHub.GetPublicTextAssetAsync(_config.Current.NotesSync, sumsUrl, sumsApiPath, maxBytes: 512 * 1024, ct: ct).ConfigureAwait(false);
+            if (sumRes.Ok) checksums = ParseSha256Sums(sumRes.Body);
+        }
+
+        if (!TryParseUpstreamReleaseAsset(
+                apiRes.Body,
+                template.AssetPattern,
+                checksums,
+                out string version,
+                out string assetName,
+                out string downloadUrl,
+                out string? assetApiPath,
+                out long sizeBytes,
+                out string sha256))
+        {
+            return (null, apiRes.RouteDisplayName, $"未在 {template.SourceRepository} 最新版本中找到匹配 {template.AssetPattern} 的资源");
+        }
+
+        var resolved = new ExtensionCatalogItem
+        {
+            Id = template.Id,
+            Kind = template.Kind,
+            Name = template.Name,
+            Version = string.IsNullOrWhiteSpace(version) ? template.Version : version,
+            Author = template.Author,
+            RepositoryUrl = template.RepositoryUrl,
+            License = template.License,
+            SourceRepository = template.SourceRepository,
+            AssetPattern = template.AssetPattern,
+            InstallFormat = template.InstallFormat,
+            TargetExecutableName = template.TargetExecutableName,
+            Description = template.Description,
+            MinAppVersion = template.MinAppVersion,
+            Arch = template.Arch,
+            Capabilities = template.Capabilities.ToList(),
+            AssetName = assetName,
+            SizeBytes = sizeBytes > 0 ? sizeBytes : template.SizeBytes,
+            Sha256 = sha256,
+            IconCount = template.IconCount,
+            DownloadUrl = downloadUrl,
+            ApiAssetPath = assetApiPath
+        };
+        return (resolved, apiRes.RouteDisplayName, null);
+    }
+
+    private void UpdateCatalogItemInCache(ExtensionCatalogItem updated)
+    {
+        lock (_stateLock)
+        {
+            var list = _catalog.ToList();
+            int idx = list.FindIndex(c => c.Id.Equals(updated.Id, StringComparison.OrdinalIgnoreCase));
+            if (idx >= 0) list[idx] = updated;
+            else list.Add(updated);
+            _catalog = list.ToImmutableArray();
+        }
+        CatalogChanged?.Invoke(_catalog);
+    }
+
+    internal static bool TryParseUpstreamReleaseAsset(
+        string releaseJson,
+        string assetPattern,
+        IReadOnlyDictionary<string, string>? checksums,
+        out string version,
+        out string assetName,
+        out string downloadUrl,
+        out string? apiAssetPath,
+        out long sizeBytes,
+        out string sha256)
+    {
+        version = string.Empty;
+        assetName = string.Empty;
+        downloadUrl = string.Empty;
+        apiAssetPath = null;
+        sizeBytes = 0;
+        sha256 = string.Empty;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(releaseJson);
+            if (doc.RootElement.TryGetProperty("tag_name", out var tagEl))
+            {
+                version = (tagEl.GetString() ?? string.Empty).Trim().TrimStart('v', 'V');
+            }
+            if (!doc.RootElement.TryGetProperty("assets", out var assetsEl) || assetsEl.ValueKind != JsonValueKind.Array)
+                return false;
+
+            foreach (var asset in assetsEl.EnumerateArray())
+            {
+                string name = asset.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? string.Empty) : string.Empty;
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                if (!WildcardMatchIgnoreCase(name, assetPattern)) continue;
+                if (name.Contains("-setup", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith("setup.exe", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("arm64", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string dl = asset.TryGetProperty("browser_download_url", out var dEl) ? (dEl.GetString() ?? string.Empty) : string.Empty;
+                if (!GitHubNotesSyncService.IsTrustedPublicGitHubUrl(dl)) continue;
+
+                string apiUrl = asset.TryGetProperty("url", out var uEl) ? (uEl.GetString() ?? string.Empty) : string.Empty;
+                long sz = asset.TryGetProperty("size", out var sEl) && sEl.TryGetInt64(out long v) ? v : 0;
+
+                assetName = name;
+                downloadUrl = dl;
+                apiAssetPath = TryExtractGitHubApiPath(apiUrl);
+                sizeBytes = sz;
+                if (checksums is not null && checksums.TryGetValue(name, out var sum))
+                    sha256 = sum;
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    internal static bool WildcardMatchIgnoreCase(string text, string pattern)
+    {
+        if (string.IsNullOrWhiteSpace(pattern) || pattern == "*") return true;
+        int ti = 0, pi = 0, starIdx = -1, matchIdx = 0;
+        while (ti < text.Length)
+        {
+            if (pi < pattern.Length && (pattern[pi] == '?' || char.ToLowerInvariant(pattern[pi]) == char.ToLowerInvariant(text[ti])))
+            {
+                ti++;
+                pi++;
+            }
+            else if (pi < pattern.Length && pattern[pi] == '*')
+            {
+                starIdx = pi++;
+                matchIdx = ti;
+            }
+            else if (starIdx != -1)
+            {
+                pi = starIdx + 1;
+                ti = ++matchIdx;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        while (pi < pattern.Length && pattern[pi] == '*') pi++;
+        return pi == pattern.Length;
     }
 
     private static Dictionary<string, string> ParseSha256Sums(string text)

@@ -46,9 +46,17 @@ TaoView 采用**核心精简 + 按需扩展**的分发架构：所有图标包�
 对于未来 **Rust 原生扩展工具**（`kind: "native-tool"`）：
 - `arch`: `"win-x64"`
 - `capabilities`: `["file-manager"]` 或 `["task-manager"]`
-- `entryPoint`: 相对扩展目录的可执行文件路径（如 `"bin/taoview-files.exe"`，禁止 `..` 或绝对路径）
+- `entryPoint`: 相对扩展目录的可执行文件路径（如 `"Argus.exe"`，禁止 `..` 或绝对路径）
 - `defaultArgs`: 可选启动参数数组
-- 当用户启用具备 `file-manager` 能力的工具时，Dock/桌面打开系统文件夹入口将优先路由至该工具；启用 `task-manager` 能力时，TopBar/快捷面板打开任务管理器将优先路由至该工具。
+- `repositoryUrl` / `license`: 第三方开源扩展须注明原作者、仓库主页与开源协议（如 `https://github.com/Ray-lea/Argus`，`AGPL-3.0`）。
+- 当用户启用具备 `file-manager` 能力的工具时，Dock/桌面打开系统文件夹入口将优先路由至该工具；启用 `task-manager` 能力时，TopBar 系统状态与桌面 CPU/GPU 卡片入口将优先路由至该工具（停用或卸载后自动回退系统 `taskmgr.exe`）。
+
+### 已接入第三方原生扩展
+- **Argus 现代任务管理器**（`id: "argus-taskmgr"`）
+  - 原作者：**Ray-lea**
+  - 开源仓库：[https://github.com/Ray-lea/Argus](https://github.com/Ray-lea/Argus)
+  - 开源协议：**AGPL-3.0**
+  - 分发方式：不随 TaoView 安装包携带、不在 `TaoView-RC` 二次打包分发；用户在设置中心启用时，通过便签 GitHub 加速通道直接从上游 `Ray-lea/Argus` Releases 下载便携版 `Argus_<ver>_x64.exe`，并强制校验官方 `SHA256SUMS.txt` 后安装至本地扩展目录。
 
 ### 2. 图标包清单 `manifest.json`
 ```json
@@ -77,13 +85,18 @@ TaoView 采用**核心精简 + 按需扩展**的分发架构：所有图标包�
 
 ## 三、生成与发布扩展包
 
-1. **整理并打包 Gemini 图标包**（图标产物输出至已忽略的 `release/extensions/`）：
+1. **生成官方推荐 `tao-obsidian` 黑曜石流光图标包**（33 枚 4× 超采样纯矢量图标，支持按类型区分 PDF/Excel/Word/代码/压缩包）：
+   ```powershell
+   & 'D:\Projects\MagicView\scripts\build-tao-obsidian-icon-pack.ps1'
+   ```
+   - 配套全球化桌面统一：在 **设置中心 → 常规与启动 → 图标风格** 可全局切换 **`LiquidGlass`** / **`DarkObsidian`** / **`NativeBare`**，未被图标包覆盖的所有原生与第三方应用图标也会同步统一底座质感。
+2. **整理并打包 Gemini 图标包**（图标产物输出至已忽略的 `release/extensions/`）：
    ```powershell
    & 'D:\Projects\MagicView\scripts\build-gemini-icon-pack.ps1'
    ```
-2. **发布扩展至 `ra1nzzz/TaoView-RC` (`extensions` prerelease)**：
+3. **发布扩展至 `ra1nzzz/TaoView-RC` (`extensions` prerelease)**：
    ```bash
    cd /mnt/d/Projects/MagicView
-   bash scripts/publish-extension.sh "release/extensions/TaoView-Ext-gemini-glass-1.0.0.zip" </dev/null
+   bash scripts/publish-extension.sh "release/extensions/TaoView-Ext-tao-obsidian-1.0.0.zip" </dev/null
    ```
    脚本会自动合并更新 `extensions-catalog.json` 与 `SHA256SUMS.txt`，并校验 `/releases/tags/extensions` 与 `/releases/latest`。

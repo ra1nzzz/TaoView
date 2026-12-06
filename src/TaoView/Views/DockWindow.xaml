@@ -37,60 +37,69 @@
 
         <!-- Sliding Dock Container -->
         <Grid x:Name="DockSlideContainer"
-              HorizontalAlignment="Center"
+              HorizontalAlignment="Stretch"
               VerticalAlignment="Bottom"
               Margin="0,0,0,6">
             <Grid.RenderTransform>
                 <TranslateTransform x:Name="DockSlideTranslate" Y="0" />
             </Grid.RenderTransform>
 
-            <!-- L2 Neutral Smoked Charcoal / Glissé Liquid Glass Dock Capsule -->
-            <Border x:Name="DockPillBorder"
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Bottom"
-                    MinHeight="72"
-                    CornerRadius="24"
-                    Padding="20,8,20,8"
-                    Background="{StaticResource TaoDockSurfaceGradient}"
-                    BorderBrush="#33FFFFFF"
-                    BorderThickness="1"
-                    Effect="{StaticResource TaoDockShadow}"
-                    MouseEnter="DockPill_MouseEnter"
-                    MouseMove="DockPill_MouseMove"
-                    MouseLeave="DockPill_MouseLeave">
-                <Grid>
-                    <!-- Subtle 64x64 monochrome noise layer clipped to capsule -->
-                    <Border x:Name="DockNoiseLayer"
-                            CornerRadius="23"
-                            Margin="-20,-8,-20,-8"
-                            IsHitTestVisible="False" />
+            <!-- Unified hit-test surface spanning breathing Glass Pill & sibling DockItemsPanel -->
+            <Grid x:Name="DockHitSurface"
+                  HorizontalAlignment="Stretch"
+                  VerticalAlignment="Bottom"
+                  Background="{x:Null}"
+                  MouseEnter="DockPill_MouseEnter"
+                  MouseMove="DockPill_MouseMove"
+                  MouseLeave="DockPill_MouseLeave">
+                <!-- L2 Neutral Smoked Charcoal / Glissé Liquid Glass Dock Capsule (decoupled sibling for zero-layout-thrash width breathing) -->
+                <Border x:Name="DockPillBorder"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Bottom"
+                        MinWidth="120"
+                        MinHeight="72"
+                        CornerRadius="24"
+                        Background="{StaticResource TaoDockSurfaceGradient}"
+                        BorderBrush="#33FFFFFF"
+                        BorderThickness="1"
+                        Effect="{StaticResource TaoDockShadow}">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="DockPillTranslate" X="0" />
+                    </Border.RenderTransform>
+                    <Grid>
+                        <!-- Subtle 64x64 monochrome noise layer clipped to capsule -->
+                        <Border x:Name="DockNoiseLayer"
+                                CornerRadius="23"
+                                IsHitTestVisible="False" />
 
-                    <!-- Parabolic Specular Top-Edge Highlight (MagicTheme) -->
-                    <Border x:Name="DockSpecularTopRim"
-                            Height="1"
-                            VerticalAlignment="Top"
-                            Margin="16,-8,16,0"
-                            Background="{StaticResource TaoSpecularTopHighlightBrush}"
-                            IsHitTestVisible="False" />
+                        <!-- Parabolic Specular Top-Edge Highlight (MagicTheme) -->
+                        <Border x:Name="DockSpecularTopRim"
+                                Height="1"
+                                VerticalAlignment="Top"
+                                Margin="16,0,16,0"
+                                Background="{StaticResource TaoSpecularTopHighlightBrush}"
+                                IsHitTestVisible="False" />
 
-                    <!-- Glissé Optical Liquid Glass Rim + Chromatic Bevel (LiquidGlass) -->
-                    <controls:GlisseRimOverlay x:Name="DockGlisseRim"
-                                               Panel.ZIndex="99"
-                                               Margin="-20,-8,-20,-8"
-                                               CornerRadius="24"
-                                               Exponent="3.0"
-                                               Shine="0.52"
-                                               Dispersion="0.72"
-                                               EdgeAlpha="0.24"
-                                               DrawTopDomeSheen="True"
-                                               Visibility="Collapsed" />
+                        <!-- Glissé Optical Liquid Glass Rim + Chromatic Bevel (LiquidGlass) -->
+                        <controls:GlisseRimOverlay x:Name="DockGlisseRim"
+                                                   Panel.ZIndex="99"
+                                                   CornerRadius="24"
+                                                   Exponent="3.0"
+                                                   Shine="0.52"
+                                                   Dispersion="0.72"
+                                                   EdgeAlpha="0.24"
+                                                   DrawTopDomeSheen="True"
+                                                   Visibility="Collapsed" />
+                    </Grid>
+                </Border>
 
-                    <!-- Dock Icon Items -->
-                    <StackPanel x:Name="DockItemsPanel"
-                                Orientation="Horizontal"
-                                VerticalAlignment="Bottom" />
-                </Grid>
-            </Border>
+                <!-- Dock Icon Items (centered sibling so DockPillBorder width breathing never shifts icons) -->
+                <StackPanel x:Name="DockItemsPanel"
+                            Orientation="Horizontal"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Bottom"
+                            Margin="20,8,20,8" />
+            </Grid>
         </Grid>
     </Grid>
 </Window>

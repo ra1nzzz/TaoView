@@ -146,7 +146,12 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
 
         _desktopItemsService = new DesktopItemsService(_configService, _iconExtractor);
         desktopRef = _desktopItemsService;
-        _systemMonitorService = new SystemMonitorService(_configService, _metricsCollector, _windowEnumerator, capabilityLauncher);
+        _systemMonitorService = new SystemMonitorService(
+            _configService,
+            _metricsCollector,
+            _windowEnumerator,
+            capabilityLauncher,
+            () => _shellCoordinator.GetStatus().IsFullscreenDetected);
         _topBarStatusService = new TopBarStatusService(_taskbar);
         _inputMethodService = new InputMethodService(_winEvents);
         _weatherService = new WeatherService();
@@ -170,6 +175,13 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
 
         _shellCoordinator.Initialize(this);
         _trayIconService = new TrayIconService(_configService, _shellCoordinator, _updateService);
+
+        // One-shot post-startup working-set trim after WPF shaders & DirectWrite tables settle
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(5000).ConfigureAwait(false);
+            MemoryCleaner.TrimCurrentProcessWorkingSetSafe();
+        });
     }
 
     public void RestoreAllNativeStateSafe()
