@@ -350,6 +350,7 @@ public sealed class HotkeysSettings
     public string ToggleDesktopSearch { get; set; } = string.Empty;
     public string ToggleNativeDesktopIcons { get; set; } = string.Empty;
     public string OptimizeMemory { get; set; } = string.Empty;
+    public string OpenTaskManager { get; set; } = string.Empty;
 }
 
 public sealed class QuickNotesSyncSettings

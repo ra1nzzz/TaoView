@@ -138,7 +138,7 @@ public partial class DockPreviewWindow : Window
         double targetTop = Math.Max(workAreaDip.Top + 8, iconScreenDip.Top - contentH - 12);
         Top = targetTop;
 
-        if (!wasVisible || !TaoMotion.IsMotionEnabled)
+        if (!wasVisible || !TaoMotion.IsClientAreaAnimationEnabled)
         {
             StopGlideLoop();
             _glideXSpring.Snap(clampedLeft);

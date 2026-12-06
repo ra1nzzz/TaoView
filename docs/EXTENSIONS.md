@@ -51,6 +51,8 @@ TaoView 采用**核心精简 + 按需扩展**的分发架构：所有图标包�
 - `repositoryUrl` / `license`: 第三方开源扩展须注明原作者、仓库主页与开源协议（如 `https://github.com/Ray-lea/Argus`，`AGPL-3.0`）。
 - 当用户启用具备 `file-manager` 能力的工具时，Dock/桌面打开系统文件夹入口将优先路由至该工具；启用 `task-manager` 能力时，TopBar 系统状态与桌面 CPU/GPU 卡片入口将优先路由至该工具（停用或卸载后自动回退系统 `taskmgr.exe`）。
 
+- **完整交互协议规范**：关于四类扩展分层、`activationMode` 窗口代理、`argsTemplates`、环境变量注入与 **TaoView Shell Protocol (TSP v1)** Named Pipe JSON-RPC 2.0 双向总线，详见 [docs/EXTENSION_PROTOCOL.md](EXTENSION_PROTOCOL.md)。
+
 ### 已接入第三方原生扩展
 - **Argus 现代任务管理器**（`id: "argus-taskmgr"`）
   - 原作者：**Ray-lea**

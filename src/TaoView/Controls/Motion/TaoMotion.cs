@@ -276,6 +276,12 @@ public static class TaoMotion
         }
     }
 
+    /// <summary>
+    /// True when Windows client-area animations are enabled (without disabling lightweight 2D transforms on RDP Tier-0).
+    /// </summary>
+    public static bool IsClientAreaAnimationEnabled =>
+        _motionOverrideForTest ?? SystemParameters.ClientAreaAnimation;
+
     internal static bool IsHighContrastActive =>
         _highContrastOverrideForTest ?? SystemParameters.HighContrast;
 

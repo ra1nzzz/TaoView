@@ -52,7 +52,7 @@
                   MouseEnter="DockPill_MouseEnter"
                   MouseMove="DockPill_MouseMove"
                   MouseLeave="DockPill_MouseLeave">
-                <!-- L2 Neutral Smoked Charcoal / Glissé Liquid Glass Dock Capsule (decoupled sibling for zero-layout-thrash width breathing) -->
+                <!-- L2 Neutral Smoked Charcoal / Glissé Liquid Glass Dock Capsule (GPU TransformGroup for zero-layout-thrash width breathing) -->
                 <Border x:Name="DockPillBorder"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Bottom"
@@ -62,9 +62,13 @@
                         Background="{StaticResource TaoDockSurfaceGradient}"
                         BorderBrush="#33FFFFFF"
                         BorderThickness="1"
+                        RenderTransformOrigin="0.5,0.5"
                         Effect="{StaticResource TaoDockShadow}">
                     <Border.RenderTransform>
-                        <TranslateTransform x:Name="DockPillTranslate" X="0" />
+                        <TransformGroup>
+                            <ScaleTransform x:Name="DockPillScale" ScaleX="1" ScaleY="1" />
+                            <TranslateTransform x:Name="DockPillTranslate" X="0" />
+                        </TransformGroup>
                     </Border.RenderTransform>
                     <Grid>
                         <!-- Subtle 64x64 monochrome noise layer clipped to capsule -->

@@ -31,6 +31,7 @@ public interface ITaoViewServices
     IUpdateService Updates { get; }
     IExtensionManagerService Extensions { get; }
     IIconPackService IconPacks { get; }
+    IExtensionBridgeService ExtensionBridge { get; }
     IShellCoordinator Shell { get; }
 }
 

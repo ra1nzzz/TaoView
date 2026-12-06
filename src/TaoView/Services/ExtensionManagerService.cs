@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -29,7 +30,10 @@ public interface IExtensionManagerService
 
     InstalledExtensionInfo? ResolveEnabledToolByCapability(string capability);
     bool TryLaunchCapabilityTool(string capability, string? arguments = null);
+    bool TryInvokeCapabilityAction(string capability, string action = ExtensionActions.Open, IReadOnlyDictionary<string, string>? variables = null);
     bool LaunchToolExtension(string extensionId, string? arguments = null);
+    void SetWindowProxy(Func<string, string, bool>? windowProxy);
+    void SetBridgeHost(IExtensionBridgeService? bridge);
     void OpenExtensionsFolder();
 }
 
@@ -52,6 +56,8 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
     private ImmutableArray<ExtensionCatalogItem> _catalog = ImmutableArray<ExtensionCatalogItem>.Empty;
     private Dictionary<string, string> _releaseChecksums = new(StringComparer.OrdinalIgnoreCase);
     private ExtensionStatusSnapshot _status = new(ExtensionOperationState.Idle, "扩展中心就绪");
+    private Func<string, string, bool>? _windowProxy;
+    private IExtensionBridgeService? _bridge;
     private bool _disposed;
 
     public string ExtensionsDirectory { get; }
@@ -89,6 +95,7 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
             AssetPattern = "Argus_*_x64.exe",
             InstallFormat = "portable-exe",
             TargetExecutableName = "Argus.exe",
+            ActivationMode = ExtensionActivationModes.Toggle,
             Description = "由 Ray-lea 开源的 Rust + GPUI 原生现代 Windows 任务管理器（AGPL-3.0）。启用后点击顶栏系统状态或桌面 CPU/GPU 卡片将自动启动 Argus，未安装或停用时自动回退系统任务管理器。",
             MinAppVersion = "2.4.14",
             Arch = "win-x64",
@@ -486,7 +493,13 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
                 MinAppVersion = string.IsNullOrWhiteSpace(item.MinAppVersion) ? "2.4.14" : item.MinAppVersion,
                 Arch = string.IsNullOrWhiteSpace(item.Arch) ? "win-x64" : item.Arch,
                 Capabilities = item.Capabilities?.ToList() ?? new List<string>(),
-                EntryPoint = exeName
+                EntryPoint = exeName,
+                ActivationMode = ExtensionActivationModes.Normalize(item.ActivationMode),
+                ArgsTemplates = item.ArgsTemplates is { Count: > 0 }
+                    ? new Dictionary<string, List<string>>(item.ArgsTemplates, StringComparer.OrdinalIgnoreCase)
+                    : new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase),
+                IconPath = item.IconPath,
+                Permissions = item.Permissions?.ToList() ?? new List<string>()
             };
 
             File.WriteAllText(Path.Combine(stageDir, "extension.json"), JsonSerializer.Serialize(manifest, JsonOptions));
@@ -585,6 +598,10 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
 
         try
         {
+            if (string.Equals(manifest.Kind, ExtensionKinds.NativeTool, StringComparison.OrdinalIgnoreCase) && _bridge is not null)
+            {
+                try { _bridge.RequestExtensionShutdownAsync(manifest.Id, 1200).GetAwaiter().GetResult(); } catch { }
+            }
             if (Directory.Exists(targetDir))
                 Directory.Move(targetDir, backupDir);
             Directory.Move(stagedDir, targetDir);
@@ -617,6 +634,10 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
         if (!IsValidExtensionId(extensionId)) return false;
         var ext = _installed.FirstOrDefault(e => e.Manifest.Id.Equals(extensionId, StringComparison.OrdinalIgnoreCase));
         if (ext is null) return false;
+        if (!enabled && string.Equals(ext.Manifest.Kind, ExtensionKinds.NativeTool, StringComparison.OrdinalIgnoreCase) && _bridge is not null)
+        {
+            try { _bridge.RequestExtensionShutdownAsync(ext.Manifest.Id, 1200).GetAwaiter().GetResult(); } catch { }
+        }
         ApplyEnabledStateInConfig(ext.Manifest.Id, ext.Manifest.Kind, enabled);
         return true;
     }
@@ -626,6 +647,10 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
         if (!IsValidExtensionId(extensionId)) return false;
         var ext = _installed.FirstOrDefault(e => e.Manifest.Id.Equals(extensionId, StringComparison.OrdinalIgnoreCase));
         if (ext is null) return false;
+        if (string.Equals(ext.Manifest.Kind, ExtensionKinds.NativeTool, StringComparison.OrdinalIgnoreCase) && _bridge is not null)
+        {
+            try { _bridge.RequestExtensionShutdownAsync(ext.Manifest.Id, 1200).GetAwaiter().GetResult(); } catch { }
+        }
 
         _config.Update(cfg =>
         {
@@ -680,10 +705,35 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
             e.Manifest.Capabilities.Any(c => c.Equals(capability, StringComparison.OrdinalIgnoreCase)));
     }
 
+    public void SetWindowProxy(Func<string, string, bool>? windowProxy) => _windowProxy = windowProxy;
+    public void SetBridgeHost(IExtensionBridgeService? bridge) => _bridge = bridge;
+
     public bool TryLaunchCapabilityTool(string capability, string? arguments = null)
     {
         var tool = ResolveEnabledToolByCapability(capability);
-        return tool is not null && LaunchToolInternal(tool, arguments);
+        return tool is not null && LaunchToolInternal(tool, ExtensionActions.Open, null, arguments);
+    }
+
+    public bool TryInvokeCapabilityAction(
+        string capability,
+        string action = ExtensionActions.Open,
+        IReadOnlyDictionary<string, string>? variables = null)
+    {
+        var tool = ResolveEnabledToolByCapability(capability);
+        if (tool is null) return false;
+
+        string normAction = string.IsNullOrWhiteSpace(action) ? ExtensionActions.Open : action.Trim().ToLowerInvariant();
+        if (!string.Equals(normAction, ExtensionActions.Open, StringComparison.OrdinalIgnoreCase))
+        {
+            bool hasExplicitTemplate = tool.Manifest.ArgsTemplates is { Count: > 0 } &&
+                                       tool.Manifest.ArgsTemplates.ContainsKey(normAction);
+            bool hasIpc = string.Equals(ExtensionActivationModes.Normalize(tool.Manifest.ActivationMode), ExtensionActivationModes.IpcCommand, StringComparison.Ordinal) &&
+                          _bridge?.IsExtensionConnected(tool.Manifest.Id) == true;
+            if (!hasExplicitTemplate && !hasIpc)
+                return false;
+        }
+
+        return LaunchToolInternal(tool, normAction, variables, null);
     }
 
     public bool LaunchToolExtension(string extensionId, string? arguments = null)
@@ -691,26 +741,119 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
         var tool = _installed.FirstOrDefault(e =>
             e.Manifest.Id.Equals(extensionId, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(e.Manifest.Kind, ExtensionKinds.NativeTool, StringComparison.OrdinalIgnoreCase));
-        return tool is not null && LaunchToolInternal(tool, arguments);
+        return tool is not null && LaunchToolInternal(tool, ExtensionActions.Open, null, arguments);
     }
 
-    private static bool LaunchToolInternal(InstalledExtensionInfo tool, string? arguments)
+    internal static List<string> ExpandArgTemplates(
+        ExtensionManifest manifest,
+        string action,
+        IReadOnlyDictionary<string, string>? variables,
+        string? legacyArgs)
+    {
+        var args = new List<string>();
+        List<string>? template = null;
+        if (manifest.ArgsTemplates is { Count: > 0 } &&
+            manifest.ArgsTemplates.TryGetValue(action, out var matched) &&
+            matched is { Count: > 0 })
+        {
+            template = matched;
+        }
+        else if (string.Equals(action, ExtensionActions.Open, StringComparison.OrdinalIgnoreCase) &&
+                 manifest.DefaultArgs is { Count: > 0 })
+        {
+            template = manifest.DefaultArgs;
+        }
+
+        if (template is not null)
+        {
+            string pathVal = variables is not null && variables.TryGetValue("path", out var p) ? p : string.Empty;
+            string dirVal = variables is not null && variables.TryGetValue("dir", out var d) ? d : string.Empty;
+            string fileVal = variables is not null && variables.TryGetValue("file", out var f) ? f : string.Empty;
+
+            foreach (string rawTok in template)
+            {
+                if (string.IsNullOrEmpty(rawTok)) continue;
+                string expanded = rawTok
+                    .Replace("{path}", pathVal, StringComparison.OrdinalIgnoreCase)
+                    .Replace("{dir}", dirVal, StringComparison.OrdinalIgnoreCase)
+                    .Replace("{file}", fileVal, StringComparison.OrdinalIgnoreCase)
+                    .Replace("{action}", action, StringComparison.OrdinalIgnoreCase);
+                if (!string.IsNullOrEmpty(expanded))
+                    args.Add(expanded);
+            }
+            return args;
+        }
+
+        if (variables is not null && variables.TryGetValue("path", out var directPath) && !string.IsNullOrWhiteSpace(directPath))
+            args.Add(directPath);
+        if (!string.IsNullOrWhiteSpace(legacyArgs))
+            args.Add(legacyArgs);
+        return args;
+    }
+
+    private bool LaunchToolInternal(
+        InstalledExtensionInfo tool,
+        string action,
+        IReadOnlyDictionary<string, string>? variables,
+        string? legacyArgs)
     {
         if (string.IsNullOrWhiteSpace(tool.ResolvedEntryPointPath) || !File.Exists(tool.ResolvedEntryPointPath))
             return false;
+
+        string mode = ExtensionActivationModes.Normalize(tool.Manifest.ActivationMode);
+        if (mode == ExtensionActivationModes.IpcCommand &&
+            _bridge?.TrySendIntent(tool.Manifest.Id, action, variables) == true)
+        {
+            return true;
+        }
+
+        bool hasExplicitArgs = (variables is { Count: > 0 }) || !string.IsNullOrWhiteSpace(legacyArgs);
+        if (string.Equals(action, ExtensionActions.Open, StringComparison.OrdinalIgnoreCase) &&
+            !hasExplicitArgs &&
+            mode is ExtensionActivationModes.FocusOrLaunch or ExtensionActivationModes.Toggle &&
+            _windowProxy?.Invoke(tool.ResolvedEntryPointPath, mode) == true)
+        {
+            return true;
+        }
+
+        var argTokens = ExpandArgTemplates(tool.Manifest, action, variables, legacyArgs);
         try
         {
             var psi = new ProcessStartInfo(tool.ResolvedEntryPointPath)
             {
                 WorkingDirectory = tool.InstallDirectory,
-                UseShellExecute = true
+                UseShellExecute = false
             };
-            if (!string.IsNullOrWhiteSpace(arguments))
-                psi.Arguments = arguments;
-            else if (tool.Manifest.DefaultArgs.Count > 0)
-                psi.Arguments = string.Join(" ", tool.Manifest.DefaultArgs);
+            foreach (string tok in argTokens)
+                psi.ArgumentList.Add(tok);
+
+            if (_bridge is not null)
+            {
+                foreach (var kv in _bridge.BuildColdStartEnvironment(tool.Manifest.Id))
+                    psi.Environment[kv.Key] = kv.Value;
+            }
+
             Process.Start(psi);
             return true;
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 740)
+        {
+            // UAC elevation required: retry via ShellExecute (ArgumentList/Environment unsupported with ShellExecute=true)
+            try
+            {
+                var shellPsi = new ProcessStartInfo(tool.ResolvedEntryPointPath)
+                {
+                    WorkingDirectory = tool.InstallDirectory,
+                    UseShellExecute = true,
+                    Arguments = string.Join(" ", argTokens.Select(a => a.Contains(' ') ? $"\"{a}\"" : a))
+                };
+                Process.Start(shellPsi);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
         catch
         {

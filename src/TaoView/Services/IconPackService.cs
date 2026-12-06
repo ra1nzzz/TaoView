@@ -138,7 +138,8 @@ public sealed class IconPackService : IIconPackService, IDisposable
         {
             pack = _compiled;
         }
-        if (pack is null) return null;
+        if (pack is null)
+            return TryResolveToolExtensionIcon(request);
 
         CompiledRule? matched = null;
 
@@ -237,10 +238,45 @@ public sealed class IconPackService : IIconPackService, IDisposable
             pack.ByExt.TryGetValue(ext, out matched);
         }
 
-        if (matched is null) return null;
+        if (matched is null)
+            return TryResolveToolExtensionIcon(request);
 
         var img = LoadFrozenPngNoLock(matched.IconFullPath);
         return img is null ? null : new IconPackResolvedIcon(img, pack.CompositeWithGlassTile);
+    }
+
+    private IconPackResolvedIcon? TryResolveToolExtensionIcon(IconPackLookupRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.ExePath)) return null;
+        string reqExePath = request.ExePath.Trim();
+        string reqExeName = Path.GetFileName(reqExePath);
+
+        foreach (var ext in _extensions.Installed)
+        {
+            if (!ext.IsEnabled ||
+                !string.Equals(ext.Manifest.Kind, ExtensionKinds.NativeTool, StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(ext.Manifest.IconPath) ||
+                string.IsNullOrWhiteSpace(ext.ResolvedEntryPointPath))
+            {
+                continue;
+            }
+
+            string toolExeName = Path.GetFileName(ext.ResolvedEntryPointPath);
+            if (!string.Equals(reqExePath, ext.ResolvedEntryPointPath, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(reqExeName, toolExeName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (ExtensionManagerService.TryResolveContainedPath(ext.InstallDirectory, ext.Manifest.IconPath, out string fullIconPath) &&
+                File.Exists(fullIconPath))
+            {
+                var img = LoadFrozenPngNoLock(fullIconPath);
+                if (img is not null)
+                    return new IconPackResolvedIcon(img, CompositeWithGlassTile: true);
+            }
+        }
+        return null;
     }
 
     public ImageSource? TryGetStartMenuIcon()

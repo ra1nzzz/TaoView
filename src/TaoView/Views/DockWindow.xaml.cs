@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -46,8 +47,19 @@ public partial class DockWindow : Window
     private bool _hasActivePointerX;
     private bool _isPhysicsLoopRunning;
     private double _lastTickSec;
+    private double _hoverOutsideSinceSec = -1.0;
     private bool _hasLastRenderTime;
     private TimeSpan _lastRenderTime;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeCursorPoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out NativeCursorPoint lpPoint);
     private double _basePanelWidth;
     private double _basePanelHeight;
     private AnalyticSpring1D _fisheyeEnvelopeSpring = AnalyticSpring1D.Normalized(0.0);
@@ -176,13 +188,15 @@ public partial class DockWindow : Window
         {
             _basePanelWidth = e.NewSize.Width;
             _basePanelHeight = e.NewSize.Height;
+            DockPillBorder.Width = Math.Max(120.0, _basePanelWidth + 40.0);
+            DockPillBorder.Height = Math.Max(72.0, _basePanelHeight + 16.0);
             if (_fisheyeEnvelopeSpring.Pos <= 0.002)
             {
-                DockPillBorder.Width = Math.Max(120.0, _basePanelWidth + 40.0);
-                DockPillBorder.Height = Math.Max(72.0, _basePanelHeight + 16.0);
+                DockPillScale.ScaleX = 1.0;
                 DockPillTranslate.X = 0.0;
             }
         };
+        Loaded += (_, _) => Dispatcher.BeginInvoke(RefreshSlotRestCenters, DispatcherPriority.Loaded);
 
         _autoHideDelayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
         _autoHideDelayTimer.Tick += (_, _) =>
@@ -222,6 +236,7 @@ public partial class DockWindow : Window
         _services.Shell.StatusChanged += OnShellStatusChanged;
         _services.Tray.ActivityBadgeChanged += OnTrayActivityBadgeChanged;
         _services.Tray.NativeOverflowVisibleChanged += OnNativeOverflowVisibleChanged;
+        _services.ExtensionBridge.DockBounceRequested += OnExtensionDockBounceRequested;
 
         _isAutoHidden = _services.Shell.IsDockAutoHidden;
         _isNativeTrayVisible = _services.Tray.IsNativeOverflowVisible;
@@ -260,8 +275,25 @@ public partial class DockWindow : Window
         _services.Shell.StatusChanged -= OnShellStatusChanged;
         _services.Tray.ActivityBadgeChanged -= OnTrayActivityBadgeChanged;
         _services.Tray.NativeOverflowVisibleChanged -= OnNativeOverflowVisibleChanged;
+        _services.ExtensionBridge.DockBounceRequested -= OnExtensionDockBounceRequested;
         base.OnClosed(e);
     }
+
+    private void OnExtensionDockBounceRequested(string extensionId) => Dispatcher.BeginInvoke(() =>
+    {
+        var ext = _services.Extensions.Installed.FirstOrDefault(e =>
+            e.IsEnabled && e.Manifest.Id.Equals(extensionId, StringComparison.OrdinalIgnoreCase));
+        if (ext is null || string.IsNullOrWhiteSpace(ext.ResolvedEntryPointPath)) return;
+
+        string targetExe = Path.GetFileName(ext.ResolvedEntryPointPath);
+        var slot = _slots.FirstOrDefault(s =>
+            (s.PrimaryWindow is not null &&
+             string.Equals(Path.GetFileName(s.PrimaryWindow.ExecutablePath), targetExe, StringComparison.OrdinalIgnoreCase)) ||
+            (s.PinnedItem is not null &&
+             string.Equals(Path.GetFileName(s.PinnedItem.ExecutablePath), targetExe, StringComparison.OrdinalIgnoreCase)));
+        if (slot is not null)
+            TriggerBounce(slot);
+    });
 
     private void OnConfigChanged(TaoViewConfig _) => Dispatcher.BeginInvoke(() =>
     {
@@ -1341,11 +1373,15 @@ public partial class DockWindow : Window
             }
         }
 
-        if (_fisheyeEnvelopeSpring.Pos <= 0.002 && _basePanelWidth > 0)
+        if (_basePanelWidth > 0)
         {
             DockPillBorder.Width = Math.Max(120.0, _basePanelWidth + 40.0);
             DockPillBorder.Height = Math.Max(72.0, _basePanelHeight + 16.0);
-            DockPillTranslate.X = 0.0;
+            if (_fisheyeEnvelopeSpring.Pos <= 0.002)
+            {
+                DockPillScale.ScaleX = 1.0;
+                DockPillTranslate.X = 0.0;
+            }
         }
     }
 
@@ -1473,7 +1509,7 @@ public partial class DockWindow : Window
 
     private void TriggerBounce(DockSlot slot)
     {
-        if (!TaoMotion.IsMotionEnabled) return;
+        if (!TaoMotion.IsClientAreaAnimationEnabled) return;
         slot.BounceStartSec = _animClock.Elapsed.TotalSeconds;
         StartPhysicsLoop();
     }
@@ -1573,9 +1609,53 @@ public partial class DockWindow : Window
         var dockCfg = _services.Config.Current.Dock;
         double iconSize = Math.Clamp(dockCfg.IconSize, 36, 64);
         double slotPitch = Math.Round(iconSize) + 8.0;
-        bool motionEnabled = TaoMotion.IsMotionEnabled;
+        bool motionEnabled = TaoMotion.IsClientAreaAnimationEnabled;
         bool magEnabled = dockCfg.EnableMagnification && motionEnabled;
         double maxScale = magEnabled ? Math.Clamp(dockCfg.MagnificationScale, 1.0, 1.35) : 1.0;
+
+        // Stuck-hover watchdog: if MouseLeave was dropped (e.g. RDP/Alt+Tab), release cleanly after 250ms outside Dock
+        if (_isPointerOverDock)
+        {
+            bool insideDock = DockHitSurface.IsMouseOver;
+            if (!insideDock && GetCursorPos(out var pt))
+            {
+                var dpi = VisualTreeHelper.GetDpi(this);
+                double dipX = pt.X / Math.Max(1.0, dpi.DpiScaleX);
+                double dipY = pt.Y / Math.Max(1.0, dpi.DpiScaleY);
+                var pillRect = GetElementScreenDipRect(DockPillBorder);
+                if (pillRect.HasValue)
+                {
+                    var r = pillRect.Value;
+                    insideDock = dipX >= r.Left - 18 && dipX <= r.Right + 18 &&
+                                 dipY >= r.Top - 32 && dipY <= r.Bottom + 16;
+                }
+            }
+            if (!insideDock)
+            {
+                if (_hoverOutsideSinceSec < 0) _hoverOutsideSinceSec = now;
+                else if (now - _hoverOutsideSinceSec > 0.25)
+                {
+                    _hoverOutsideSinceSec = -1.0;
+                    _isPointerOverDock = false;
+                    _hoveredSlot = null;
+                    _previewOpenTimer.Stop();
+                    _pendingPreviewSlot = null;
+                    if (!_isNativeTrayVisible && _previewWindow?.IsPointerInside != true)
+                    {
+                        _services.Shell.NotifyDockInteraction(false);
+                        _autoHideDelayTimer.Start();
+                    }
+                }
+            }
+            else
+            {
+                _hoverOutsideSinceSec = -1.0;
+            }
+        }
+        else
+        {
+            _hoverOutsideSinceSec = -1.0;
+        }
 
         // 1. Step closed-form analytic fisheye envelope spring & interruptible Auto-Hide springs
         double targetEnvelope = (_isPointerOverDock && magEnabled && maxScale > 1.001) ? 1.0 : 0.0;
@@ -1625,11 +1705,16 @@ public partial class DockWindow : Window
                 }
             }
 
-            double span = Math.Max(1.0, slot.RestSpanEnd - slot.RestSpanStart);
-            double x0 = FisheyeMapX(slot.RestSpanStart, uc, env, maxExtraScale, radiusDip);
-            double x1 = FisheyeMapX(slot.RestSpanEnd, uc, env, maxExtraScale, radiusDip);
-            double s = Math.Clamp((x1 - x0) / span, 1.0, maxScale);
-            double offsetX = 0.5 * (x0 + x1) - slot.RestCenterX;
+            double s = 1.0;
+            double offsetX = 0.0;
+            if (env > 1e-4 && slot.RestCenterX > 0 && slot.RestSpanEnd > slot.RestSpanStart)
+            {
+                double span = slot.RestSpanEnd - slot.RestSpanStart;
+                double x0 = FisheyeMapX(slot.RestSpanStart, uc, env, maxExtraScale, radiusDip);
+                double x1 = FisheyeMapX(slot.RestSpanEnd, uc, env, maxExtraScale, radiusDip);
+                s = Math.Clamp((x1 - x0) / span, 1.0, maxScale);
+                offsetX = 0.5 * (x0 + x1) - slot.RestCenterX;
+            }
 
             double age = now - slot.BounceStartSec;
             double bounceY = EvaluateLaunchBounceOffsetY(age);
@@ -1655,19 +1740,29 @@ public partial class DockWindow : Window
             }
             if (div.RestCenterX > 0)
             {
-                div.Translate.X = FisheyeMapX(div.RestCenterX, uc, env, maxExtraScale, radiusDip) - div.RestCenterX;
+                div.Translate.X = env > 1e-4
+                    ? FisheyeMapX(div.RestCenterX, uc, env, maxExtraScale, radiusDip) - div.RestCenterX
+                    : 0.0;
             }
         }
 
-        // Breathe sibling glass pill container cleanly around magnified edge slots (0 layout passes on DockItemsPanel)
+        // Breathe sibling glass pill container via pure GPU RenderTransform ONLY (0 layout passes, 0 GlisseRimOverlay rebuilds!)
         if (totalPanelW > 0)
         {
-            double xStart = FisheyeMapX(0.0, uc, env, maxExtraScale, radiusDip);
-            double xEnd = FisheyeMapX(totalPanelW, uc, env, maxExtraScale, radiusDip);
-            double desiredPillW = Math.Max(120.0, (xEnd - xStart) + 40.0);
-            if (Math.Abs(DockPillBorder.Width - desiredPillW) > 0.05)
-                DockPillBorder.Width = desiredPillW;
-            DockPillTranslate.X = 0.5 * (xStart + xEnd - totalPanelW);
+            if (env > 1e-4)
+            {
+                double xStart = FisheyeMapX(0.0, uc, env, maxExtraScale, radiusDip);
+                double xEnd = FisheyeMapX(totalPanelW, uc, env, maxExtraScale, radiusDip);
+                double basePillW = Math.Max(120.0, totalPanelW + 40.0);
+                double desiredPillW = Math.Max(basePillW, (xEnd - xStart) + 40.0);
+                DockPillScale.ScaleX = Math.Clamp(desiredPillW / basePillW, 1.0, 1.18);
+                DockPillTranslate.X = 0.5 * (xStart + xEnd - totalPanelW);
+            }
+            else
+            {
+                DockPillScale.ScaleX = 1.0;
+                DockPillTranslate.X = 0.0;
+            }
         }
 
         UpdateHoveredSlotPreview(closestSlot, closestDist, slotPitch);
@@ -1711,7 +1806,7 @@ public partial class DockWindow : Window
         DockSlideTranslate.BeginAnimation(TranslateTransform.YProperty, null);
         DockSlideContainer.BeginAnimation(OpacityProperty, null);
 
-        if (instant || !TaoMotion.IsMotionEnabled)
+        if (instant || !TaoMotion.IsClientAreaAnimationEnabled)
         {
             _autoHideYSpring.Snap(targetY);
             _autoHideOpacitySpring.Snap(targetOpacity);

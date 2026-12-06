@@ -75,7 +75,16 @@ public sealed class HotkeyService : IHotkeyService, IDisposable
             "系统维护",
             string.Empty,
             h => h.OptimizeMemory,
-            (h, v) => h.OptimizeMemory = v)
+            (h, v) => h.OptimizeMemory = v),
+        new(
+            107,
+            HotkeyActionIds.OpenTaskManager,
+            "打开任务管理器",
+            "任务管理器 / Argus",
+            "系统维护",
+            string.Empty,
+            h => h.OpenTaskManager,
+            (h, v) => h.OpenTaskManager = v)
     };
 
     private readonly IConfigService _config;
@@ -366,6 +375,9 @@ public sealed class HotkeyService : IHotkeyService, IDisposable
                 break;
             case HotkeyActionIds.OptimizeMemory:
                 _ = _systemMonitor.OptimizeMemoryAsync();
+                break;
+            case HotkeyActionIds.OpenTaskManager:
+                _systemMonitor.OpenSystemControl("taskmgr");
                 break;
         }
 

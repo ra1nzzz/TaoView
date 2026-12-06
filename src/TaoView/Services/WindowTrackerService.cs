@@ -19,6 +19,7 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
     private readonly ITrayBridge? _trayBridge;
     private readonly Func<DisplayInfo>? _primaryDisplayProvider;
     private readonly Func<string, string?, bool>? _capabilityLauncher;
+    private readonly Func<string, string, IReadOnlyDictionary<string, string>?, bool>? _capabilityActionInvoker;
     private readonly System.Threading.Timer _pollTimer;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _inFlightPinActivations = new(StringComparer.OrdinalIgnoreCase);
     private int _refreshing;
@@ -37,7 +38,8 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
         Action<SettingsTab> openSettingsAction,
         ITrayBridge? trayBridge = null,
         Func<DisplayInfo>? primaryDisplayProvider = null,
-        Func<string, string?, bool>? capabilityLauncher = null)
+        Func<string, string?, bool>? capabilityLauncher = null,
+        Func<string, string, IReadOnlyDictionary<string, string>?, bool>? capabilityActionInvoker = null)
     {
         _config = config;
         _enumerator = enumerator;
@@ -47,6 +49,7 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
         _trayBridge = trayBridge;
         _primaryDisplayProvider = primaryDisplayProvider;
         _capabilityLauncher = capabilityLauncher;
+        _capabilityActionInvoker = capabilityActionInvoker;
 
         _pollTimer = new System.Threading.Timer(_ => RefreshNow(), null, 200, 4000);
     }
@@ -581,14 +584,69 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
         }
     }
 
+    public bool TryActivateOrToggleByExecutable(string executablePath, string activationMode)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath)) return false;
+        string fullTarget = Path.GetFullPath(executablePath);
+        string procName = Path.GetFileNameWithoutExtension(fullTarget);
+
+        var live = _enumerator.EnumerateVisibleWindows(_config.Current.Dock.PinnedApps);
+        var matched = live.Where(w =>
+            (!string.IsNullOrWhiteSpace(w.ExecutablePath) &&
+             string.Equals(w.ExecutablePath, fullTarget, StringComparison.OrdinalIgnoreCase)) ||
+            (!string.IsNullOrWhiteSpace(procName) &&
+             string.Equals(w.ProcessName, procName, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        if (matched.Count == 0) return false;
+
+        string normMode = ExtensionActivationModes.Normalize(activationMode);
+        var hwnds = matched.Select(m => m.Hwnd).ToList();
+        var primary = matched.FirstOrDefault(m => m.IsActive) ?? matched[0];
+
+        void RunUi()
+        {
+            if (normMode == ExtensionActivationModes.Toggle)
+            {
+                ActivateOrToggleWindowGroup(hwnds);
+            }
+            else if (primary.IsMinimized)
+            {
+                RestoreWindow(primary.Hwnd);
+            }
+            else
+            {
+                _enumerator.FocusWindow(primary.Hwnd);
+            }
+        }
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+            dispatcher.BeginInvoke(RunUi);
+        else
+            RunUi();
+
+        return true;
+    }
+
     public void OpenSystemShortcut(PinnedItemKind kind)
     {
         switch (kind)
         {
             case PinnedItemKind.ThisPC:
+                if (_capabilityActionInvoker?.Invoke(
+                        ExtensionCapabilities.FileManager,
+                        ExtensionActions.Open,
+                        new Dictionary<string, string> { ["path"] = "shell:MyComputerFolder" }) == true)
+                    break;
                 LaunchApp("explorer.exe", "shell:MyComputerFolder");
                 break;
             case PinnedItemKind.RecycleBin:
+                if (_capabilityActionInvoker?.Invoke(
+                        ExtensionCapabilities.FileManager,
+                        ExtensionActions.Trash,
+                        new Dictionary<string, string> { ["path"] = "shell:RecycleBinFolder" }) == true)
+                    break;
                 LaunchApp("explorer.exe", "shell:RecycleBinFolder");
                 break;
             case PinnedItemKind.WindowsSettings:
@@ -598,7 +656,8 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
                 _openSettingsAction(SettingsTab.General);
                 break;
             case PinnedItemKind.Folder:
-                if (_capabilityLauncher?.Invoke(ExtensionCapabilities.FileManager, null) == true)
+                if (_capabilityActionInvoker?.Invoke(ExtensionCapabilities.FileManager, ExtensionActions.Open, null) == true ||
+                    _capabilityLauncher?.Invoke(ExtensionCapabilities.FileManager, null) == true)
                     break;
                 LaunchApp("explorer.exe");
                 break;

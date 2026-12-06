@@ -43,6 +43,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     private readonly UpdateService _updateService;
     private readonly ExtensionManagerService _extensionManagerService;
     private readonly IconPackService _iconPackService;
+    private readonly ExtensionBridgeService _extensionBridgeService;
     private readonly ShellCoordinator _shellCoordinator;
     private readonly TrayIconService _trayIconService;
 
@@ -67,6 +68,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     public IUpdateService Updates => _updateService;
     public IExtensionManagerService Extensions => _extensionManagerService;
     public IIconPackService IconPacks => _iconPackService;
+    public IExtensionBridgeService ExtensionBridge => _extensionBridgeService;
     public IShellCoordinator Shell => _shellCoordinator;
 
     public TaoViewServices()
@@ -119,6 +121,8 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _gitHubNotesSyncService = new GitHubNotesSyncService();
         _extensionManagerService = new ExtensionManagerService(_configService, _gitHubNotesSyncService);
         Func<string, string?, bool> capabilityLauncher = (cap, args) => _extensionManagerService.TryLaunchCapabilityTool(cap, args);
+        Func<string, string, IReadOnlyDictionary<string, string>?, bool> capabilityActionInvoker =
+            (cap, action, vars) => _extensionManagerService.TryInvokeCapabilityAction(cap, action, vars);
 
         WindowTrackerService? trackerRef = null;
         DesktopItemsService? desktopRef = null;
@@ -141,11 +145,27 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
             tab => _shellCoordinator.OpenSettings(tab),
             _trayBridge,
             primaryProvider,
-            capabilityLauncher);
+            capabilityLauncher,
+            capabilityActionInvoker);
         trackerRef = _windowTrackerService;
 
-        _desktopItemsService = new DesktopItemsService(_configService, _iconExtractor);
+        _desktopItemsService = new DesktopItemsService(_configService, _iconExtractor, capabilityActionInvoker);
         desktopRef = _desktopItemsService;
+
+        _extensionBridgeService = new ExtensionBridgeService(
+            _configService,
+            () => _shellCoordinator.GetStatus().IsFullscreenDetected,
+            extId =>
+            {
+                var found = _extensionManagerService.Installed.FirstOrDefault(e =>
+                    e.IsEnabled && e.Manifest.Id.Equals(extId, StringComparison.OrdinalIgnoreCase));
+                return found?.Manifest.Permissions;
+            },
+            () => _desktopItemsService.RefreshNow());
+        _extensionManagerService.SetBridgeHost(_extensionBridgeService);
+        _extensionManagerService.SetWindowProxy(_windowTrackerService.TryActivateOrToggleByExecutable);
+        _configService.ConfigChanged += _ => _extensionBridgeService.BroadcastContextChanged();
+        _shellCoordinator.StatusChanged += _ => _extensionBridgeService.BroadcastContextChanged();
         _systemMonitorService = new SystemMonitorService(
             _configService,
             _metricsCollector,
@@ -196,6 +216,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _hotkeyService.Dispose();
         _silentConsoleService.Dispose();
         _updateService.Dispose();
+        _extensionBridgeService.Dispose();
         _iconPackService.Dispose();
         _extensionManagerService.Dispose();
         _localApiService.Dispose();

@@ -10,9 +10,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>TaoView</AssemblyName>
     <RootNamespace>TaoView</RootNamespace>
-    <Version>2.4.15</Version>
-    <AssemblyVersion>2.4.15.0</AssemblyVersion>
-    <FileVersion>2.4.15.0</FileVersion>
+    <Version>2.4.16</Version>
+    <AssemblyVersion>2.4.16.0</AssemblyVersion>
+    <FileVersion>2.4.16.0</FileVersion>
     <Product>TaoView</Product>
     <Company>TaoView</Company>
     <Description>TaoView v2.4 - Zero-WebView2 &amp; Zero-WinForms native Windows 11 desktop suite</Description>

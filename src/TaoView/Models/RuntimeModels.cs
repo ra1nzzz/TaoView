@@ -326,6 +326,7 @@ public static class HotkeyActionIds
     public const string ToggleDesktopSearch = "ToggleDesktopSearch";
     public const string ToggleNativeDesktopIcons = "ToggleNativeDesktopIcons";
     public const string OptimizeMemory = "OptimizeMemory";
+    public const string OpenTaskManager = "OpenTaskManager";
 }
 
 public enum HotkeyRegistrationStatus

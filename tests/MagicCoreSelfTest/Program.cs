@@ -2834,7 +2834,9 @@ finally
     Check("Default Dock MagnificationScale converges to 1.25 compromise baseline",
         Math.Abs(defCfg.Dock.MagnificationScale - 1.25) < 1e-6);
 
-    string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+    string repoRoot = AppContext.BaseDirectory;
+    while (!string.IsNullOrEmpty(repoRoot) && !Directory.Exists(Path.Combine(repoRoot, "src", "TaoView")))
+        repoRoot = Directory.GetParent(repoRoot)?.FullName ?? string.Empty;
     string rawLogo = Path.Combine(repoRoot, "src", "TaoView", "Assets", "branding", "taoview-logo-raw.png");
     Check("Unused 1.31 MiB taoview-logo-raw.png has been removed",
         !File.Exists(rawLogo));
@@ -3860,6 +3862,7 @@ finally
         argus.RepositoryUrl == "https://github.com/Ray-lea/Argus" &&
         argus.License == "AGPL-3.0" &&
         argus.Capabilities.Contains(ExtensionCapabilities.TaskManager) &&
+        argus.ActivationMode == ExtensionActivationModes.Toggle &&
         parsedArgus &&
         argVer == "0.7.0" &&
         argAsset == "Argus_0.7.0_x64.exe" &&
@@ -3867,6 +3870,142 @@ finally
         argApi == "/repos/Ray-lea/Argus/releases/assets/3" &&
         argSz == 32303104 &&
         argSha == "aab5684c060dbc1b5c0b484f1f2ffd3f479a34a2e5abd0d725035f9f32ccd4a6");
+}
+
+// ==================== 39. Dock Freeze Fix, TSP v1 Protocol Spec, ArgTemplates, Hotkey & Live Named Pipe Bus ====================
+{
+    string repoRoot = AppContext.BaseDirectory;
+    while (!string.IsNullOrEmpty(repoRoot) && !Directory.Exists(Path.Combine(repoRoot, "src", "TaoView")))
+        repoRoot = Directory.GetParent(repoRoot)?.FullName ?? string.Empty;
+    string dockXaml = File.ReadAllText(Path.Combine(repoRoot, "src", "TaoView", "Views", "DockWindow.xaml"));
+    string dockCs = File.ReadAllText(Path.Combine(repoRoot, "src", "TaoView", "Views", "DockWindow.xaml.cs"));
+    int physicsIdx = dockCs.IndexOf("private void OnPhysicsRendering", StringComparison.Ordinal);
+    int updateAutoIdx = dockCs.IndexOf("private void UpdateAutoHideVisualState", StringComparison.Ordinal);
+    string physicsBody = (physicsIdx >= 0 && updateAutoIdx > physicsIdx) ? dockCs[physicsIdx..updateAutoIdx] : string.Empty;
+
+    Check("DockWindow uses GPU DockPillScale without layout Width mutation in OnPhysicsRendering & supports Tier-0 animation",
+        dockXaml.Contains("x:Name=\"DockPillScale\"", StringComparison.Ordinal) &&
+        physicsBody.Contains("TaoMotion.IsClientAreaAnimationEnabled", StringComparison.Ordinal) &&
+        !physicsBody.Contains("DockPillBorder.Width =", StringComparison.Ordinal));
+
+    string protoDocPath = Path.Combine(repoRoot, "docs", "EXTENSION_PROTOCOL.md");
+    string protoDoc = File.Exists(protoDocPath) ? File.ReadAllText(protoDocPath) : string.Empty;
+    Check("EXTENSION_PROTOCOL.md defines TSP v1 tiers, channels, Named Pipe & permissions",
+        protoDoc.Contains("TaoView Shell Protocol (TSP v1)", StringComparison.Ordinal) &&
+        protoDoc.Contains("activationMode", StringComparison.Ordinal) &&
+        protoDoc.Contains("argsTemplates", StringComparison.Ordinal) &&
+        protoDoc.Contains("shell.topbar.setStatus", StringComparison.Ordinal) &&
+        protoDoc.Contains("event.lifecycle.shutdown", StringComparison.Ordinal));
+
+    var fmManifest = new ExtensionManifest
+    {
+        Id = "test-fm",
+        Kind = ExtensionKinds.NativeTool,
+        ArgsTemplates = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["open"] = new() { "--path", "{path}" },
+            ["reveal"] = new() { "--select", "{path}", "--dir", "{dir}" }
+        }
+    };
+    var openArgs = ExtensionManagerService.ExpandArgTemplates(fmManifest, ExtensionActions.Open, new Dictionary<string, string> { ["path"] = @"D:\My Folder" }, null);
+    var revealArgs = ExtensionManagerService.ExpandArgTemplates(fmManifest, ExtensionActions.Reveal, new Dictionary<string, string> { ["path"] = @"D:\My Folder\a b.txt", ["dir"] = @"D:\My Folder" }, null);
+    Check("ExpandArgTemplates expands tokenized argv cleanly without shell splitting & HotkeyActionIds includes OpenTaskManager",
+        openArgs.SequenceEqual(new[] { "--path", @"D:\My Folder" }) &&
+        revealArgs.SequenceEqual(new[] { "--select", @"D:\My Folder\a b.txt", "--dir", @"D:\My Folder" }) &&
+        HotkeyActionIds.OpenTaskManager == "OpenTaskManager" &&
+        new HotkeysSettings().OpenTaskManager == string.Empty);
+
+    // Live Named Pipe JSON-RPC 2.0 integration test against ExtensionBridgeService
+    string pipeCfgDir = Path.Combine(Path.GetTempPath(), "taoview_bridge_cfg_" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var bridgeCfg = new ConfigService(pipeCfgDir);
+        bool desktopRefreshed = false;
+        string? bouncedExt = null;
+        ExtensionStatusPillSnapshot? lastPill = null;
+        string testPipe = "TaoView.ShellBridge.SelfTest." + Guid.NewGuid().ToString("N");
+
+        using var bridge = new ExtensionBridgeService(
+            bridgeCfg,
+            () => false,
+            extId => extId == "rust-files"
+                ? new[] { ExtensionPermissions.DesktopRefresh, ExtensionPermissions.DockBadge, ExtensionPermissions.TopBarStatus }
+                : (extId == "limited-ext" ? Array.Empty<string>() : null),
+            () => desktopRefreshed = true,
+            customPipeName: testPipe);
+
+        bridge.DockBounceRequested += id => bouncedExt = id;
+        bridge.StatusPillChanged += pill => lastPill = pill;
+
+        var env = bridge.BuildColdStartEnvironment("rust-files");
+        string token = env["TAOVIEW_TOKEN"];
+
+        // 1) Unauthorized token fails closed (-32001)
+        using (var badClient = new System.IO.Pipes.NamedPipeClientStream(".", testPipe, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous))
+        {
+            badClient.Connect(3000);
+            using var bw = new StreamWriter(badClient, new System.Text.UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+            using var br = new StreamReader(badClient, new System.Text.UTF8Encoding(false), leaveOpen: true);
+            bw.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"handshake\",\"params\":{\"extensionId\":\"rust-files\",\"token\":\"wrong\"}}");
+            string? badResp = br.ReadLine();
+            bool rejected = badResp is not null && badResp.Contains("-32001", StringComparison.Ordinal);
+
+            // 2) Limited extension gets -32003 on undeclared desktop.refresh
+            bw.WriteLine(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 2, method = "handshake", @params = new { extensionId = "limited-ext", token } }));
+            string? limHs = br.ReadLine();
+            bw.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shell.notifyDesktopRefresh\"}");
+            string? limForbidden = br.ReadLine();
+            Check("ExtensionBridgeService rejects invalid token (-32001) and undeclared permissions (-32003)",
+                rejected &&
+                limHs is not null && limHs.Contains("\"protocolVersion\":1", StringComparison.Ordinal) &&
+                limForbidden is not null && limForbidden.Contains("-32003", StringComparison.Ordinal));
+        }
+
+        // 3) Full authorized session + host broadcasts + graceful shutdown
+        using (var okClient = new System.IO.Pipes.NamedPipeClientStream(".", testPipe, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous))
+        {
+            okClient.Connect(3000);
+            var ow = new StreamWriter(okClient, new System.Text.UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+            var or = new StreamReader(okClient, new System.Text.UTF8Encoding(false), leaveOpen: true);
+            ow.WriteLine(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 10, method = "handshake", @params = new { extensionId = "rust-files", token } }));
+            string? hsResp = or.ReadLine();
+
+            ow.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"shell.notifyDesktopRefresh\"}");
+            string? refResp = or.ReadLine();
+
+            ow.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"shell.dock.bounce\"}");
+            string? bncResp = or.ReadLine();
+
+            ow.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"shell.topbar.setStatus\",\"params\":{\"text\":\"Indexing 1200 files\",\"progress\":42.5,\"severity\":\"info\",\"ttlMs\":5000}}");
+            string? stResp = or.ReadLine();
+
+            bridge.BroadcastContextChanged();
+            string? pushCtx = or.ReadLine();
+
+            var shutdownTask = bridge.RequestExtensionShutdownAsync("rust-files", 500);
+            string? pushShutdown = or.ReadLine();
+
+            Check("ExtensionBridgeService handles handshake, authorized RPCs, host contextChanged & shutdown push",
+                hsResp is not null && hsResp.Contains("\"desktop.refresh\"", StringComparison.Ordinal) &&
+                refResp is not null && refResp.Contains("\"ok\":true", StringComparison.Ordinal) &&
+                bncResp is not null && bncResp.Contains("\"ok\":true", StringComparison.Ordinal) &&
+                stResp is not null && stResp.Contains("\"ok\":true", StringComparison.Ordinal) &&
+                desktopRefreshed &&
+                bouncedExt == "rust-files" &&
+                lastPill is not null && lastPill.Text == "Indexing 1200 files" && Math.Abs((lastPill.Progress ?? 0) - 42.5) < 0.01 &&
+                pushCtx is not null && pushCtx.Contains("event.contextChanged", StringComparison.Ordinal) &&
+                pushShutdown is not null && pushShutdown.Contains("event.lifecycle.shutdown", StringComparison.Ordinal));
+
+            ow.Dispose();
+            or.Dispose();
+            okClient.Close();
+            shutdownTask.GetAwaiter().GetResult();
+        }
+    }
+    finally
+    {
+        try { if (Directory.Exists(pipeCfgDir)) Directory.Delete(pipeCfgDir, recursive: true); } catch { }
+    }
 }
 
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");

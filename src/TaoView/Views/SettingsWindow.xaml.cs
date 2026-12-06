@@ -3214,6 +3214,21 @@ public partial class SettingsWindow : Window
 
         var metaParts = new List<string> { $"v{version}" };
         if (!string.IsNullOrWhiteSpace(author)) metaParts.Add($"原作者 {author}");
+        if (string.Equals(kind, ExtensionKinds.NativeTool, StringComparison.OrdinalIgnoreCase))
+        {
+            string actMode = ExtensionActivationModes.Normalize(inst?.Manifest.ActivationMode ?? cat?.ActivationMode);
+            string actLabel = actMode switch
+            {
+                ExtensionActivationModes.Toggle => "单实例切换",
+                ExtensionActivationModes.IpcCommand => "管道联动",
+                ExtensionActivationModes.Launch => "独立多开",
+                _ => "单实例前置"
+            };
+            metaParts.Add(actLabel);
+        }
+        var perms = inst?.Manifest.Permissions ?? cat?.Permissions;
+        if (perms is { Count: > 0 })
+            metaParts.Add($"权限: {string.Join(", ", perms)}");
         int iconCount = inst?.IconCount ?? cat?.IconCount ?? 0;
         if (iconCount > 0) metaParts.Add($"{iconCount} 枚图标");
         long sizeBytes = inst?.DiskSizeBytes ?? cat?.SizeBytes ?? 0;

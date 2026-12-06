@@ -31,6 +31,7 @@ public sealed class DesktopItemsService : IDesktopItemsService, IDisposable
 
     private readonly IConfigService _config;
     private readonly IIconExtractor _iconExtractor;
+    private readonly Func<string, string, IReadOnlyDictionary<string, string>?, bool>? _capabilityActionInvoker;
     private readonly List<FileSystemWatcher> _watchers = new();
     private readonly System.Threading.Timer _debounceTimer;
     private IReadOnlyList<DesktopFileItem> _items = Array.Empty<DesktopFileItem>();
@@ -84,10 +85,14 @@ public sealed class DesktopItemsService : IDesktopItemsService, IDisposable
     public IReadOnlyList<DesktopFileItem> Items => _items;
     public event Action<IReadOnlyList<DesktopFileItem>>? ItemsChanged;
 
-    public DesktopItemsService(IConfigService config, IIconExtractor iconExtractor)
+    public DesktopItemsService(
+        IConfigService config,
+        IIconExtractor iconExtractor,
+        Func<string, string, IReadOnlyDictionary<string, string>?, bool>? capabilityActionInvoker = null)
     {
         _config = config;
         _iconExtractor = iconExtractor;
+        _capabilityActionInvoker = capabilityActionInvoker;
         _debounceTimer = new System.Threading.Timer(_ => RefreshNow(), null, Timeout.Infinite, Timeout.Infinite);
 
         SetupWatchers();
@@ -126,6 +131,18 @@ public sealed class DesktopItemsService : IDesktopItemsService, IDisposable
         if (string.IsNullOrWhiteSpace(fullPath)) return false;
         try
         {
+            if (Directory.Exists(fullPath) &&
+                _capabilityActionInvoker?.Invoke(
+                    ExtensionCapabilities.FileManager,
+                    ExtensionActions.Open,
+                    new Dictionary<string, string>
+                    {
+                        ["path"] = fullPath,
+                        ["dir"] = fullPath
+                    }) == true)
+            {
+                return true;
+            }
             Process.Start(new ProcessStartInfo(fullPath) { UseShellExecute = true });
             return true;
         }
@@ -140,6 +157,19 @@ public sealed class DesktopItemsService : IDesktopItemsService, IDisposable
         if (string.IsNullOrWhiteSpace(fullPath)) return false;
         try
         {
+            string? dir = Path.GetDirectoryName(fullPath);
+            if (_capabilityActionInvoker?.Invoke(
+                    ExtensionCapabilities.FileManager,
+                    ExtensionActions.Reveal,
+                    new Dictionary<string, string>
+                    {
+                        ["path"] = fullPath,
+                        ["dir"] = dir ?? string.Empty,
+                        ["file"] = Path.GetFileName(fullPath)
+                    }) == true)
+            {
+                return true;
+            }
             Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{fullPath}\"") { UseShellExecute = true });
             return true;
         }

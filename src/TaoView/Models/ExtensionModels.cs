@@ -16,6 +16,44 @@ public static class ExtensionCapabilities
     public const string TaskManager = "task-manager";
 }
 
+public static class ExtensionActivationModes
+{
+    public const string Launch = "launch";
+    public const string FocusOrLaunch = "focus-or-launch";
+    public const string Toggle = "toggle";
+    public const string IpcCommand = "ipc-command";
+
+    public static string Normalize(string? mode) => (mode ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        Launch => Launch,
+        Toggle => Toggle,
+        IpcCommand => IpcCommand,
+        _ => FocusOrLaunch
+    };
+}
+
+public static class ExtensionActions
+{
+    public const string Open = "open";
+    public const string Reveal = "reveal";
+    public const string Trash = "trash";
+}
+
+public static class ExtensionPermissions
+{
+    public const string ShellContextRead = "shell.context.read";
+    public const string TopBarStatus = "shell.topbar.status";
+    public const string DockBadge = "shell.dock.badge";
+    public const string DesktopRefresh = "desktop.refresh";
+    public const string SearchProvider = "search.provider";
+
+    public static bool IsKnown(string? permission) => (permission ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        ShellContextRead or TopBarStatus or DockBadge or DesktopRefresh or SearchProvider => true,
+        _ => false
+    };
+}
+
 public sealed class ExtensionManifest
 {
     public int SchemaVersion { get; set; } = 1;
@@ -33,6 +71,10 @@ public sealed class ExtensionManifest
     public string? IconPackManifestPath { get; set; }
     public string? EntryPoint { get; set; }
     public List<string> DefaultArgs { get; set; } = new();
+    public string ActivationMode { get; set; } = ExtensionActivationModes.FocusOrLaunch;
+    public Dictionary<string, List<string>> ArgsTemplates { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public string? IconPath { get; set; }
+    public List<string> Permissions { get; set; } = new();
 }
 
 public sealed class IconPackManifest
@@ -87,6 +129,10 @@ public sealed class ExtensionCatalogItem
     public string AssetPattern { get; set; } = string.Empty;
     public string InstallFormat { get; set; } = "zip";
     public string TargetExecutableName { get; set; } = string.Empty;
+    public string ActivationMode { get; set; } = ExtensionActivationModes.FocusOrLaunch;
+    public Dictionary<string, List<string>> ArgsTemplates { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public string? IconPath { get; set; }
+    public List<string> Permissions { get; set; } = new();
 
     [JsonIgnore]
     public string? DownloadUrl { get; set; }
@@ -141,3 +187,20 @@ public sealed record IconPackLookupRequest(
 public sealed record IconPackResolvedIcon(
     ImageSource Image,
     bool CompositeWithGlassTile);
+
+public sealed record ShellContextSnapshot(
+    int ProtocolVersion,
+    string AppVersion,
+    string Theme,
+    string AccentColor,
+    double GlassOpacity,
+    string IconStyle,
+    bool ReduceMotion,
+    bool IsFullscreen);
+
+public sealed record ExtensionStatusPillSnapshot(
+    string ExtensionId,
+    string Text,
+    double? Progress,
+    string Severity,
+    DateTimeOffset ExpiresAtUtc);
