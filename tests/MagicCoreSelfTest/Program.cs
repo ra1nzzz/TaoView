@@ -3509,6 +3509,204 @@ finally
         File.ReadAllText(releaseDocPath).Contains("MagicCoreSelfTest", StringComparison.Ordinal) &&
         File.ReadAllText(releaseDocPath).Contains("build-installer.sh", StringComparison.Ordinal) &&
         File.ReadAllText(publishRcScriptPath).Contains("SHA256SUMS.txt", StringComparison.Ordinal));
+
+    // ---- Extensions & Icon Pack Infrastructure ----
+    Check("GitHubNotesSyncService.IsTrustedPublicGitHubUrl enforces HTTPS trusted hosts & custom proxy",
+        GitHubNotesSyncService.IsTrustedPublicGitHubUrl("https://api.github.com/repos/ra1nzzz/TaoView-RC/releases/tags/extensions") &&
+        GitHubNotesSyncService.IsTrustedPublicGitHubUrl("https://release-assets.githubusercontent.com/github-production-release-asset/123") &&
+        GitHubNotesSyncService.IsTrustedPublicGitHubUrl("https://gh-mirror.example.com/asset.zip", "https://gh-mirror.example.com") &&
+        !GitHubNotesSyncService.IsTrustedPublicGitHubUrl("http://github.com/evil.zip") &&
+        !GitHubNotesSyncService.IsTrustedPublicGitHubUrl("https://evil.example.com/asset.zip") &&
+        !GitHubNotesSyncService.IsTrustedPublicGitHubUrl("https://192.168.1.5/asset.zip") &&
+        !GitHubNotesSyncService.IsTrustedPublicGitHubUrl("https://github.com:8443/asset.zip"));
+
+    string sampleRelJson = """
+        {
+          "tag_name": "extensions",
+          "prerelease": true,
+          "assets": [
+            { "name": "TaoView-Ext-gemini-glass-1.0.0.zip", "browser_download_url": "https://github.com/ra1nzzz/TaoView-RC/releases/download/extensions/TaoView-Ext-gemini-glass-1.0.0.zip", "url": "https://api.github.com/repos/ra1nzzz/TaoView-RC/releases/assets/101", "size": 1800000 },
+            { "name": "taoview-files-0.1.0.zip", "browser_download_url": "https://github.com/ra1nzzz/TaoView-RC/releases/download/extensions/taoview-files-0.1.0.zip", "url": "https://api.github.com/repos/ra1nzzz/TaoView-RC/releases/assets/102", "size": 2500000 }
+          ]
+        }
+        """;
+    string sampleCatJson = """
+        {
+          "schemaVersion": 1,
+          "extensions": [
+            { "id": "gemini-glass", "kind": "icon-pack", "name": "Gemini Glass", "version": "1.0.0", "assetName": "TaoView-Ext-gemini-glass-1.0.0.zip", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "iconCount": 28 },
+            { "id": "rust-files", "kind": "native-tool", "name": "TaoFiles Rust", "version": "0.1.0", "capabilities": ["file-manager"], "assetName": "taoview-files-0.1.0.zip", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+          ]
+        }
+        """;
+    var parsedCat = ExtensionManagerService.ParseReleaseAndCatalog(sampleRelJson, sampleCatJson);
+    Check("ExtensionManagerService.ParseReleaseAndCatalog parses icon-pack & native-tool with API asset paths",
+        parsedCat.Count == 2 &&
+        parsedCat.Any(x => x.Id == "gemini-glass" && x.Kind == ExtensionKinds.IconPack && x.ApiAssetPath == "/repos/ra1nzzz/TaoView-RC/releases/assets/101" && x.IconCount == 28) &&
+        parsedCat.Any(x => x.Id == "rust-files" && x.Kind == ExtensionKinds.NativeTool && x.Capabilities.Contains(ExtensionCapabilities.FileManager)));
+
+    string extTestRoot = Path.Combine(Path.GetTempPath(), "taoview_ext_test_" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        Directory.CreateDirectory(extTestRoot);
+        string zipSlipPath = Path.Combine(extTestRoot, "zipslip.zip");
+        using (var za = System.IO.Compression.ZipFile.Open(zipSlipPath, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            var e = za.CreateEntry("../escape.txt");
+            using var sw = new StreamWriter(e.Open());
+            sw.Write("evil");
+        }
+        bool blockedZipSlip = false;
+        try
+        {
+            ExtensionManagerService.ExtractArchiveSafely(zipSlipPath, Path.Combine(extTestRoot, "out_slip"));
+        }
+        catch (InvalidOperationException)
+        {
+            blockedZipSlip = true;
+        }
+        Check("ExtensionManagerService.ExtractArchiveSafely blocks Zip-Slip path traversal", blockedZipSlip);
+
+        // Build a valid 1x1 PNG test icon-pack zip & test local install, lookup, PWA protection, and lock-free uninstall
+        string dataDir = Path.Combine(extTestRoot, "appdata");
+        var cfgSvc = new ConfigService(dataDir);
+        Check("Default TaoViewConfig disables icon packs and carries zero bundled pack id",
+            !cfgSvc.Current.Extensions.IconPackEnabled && string.IsNullOrEmpty(cfgSvc.Current.Extensions.ActiveIconPackId));
+
+        byte[] tinyPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2Z0AAAAASUVORK5CYII=");
+        string packZipPath = Path.Combine(extTestRoot, "test-pack.zip");
+        using (var za = System.IO.Compression.ZipFile.Open(packZipPath, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            void AddText(string name, string text)
+            {
+                var entry = za.CreateEntry(name);
+                using var w = new StreamWriter(entry.Open());
+                w.Write(text);
+            }
+            AddText("extension.json", """
+                {
+                  "schemaVersion": 1,
+                  "id": "test-pack",
+                  "kind": "icon-pack",
+                  "name": "Test Pack",
+                  "version": "1.0.0",
+                  "minAppVersion": "2.0.0",
+                  "arch": "any",
+                  "capabilities": ["icon-pack"],
+                  "iconPackManifestPath": "manifest.json"
+                }
+                """);
+            AddText("manifest.json", """
+                {
+                  "schemaVersion": 1,
+                  "id": "test-pack",
+                  "name": "Test Pack",
+                  "version": "1.0.0",
+                  "compositeWithGlassTile": false,
+                  "previewIcons": ["icons/start.png"],
+                  "rules": [
+                    { "iconFile": "icons/start.png", "kinds": ["StartMenu"] },
+                    { "iconFile": "icons/settings.png", "kinds": ["WindowsSettings", "Settings"], "uris": ["ms-settings:"], "displayNames": ["设置"] },
+                    { "iconFile": "icons/edge.png", "exeNames": ["msedge.exe"], "excludeStandalonePwa": true },
+                    { "iconFile": "icons/folder.png", "kinds": ["Directory", "Folder"] },
+                    { "iconFile": "icons/doc.png", "extensions": [".pdf"] }
+                  ]
+                }
+                """);
+            foreach (string pngName in new[] { "icons/start.png", "icons/settings.png", "icons/edge.png", "icons/folder.png", "icons/doc.png" })
+            {
+                var pe = za.CreateEntry(pngName);
+                using var ps = pe.Open();
+                ps.Write(tinyPng, 0, tinyPng.Length);
+            }
+        }
+
+        using var ghSync = new GitHubNotesSyncService();
+        using var extMgr = new ExtensionManagerService(cfgSvc, ghSync);
+        var extractor = new IconExtractor();
+        using var iconPackSvc = new IconPackService(cfgSvc, extMgr, extractor);
+
+        var installRes = extMgr.InstallFromLocalPathAsync(packZipPath, enableAfterInstall: true).GetAwaiter().GetResult();
+        bool startOk = iconPackSvc.TryGetStartMenuIcon() is not null;
+        bool settingsOk = iconPackSvc.ResolveIcon(new IconPackLookupRequest(Kind: PinnedItemKind.WindowsSettings, Uri: "ms-settings:")) is not null;
+        bool edgeNormalOk = iconPackSvc.ResolveIcon(new IconPackLookupRequest(ExePath: @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", IsStandaloneApp: false)) is not null;
+        bool edgePwaProtected = iconPackSvc.ResolveIcon(new IconPackLookupRequest(ExePath: @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", IsStandaloneApp: true)) is null;
+        bool pdfOk = iconPackSvc.ResolveIcon(new IconPackLookupRequest(Extension: ".pdf", DisplayName: "设置")) is not null;
+        bool folderOk = iconPackSvc.ResolveIcon(new IconPackLookupRequest(IsDirectory: true, DisplayName: "Projects")) is not null;
+        bool disabledOk = extMgr.SetExtensionEnabled("test-pack", false) && iconPackSvc.TryGetStartMenuIcon() is null;
+        bool reenabledOk = extMgr.SetExtensionEnabled("test-pack", true) && iconPackSvc.TryGetStartMenuIcon() is not null;
+        bool uninstallOk = extMgr.UninstallExtension("test-pack") && !Directory.Exists(Path.Combine(extMgr.ExtensionsDirectory, "icon-packs", "test-pack"));
+
+        Check("IconPackService local install, rule lookup, PWA isolation & lock-free uninstall",
+            installRes.Succeeded && startOk && settingsOk && edgeNormalOk && edgePwaProtected && pdfOk && folderOk && disabledOk && reenabledOk && uninstallOk);
+
+        // Native tool capability resolution + path traversal rejection
+        string toolZipPath = Path.Combine(extTestRoot, "test-tool.zip");
+        using (var za = System.IO.Compression.ZipFile.Open(toolZipPath, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            void AddText(string name, string text)
+            {
+                var entry = za.CreateEntry(name);
+                using var w = new StreamWriter(entry.Open());
+                w.Write(text);
+            }
+            AddText("extension.json", """
+                {
+                  "schemaVersion": 1,
+                  "id": "rust-fm",
+                  "kind": "native-tool",
+                  "name": "Rust File Manager",
+                  "version": "0.1.0",
+                  "minAppVersion": "2.0.0",
+                  "arch": "win-x64",
+                  "capabilities": ["file-manager"],
+                  "entryPoint": "bin/taoview-fm.exe"
+                }
+                """);
+            AddText("bin/taoview-fm.exe", "MZ");
+        }
+        var toolInstall = extMgr.InstallFromLocalPathAsync(toolZipPath, enableAfterInstall: true).GetAwaiter().GetResult();
+        var resolvedTool = extMgr.ResolveEnabledToolByCapability(ExtensionCapabilities.FileManager);
+
+        string badToolZipPath = Path.Combine(extTestRoot, "bad-tool.zip");
+        using (var za = System.IO.Compression.ZipFile.Open(badToolZipPath, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            var entry = za.CreateEntry("extension.json");
+            using var w = new StreamWriter(entry.Open());
+            w.Write("""
+                {
+                  "schemaVersion": 1,
+                  "id": "bad-fm",
+                  "kind": "native-tool",
+                  "name": "Bad FM",
+                  "version": "0.1.0",
+                  "capabilities": ["file-manager"],
+                  "entryPoint": "../evil.exe"
+                }
+                """);
+        }
+        var badToolInstall = extMgr.InstallFromLocalPathAsync(badToolZipPath, enableAfterInstall: true).GetAwaiter().GetResult();
+
+        Check("ExtensionManagerService native-tool capability resolution & entryPoint traversal guard",
+            toolInstall.Succeeded &&
+            resolvedTool is not null &&
+            resolvedTool.Manifest.Id == "rust-fm" &&
+            !badToolInstall.Succeeded);
+    }
+    finally
+    {
+        try { if (Directory.Exists(extTestRoot)) Directory.Delete(extTestRoot, recursive: true); } catch { }
+    }
+
+    string extDocPath = Path.Combine(repoRootForModals, "docs", "EXTENSIONS.md");
+    string pubExtScriptPath = Path.Combine(repoRootForModals, "scripts", "publish-extension.sh");
+    Check("Zero-repo icon-pack invariant, EXTENSIONS.md doc & publish-extension.sh exist",
+        !Directory.Exists(Path.Combine(repoRootForModals, "src", "TaoView", "Assets", "gemini")) &&
+        !Directory.Exists(Path.Combine(repoRootForModals, "src", "TaoView", "Assets", "icon-packs")) &&
+        File.Exists(extDocPath) &&
+        File.Exists(pubExtScriptPath) &&
+        File.ReadAllText(extDocPath).Contains("extensions", StringComparison.Ordinal) &&
+        File.ReadAllText(pubExtScriptPath).Contains("extensions-catalog.json", StringComparison.Ordinal));
 }
 
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");

@@ -48,6 +48,7 @@ public interface IIconExtractor
     (string? TargetPath, string? IconLocation)? ResolveShortcut(string lnkPath);
     (string? TargetPath, string? Arguments, string? IconLocation, string? AppUserModelId)? ResolveShortcutDetailed(string lnkPath);
     void InvalidateShellFolderIcon(PinnedItemKind kind);
+    void SetIconPackResolver(Func<IconPackLookupRequest, IconPackResolvedIcon?>? resolver);
     void ClearCache();
 }
 

@@ -109,3 +109,14 @@ bash scripts/publish-rc-release.sh "2.4.13" </dev/null
 如需更新面向终端用户的 `https://github.com/ra1nzzz/TaoView-RC` 仓库首页 `README.md`：
 1. 在临时目录克隆 `https://github.com/ra1nzzz/TaoView-RC.git`；
 2. 仅编辑提交 `README.md` 后推送至 `main`（**严禁把代码或内部部署脚本推送到 `TaoView-RC`**）。
+
+---
+
+## 五、扩展与图标包分发（`extensions` Prerelease）
+
+图标包（`icon-pack`）与未来原生工具扩展（`native-tool`）**不随主安装包打包**，也不进入源码仓库，而是托管于 `ra1nzzz/TaoView-RC` 的专用 **`extensions`（`prerelease: true`）** Release（详见 [docs/EXTENSIONS.md](EXTENSIONS.md)）：
+```bash
+cd /mnt/d/Projects/MagicView
+bash scripts/publish-extension.sh "release/extensions/TaoView-Ext-gemini-glass-1.0.0.zip" </dev/null
+```
+发布后务必确认 `/releases/latest` 仍指向最新的正式版 `vX.Y.Z`，未被 `extensions` 覆盖。

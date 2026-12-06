@@ -41,6 +41,8 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     private readonly LocalApiService _localApiService;
     private readonly SilentConsoleService _silentConsoleService;
     private readonly UpdateService _updateService;
+    private readonly ExtensionManagerService _extensionManagerService;
+    private readonly IconPackService _iconPackService;
     private readonly ShellCoordinator _shellCoordinator;
     private readonly TrayIconService _trayIconService;
 
@@ -63,6 +65,8 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     public ILocalApiService LocalApi => _localApiService;
     public ISilentConsoleService SilentConsoles => _silentConsoleService;
     public IUpdateService Updates => _updateService;
+    public IExtensionManagerService Extensions => _extensionManagerService;
+    public IIconPackService IconPacks => _iconPackService;
     public IShellCoordinator Shell => _shellCoordinator;
 
     public TaoViewServices()
@@ -112,6 +116,23 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
 
         _systemTrayService = new SystemTrayService(_trayBridge, primaryProvider);
 
+        _gitHubNotesSyncService = new GitHubNotesSyncService();
+        _extensionManagerService = new ExtensionManagerService(_configService, _gitHubNotesSyncService);
+        Func<string, string?, bool> capabilityLauncher = (cap, args) => _extensionManagerService.TryLaunchCapabilityTool(cap, args);
+
+        WindowTrackerService? trackerRef = null;
+        DesktopItemsService? desktopRef = null;
+        _iconPackService = new IconPackService(
+            _configService,
+            _extensionManagerService,
+            _iconExtractor,
+            () =>
+            {
+                trackerRef?.RefreshNow(force: true);
+                desktopRef?.RefreshNow();
+            });
+        _iconExtractor.SetIconPackResolver(_iconPackService.ResolveIcon);
+
         _windowTrackerService = new WindowTrackerService(
             _configService,
             _windowEnumerator,
@@ -119,10 +140,13 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
             _genieService,
             tab => _shellCoordinator.OpenSettings(tab),
             _trayBridge,
-            primaryProvider);
+            primaryProvider,
+            capabilityLauncher);
+        trackerRef = _windowTrackerService;
 
         _desktopItemsService = new DesktopItemsService(_configService, _iconExtractor);
-        _systemMonitorService = new SystemMonitorService(_configService, _metricsCollector, _windowEnumerator);
+        desktopRef = _desktopItemsService;
+        _systemMonitorService = new SystemMonitorService(_configService, _metricsCollector, _windowEnumerator, capabilityLauncher);
         _topBarStatusService = new TopBarStatusService(_taskbar);
         _inputMethodService = new InputMethodService(_winEvents);
         _weatherService = new WeatherService();
@@ -130,7 +154,6 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _codingTokenUsageService = new CodingTokenUsageService(_configService);
         _agentStageService = new AgentStageService(_configService, _herdrService, _codingTokenUsageService);
         _hotkeyService = new HotkeyService(_configService, _shellCoordinator, _systemMonitorService);
-        _gitHubNotesSyncService = new GitHubNotesSyncService();
         _notesService = new NotesService(_configService, _gitHubNotesSyncService);
         _agentCliService = new AgentCliService(_configService);
         _magicWidgetService = new MagicWidgetService(_configService, _shellCoordinator, _desktopItemsService, _agentCliService);
@@ -161,6 +184,8 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _hotkeyService.Dispose();
         _silentConsoleService.Dispose();
         _updateService.Dispose();
+        _iconPackService.Dispose();
+        _extensionManagerService.Dispose();
         _localApiService.Dispose();
         _magicWidgetService.Dispose();
         _agentCliService.Dispose();

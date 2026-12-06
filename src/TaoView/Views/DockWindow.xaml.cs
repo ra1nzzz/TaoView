@@ -144,6 +144,7 @@ public partial class DockWindow : Window
         _services.Config.ConfigChanged += OnConfigChanged;
         _services.Windows.WindowsChanged += OnWindowsChanged;
         _services.MagicWidgets.InstalledChanged += OnMagicInstalledChanged;
+        _services.IconPacks.ActivePackChanged += OnIconPackChanged;
         _services.Shell.PrimaryDisplayChanged += OnPrimaryDisplayChanged;
         _services.Shell.DockAutoHideChanged += OnDockAutoHideChanged;
         _services.Shell.StatusChanged += OnShellStatusChanged;
@@ -181,6 +182,7 @@ public partial class DockWindow : Window
         _services.Config.ConfigChanged -= OnConfigChanged;
         _services.Windows.WindowsChanged -= OnWindowsChanged;
         _services.MagicWidgets.InstalledChanged -= OnMagicInstalledChanged;
+        _services.IconPacks.ActivePackChanged -= OnIconPackChanged;
         _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
         _services.Shell.DockAutoHideChanged -= OnDockAutoHideChanged;
         _services.Shell.StatusChanged -= OnShellStatusChanged;
@@ -198,6 +200,11 @@ public partial class DockWindow : Window
 
     private void OnWindowsChanged(IReadOnlyList<WindowItem> windows) => Dispatcher.BeginInvoke(RebuildDockItems);
     private void OnMagicInstalledChanged(ImmutableArray<MagicEntry> _) => Dispatcher.BeginInvoke(RebuildDockItems);
+    private void OnIconPackChanged() => Dispatcher.BeginInvoke(() =>
+    {
+        _lastDockSignature = string.Empty;
+        RebuildDockItems();
+    });
     private void OnPrimaryDisplayChanged(DisplayInfo info) => Dispatcher.BeginInvoke(ApplyDisplayAndConfig);
 
     private void OnShellStatusChanged(AppRuntimeStatus status) => Dispatcher.BeginInvoke(() =>
@@ -309,7 +316,8 @@ public partial class DockWindow : Window
     private string ComputeDockSignature(DockSettings dock, IReadOnlyList<WindowItem> running, IReadOnlyList<MagicEntry> magicDockItems)
     {
         var sb = new System.Text.StringBuilder(256);
-        sb.Append(dock.IconSize).Append('|')
+        sb.Append(_services.IconPacks.Revision).Append('|')
+          .Append(dock.IconSize).Append('|')
           .Append(dock.ShowRunningIndicator).Append('|')
           .Append(dock.ShowSystemShortcuts).Append('|')
           .Append(dock.ShowStartButton).Append('|')
@@ -616,15 +624,33 @@ public partial class DockWindow : Window
         if (item.Kind == PinnedItemKind.StartMenu)
         {
             _startTileBorder = tile;
-            tile.Child = new MorphIcon
+            var startPackIcon = _services.IconPacks.TryGetStartMenuIcon();
+            if (startPackIcon is not null)
             {
-                IconName = "WindowsStart",
-                IconSize = 24,
-                StrokeThickness = 1.5,
-                Foreground = WhiteBrush,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            };
+                var startImg = new Image
+                {
+                    Source = startPackIcon,
+                    Width = Math.Round(glassTileSz * 0.68),
+                    Height = Math.Round(glassTileSz * 0.68),
+                    Stretch = Stretch.Uniform,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                RenderOptions.SetBitmapScalingMode(startImg, BitmapScalingMode.HighQuality);
+                tile.Child = startImg;
+            }
+            else
+            {
+                tile.Child = new MorphIcon
+                {
+                    IconName = "WindowsStart",
+                    IconSize = 24,
+                    StrokeThickness = 1.5,
+                    Foreground = WhiteBrush,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+            }
         }
         else // TrayDrawer -> 1:1 Native Windows 11 Overflow Flyout anchored above Dock!
         {

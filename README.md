@@ -5,7 +5,7 @@
 - 公开发布仓库与安装包下载：[ra1nzzz/TaoView-RC Releases](https://github.com/ra1nzzz/TaoView-RC/releases)
 - 作者：**弈韬** · [GitHub](https://github.com/ra1nzzz) · [X (@yitaoreal)](https://x.com/yitaoreal) · [ytaiv.com](https://ytaiv.com)
 
-## 核心特性（v2.4.13）
+## 核心特性（v2.4.14）
 
 1. **双主题光学桌面材质（MagicTheme & LiquidGlass）**：
    - **MagicTheme（默认）**：中性深炭磨砂玻璃与单点 `#3D7FFF` 流光高亮；
@@ -37,5 +37,6 @@ dotnet publish src\TaoView\TaoView.csproj -c Release -r win-x64 --no-self-contai
 ## 发布流程与安全回滚
 
 - **完整发布 SOP**：双仓库公开发布（`ra1nzzz/TaoView` 源码 + `ra1nzzz/TaoView-RC` 公开分发）与实机同步标准操作流程详见 [docs/RELEASE.md](docs/RELEASE.md)，对应一键发布脚本为 [scripts/publish-rc-release.sh](scripts/publish-rc-release.sh)。
+- **扩展与图标包架构**：支持图标包（`icon-pack`）与原生扩展工具（`native-tool`，预留 `file-manager` / `task-manager` 能力替换槽），默认不随安装包携带，按需从 `ra1nzzz/TaoView-RC`（`extensions` prerelease）加速下载或本地直装，详见 [docs/EXTENSIONS.md](docs/EXTENSIONS.md) 与 [scripts/publish-extension.sh](scripts/publish-extension.sh)。
 - 所有对 Windows 桌面状态的修改（AppBar、任务栏自动隐藏、原生桌面图标、`ANIMATIONINFO`）均原子备份至 `backup.json`，退出、崩溃或注销时无条件恢复原生桌面。
 - 远程部署脚本（`scripts/`）通过未追踪的 `.deploy.env` 或环境变量配置目标主机（模板见 `scripts/.deploy.env.example`）。

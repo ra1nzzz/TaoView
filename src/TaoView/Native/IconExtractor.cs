@@ -45,6 +45,32 @@ public sealed class IconExtractor : IIconExtractor
     private readonly Dictionary<string, string?> _aumidNameCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _aumidIconMissCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConditionalWeakTable<ImageSource, StrongBox<double>> _fillRatioCache = new();
+    private Func<IconPackLookupRequest, IconPackResolvedIcon?>? _iconPackResolver;
+
+    public void SetIconPackResolver(Func<IconPackLookupRequest, IconPackResolvedIcon?>? resolver)
+    {
+        _iconPackResolver = resolver;
+    }
+
+    private ImageSource? TryResolveFromIconPack(IconPackLookupRequest request, int targetPx)
+    {
+        var resolver = _iconPackResolver;
+        if (resolver is null) return null;
+        try
+        {
+            var resolved = resolver(request);
+            if (resolved is null) return null;
+            if (resolved.CompositeWithGlassTile && resolved.Image is BitmapSource bs)
+            {
+                return IconCompositor.Composite(bs, targetPx, isDock: targetPx >= 112);
+            }
+            return resolved.Image;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct SHFILEINFOW
@@ -270,6 +296,62 @@ public sealed class IconExtractor : IIconExtractor
 
         try
         {
+            // Icon pack override (resolves .lnk targets/AUMID/folder/extension before native shell extraction)
+            if (_iconPackResolver is not null)
+            {
+                string? targetExe = null;
+                string? aumid = null;
+                string? ext = isDir ? null : Path.GetExtension(lookupPath);
+                string? displayName = isDir ? Path.GetFileName(lookupPath) : Path.GetFileNameWithoutExtension(lookupPath);
+                bool isStandalone = false;
+
+                if (isFile && string.Equals(ext, ".lnk", StringComparison.OrdinalIgnoreCase))
+                {
+                    var shortcut = ResolveShortcutDetailed(lookupPath);
+                    if (shortcut is not null)
+                    {
+                        targetExe = shortcut.Value.TargetPath;
+                        aumid = shortcut.Value.AppUserModelId;
+                        if (!string.IsNullOrWhiteSpace(shortcut.Value.Arguments) &&
+                            (shortcut.Value.Arguments.Contains("--app-id=", StringComparison.OrdinalIgnoreCase) ||
+                             shortcut.Value.Arguments.Contains("--app=", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            isStandalone = true;
+                        }
+                        if (!string.IsNullOrWhiteSpace(targetExe))
+                        {
+                            if (Directory.Exists(targetExe))
+                            {
+                                isDir = true;
+                                ext = null;
+                            }
+                            else
+                            {
+                                ext = Path.GetExtension(targetExe);
+                            }
+                        }
+                    }
+                }
+                else if (!isDir && string.Equals(ext, ".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    targetExe = lookupPath;
+                }
+
+                var packImg = TryResolveFromIconPack(new IconPackLookupRequest(
+                    Uri: lookupPath,
+                    ExePath: targetExe,
+                    AppUserModelId: aumid,
+                    Extension: ext,
+                    DisplayName: displayName,
+                    IsDirectory: isDir,
+                    IsStandaloneApp: isStandalone), targetPx);
+                if (packImg is not null)
+                {
+                    PutCache(cacheKey, packImg);
+                    return packImg;
+                }
+            }
+
             // Bypass stale Explorer SHIL_JUMBO cache for non-empty .exe installers/binaries via direct PE icon extraction
             if (isFile && fileLength > 0 && lookupPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             {
@@ -336,6 +418,10 @@ public sealed class IconExtractor : IIconExtractor
     public ImageSource? ExtractWindowsSettingsIcon()
     {
         const string key = "SYS_WIN11_SETTINGS";
+        var packImg = TryResolveFromIconPack(new IconPackLookupRequest(
+            Kind: PinnedItemKind.WindowsSettings,
+            Uri: "ms-settings:"), 128);
+        if (packImg is not null) return packImg;
         if (TryGetCache(key, out var cached)) return cached;
 
         var windir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
@@ -385,6 +471,9 @@ public sealed class IconExtractor : IIconExtractor
     {
         if (kind == PinnedItemKind.WindowsSettings)
             return ExtractWindowsSettingsIcon();
+
+        var packImg = TryResolveFromIconPack(new IconPackLookupRequest(Kind: kind), 128);
+        if (packImg is not null) return packImg;
 
         string key = "SHELL_KIND|" + kind;
         if (TryGetCache(key, out var cached)) return cached;
@@ -437,6 +526,12 @@ public sealed class IconExtractor : IIconExtractor
     {
         // For standalone apps (Win11 MSIX Edge PWAs like Muse, classic --app-id= PWAs, UWP apps):
         // NEVER let fallbackExePath (e.g. msedge.exe) shadow the app's own dedicated icon!
+        var packWinImg = TryResolveFromIconPack(new IconPackLookupRequest(
+            ExePath: fallbackExePath,
+            AppUserModelId: appUserModelId,
+            IsStandaloneApp: isStandaloneApp), 128);
+        if (packWinImg is not null) return packWinImg;
+
         if (isStandaloneApp)
         {
             // 1. Explicit RelaunchIconResource (classic --app-id= / msedge_proxy.exe PWAs)
@@ -474,6 +569,9 @@ public sealed class IconExtractor : IIconExtractor
 
         string aumid = appUserModelId.Trim();
         int targetPx = Math.Clamp(preferredSize, 32, 256);
+        var packAumidImg = TryResolveFromIconPack(new IconPackLookupRequest(AppUserModelId: aumid), targetPx);
+        if (packAumidImg is not null) return packAumidImg;
+
         string cacheKey = $"AUMID|{targetPx}|{aumid}";
         if (TryGetCache(cacheKey, out var cached)) return cached;
 

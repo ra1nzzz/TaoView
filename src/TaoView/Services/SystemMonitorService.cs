@@ -9,6 +9,7 @@ public sealed class SystemMonitorService : ISystemMonitorService, IDisposable
     private readonly IConfigService _config;
     private readonly ISystemMetricsCollector _collector;
     private readonly IWindowEnumerator _windowEnumerator;
+    private readonly Func<string, string?, bool>? _capabilityLauncher;
     private readonly System.Threading.Timer _timer;
     private int _polling;
     private int _memCleaning;
@@ -17,11 +18,16 @@ public sealed class SystemMonitorService : ISystemMonitorService, IDisposable
     public SystemMetrics Latest { get; private set; } = new();
     public event Action<SystemMetrics>? MetricsUpdated;
 
-    public SystemMonitorService(IConfigService config, ISystemMetricsCollector collector, IWindowEnumerator windowEnumerator)
+    public SystemMonitorService(
+        IConfigService config,
+        ISystemMetricsCollector collector,
+        IWindowEnumerator windowEnumerator,
+        Func<string, string?, bool>? capabilityLauncher = null)
     {
         _config = config;
         _collector = collector;
         _windowEnumerator = windowEnumerator;
+        _capabilityLauncher = capabilityLauncher;
         _timer = new System.Threading.Timer(_ => PollSafe(), null, 300, 1500);
     }
 
@@ -135,6 +141,12 @@ public sealed class SystemMonitorService : ISystemMonitorService, IDisposable
 
     public void OpenSystemControl(string panel)
     {
+        if (string.Equals(panel, "taskmgr", StringComparison.OrdinalIgnoreCase) &&
+            _capabilityLauncher?.Invoke(ExtensionCapabilities.TaskManager, null) == true)
+        {
+            return;
+        }
+
         string target = panel.ToLowerInvariant() switch
         {
             "network" => "ms-settings:network",

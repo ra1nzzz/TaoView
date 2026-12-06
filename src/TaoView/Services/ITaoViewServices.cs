@@ -29,6 +29,8 @@ public interface ITaoViewServices
     ILocalApiService LocalApi { get; }
     ISilentConsoleService SilentConsoles { get; }
     IUpdateService Updates { get; }
+    IExtensionManagerService Extensions { get; }
+    IIconPackService IconPacks { get; }
     IShellCoordinator Shell { get; }
 }
 
@@ -116,6 +118,7 @@ public interface IWindowTrackerService
     IReadOnlyList<WindowItem> RunningWindows { get; }
     event Action<IReadOnlyList<WindowItem>>? WindowsChanged;
     void RefreshNow();
+    void RefreshNow(bool force);
     void ActivateOrToggleWindow(nint hwnd, Rect? dockIconScreenRectDip = null);
     void ActivateOrToggleWindowGroup(IReadOnlyList<nint> hwnds, Rect? dockIconScreenRectDip = null);
     void ActivateOrLaunchPinnedApp(PinnedAppItem pinned, Rect? dockIconScreenRectDip = null);

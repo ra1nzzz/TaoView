@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -39,6 +40,17 @@ public sealed class GitHubNotesSyncService : IDisposable
         "20.200.245.245",
         "140.82.114.6"
     };
+
+    private static readonly HashSet<string> TrustedPublicGitHubHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "github.com",
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com"
+    };
+
+    private readonly ConcurrentDictionary<string, (IPAddress Ip, string Source, DateTime CachedAtUtc)> _dohHostCache = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -89,6 +101,7 @@ public sealed class GitHubNotesSyncService : IDisposable
             _cachedRouteSettingsKey = string.Empty;
             _cachedFallbackAtUtc = DateTime.MinValue;
         }
+        _dohHostCache.Clear();
     }
 
     internal static string BuildRouteSettingsKey(QuickNotesSyncSettings settings)
@@ -350,6 +363,247 @@ public sealed class GitHubNotesSyncService : IDisposable
         }
 
         return (attempt.Result, attempt.MergedNotes);
+    }
+
+    // ==================== Public Unauthenticated Accelerated Transport (Extensions / Catalog / Assets) ====================
+
+    public async Task<(bool Ok, HttpStatusCode StatusCode, string Body, string RouteId, string RouteDisplayName, string? Error)> GetPublicApiJsonAsync(
+        QuickNotesSyncSettings settings,
+        string apiPath,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(apiPath) || !apiPath.StartsWith('/'))
+            return (false, HttpStatusCode.BadRequest, string.Empty, string.Empty, string.Empty, "无效的 GitHub API 路径");
+
+        return await ExecutePublicRequestWithRouteFallbackAsync(
+            settings,
+            async (route, token) =>
+            {
+                string url = BuildApiUri(route, apiPath);
+                using var client = CreateMultiHostClientForRoute(route, TimeSpan.FromSeconds(12));
+                using var resp = await SendPublicWithValidatedRedirectsAsync(
+                    client,
+                    url,
+                    acceptHeader: "application/vnd.github+json",
+                    route.CustomBaseUrl,
+                    HttpCompletionOption.ResponseContentRead,
+                    token).ConfigureAwait(false);
+                string body = await resp.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+                return (resp.IsSuccessStatusCode, resp.StatusCode, body,
+                    resp.IsSuccessStatusCode ? null : $"GitHub API 返回 HTTP {(int)resp.StatusCode}");
+            },
+            ct).ConfigureAwait(false);
+    }
+
+    public async Task<(bool Ok, HttpStatusCode StatusCode, string Body, string RouteId, string RouteDisplayName, string? Error)> GetPublicTextAssetAsync(
+        QuickNotesSyncSettings settings,
+        string downloadUrl,
+        string? apiAssetPath,
+        int maxBytes = 2 * 1024 * 1024,
+        CancellationToken ct = default)
+    {
+        TryNormalizeCustomBaseUrl(settings.CustomProxyBaseUrl, out string normCustom);
+        if (!IsTrustedPublicGitHubUrl(downloadUrl, normCustom))
+            return (false, HttpStatusCode.BadRequest, string.Empty, string.Empty, string.Empty, "下载地址未通过安全域校验");
+
+        return await ExecutePublicRequestWithRouteFallbackAsync(
+            settings,
+            async (route, token) =>
+            {
+                bool preferApiAsset = !string.IsNullOrWhiteSpace(apiAssetPath) &&
+                    (route.RouteId == GitHubRouteIds.CustomProxy || route.RouteId == GitHubRouteIds.OfficialEdgeRace);
+                string targetUrl = preferApiAsset ? BuildApiUri(route, apiAssetPath!) : downloadUrl;
+                string accept = preferApiAsset ? "application/octet-stream" : "*/*";
+
+                using var client = CreateMultiHostClientForRoute(route, TimeSpan.FromSeconds(20));
+                using var resp = await SendPublicWithValidatedRedirectsAsync(
+                    client,
+                    targetUrl,
+                    acceptHeader: accept,
+                    route.CustomBaseUrl,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    token).ConfigureAwait(false);
+
+                if (!resp.IsSuccessStatusCode)
+                {
+                    return (false, resp.StatusCode, string.Empty, $"下载文本资产失败 (HTTP {(int)resp.StatusCode})");
+                }
+
+                await using var stream = await resp.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                using var ms = new MemoryStream();
+                byte[] buffer = new byte[16384];
+                int read;
+                while ((read = await stream.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
+                {
+                    if (ms.Length + read > maxBytes)
+                        return (false, HttpStatusCode.RequestEntityTooLarge, string.Empty, "资产体积超出安全上限");
+                    ms.Write(buffer, 0, read);
+                }
+
+                string text = Encoding.UTF8.GetString(ms.ToArray());
+                return (true, resp.StatusCode, text, null);
+            },
+            ct).ConfigureAwait(false);
+    }
+
+    public async Task<(bool Ok, string RouteId, string RouteDisplayName, string? Error)> DownloadPublicAssetToFileAsync(
+        QuickNotesSyncSettings settings,
+        string downloadUrl,
+        string? apiAssetPath,
+        string destinationPath,
+        long expectedTotalBytes = 0,
+        IProgress<(long ReceivedBytes, long TotalBytes)>? progress = null,
+        CancellationToken ct = default)
+    {
+        TryNormalizeCustomBaseUrl(settings.CustomProxyBaseUrl, out string normCustom);
+        if (!IsTrustedPublicGitHubUrl(downloadUrl, normCustom))
+            return (false, string.Empty, string.Empty, "下载地址未通过安全域校验");
+
+        var (ok, _, _, routeId, routeDisplay, err) = await ExecutePublicRequestWithRouteFallbackAsync(
+            settings,
+            async (route, token) =>
+            {
+                bool preferApiAsset = !string.IsNullOrWhiteSpace(apiAssetPath) &&
+                    (route.RouteId == GitHubRouteIds.CustomProxy || route.RouteId == GitHubRouteIds.OfficialEdgeRace);
+                string targetUrl = preferApiAsset ? BuildApiUri(route, apiAssetPath!) : downloadUrl;
+                string accept = preferApiAsset ? "application/octet-stream" : "*/*";
+
+                using var client = CreateMultiHostClientForRoute(route, TimeSpan.FromMinutes(5));
+                using var resp = await SendPublicWithValidatedRedirectsAsync(
+                    client,
+                    targetUrl,
+                    acceptHeader: accept,
+                    route.CustomBaseUrl,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    token).ConfigureAwait(false);
+
+                if (!resp.IsSuccessStatusCode)
+                {
+                    return (false, resp.StatusCode, string.Empty, $"下载失败 (HTTP {(int)resp.StatusCode})");
+                }
+
+                long total = resp.Content.Headers.ContentLength ?? expectedTotalBytes;
+                long received = 0;
+                var sw = Stopwatch.StartNew();
+                long lastReportMs = 0;
+
+                string? parentDir = Path.GetDirectoryName(destinationPath);
+                if (!string.IsNullOrWhiteSpace(parentDir)) Directory.CreateDirectory(parentDir);
+
+                await using (var src = await resp.Content.ReadAsStreamAsync(token).ConfigureAwait(false))
+                await using (var dst = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
+                {
+                    byte[] buffer = new byte[65536];
+                    int read;
+                    while ((read = await src.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
+                    {
+                        await dst.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
+                        received += read;
+                        long nowMs = sw.ElapsedMilliseconds;
+                        if (progress is not null && nowMs - lastReportMs >= 100)
+                        {
+                            lastReportMs = nowMs;
+                            progress.Report((received, total));
+                        }
+                    }
+                }
+                progress?.Report((received, total > 0 ? total : received));
+                return (true, resp.StatusCode, string.Empty, null);
+            },
+            ct).ConfigureAwait(false);
+
+        return (ok, routeId, routeDisplay, err);
+    }
+
+    private async Task<(bool Ok, HttpStatusCode StatusCode, string Body, string RouteId, string RouteDisplayName, string? Error)> ExecutePublicRequestWithRouteFallbackAsync(
+        QuickNotesSyncSettings settings,
+        Func<ResolvedRoute, CancellationToken, Task<(bool Ok, HttpStatusCode StatusCode, string Body, string? Error)>> executor,
+        CancellationToken ct)
+    {
+        var (route, resolveError) = await ResolveActiveRouteAsync(settings, ct).ConfigureAwait(false);
+        if (route is null)
+        {
+            return (false, HttpStatusCode.ServiceUnavailable, string.Empty, string.Empty, string.Empty,
+                resolveError ?? "无法连接 GitHub，请检查网络或加速通道设置");
+        }
+
+        async Task<(bool Ok, HttpStatusCode Code, string Body, string? Err, bool TransportErr)> RunOnce(ResolvedRoute r)
+        {
+            try
+            {
+                var (ok, code, body, err) = await executor(r, ct).ConfigureAwait(false);
+                return (ok, code, body, err, false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or SocketException or IOException)
+            {
+                return (false, HttpStatusCode.ServiceUnavailable, string.Empty, $"网络异常（{r.DisplayName}）：{ShortError(ex)}", true);
+            }
+        }
+
+        var attempt = await RunOnce(route).ConfigureAwait(false);
+        if (!attempt.Ok &&
+            attempt.TransportErr &&
+            string.Equals(settings.PreferredRoute, GitHubRouteIds.Auto, StringComparison.OrdinalIgnoreCase) &&
+            route.RouteId == GitHubRouteIds.Default)
+        {
+            InvalidateRouteCache();
+            var fallback = await RaceFastestFallbackRouteAsync(settings, ct).ConfigureAwait(false);
+            if (fallback is not null)
+            {
+                CacheFallbackRoute(fallback, settings);
+                route = fallback;
+                attempt = await RunOnce(fallback).ConfigureAwait(false);
+            }
+        }
+        else if (!attempt.Ok && attempt.TransportErr)
+        {
+            InvalidateRouteCache();
+        }
+
+        return (attempt.Ok, attempt.Code, attempt.Body, route.RouteId, route.DisplayName, attempt.Err);
+    }
+
+    private static async Task<HttpResponseMessage> SendPublicWithValidatedRedirectsAsync(
+        HttpClient client,
+        string initialUrl,
+        string acceptHeader,
+        string? normalizedCustomBaseUrl,
+        HttpCompletionOption completionOption,
+        CancellationToken ct)
+    {
+        string currentUrl = initialUrl;
+        for (int hop = 0; hop < 6; hop++)
+        {
+            if (!IsTrustedPublicGitHubUrl(currentUrl, normalizedCustomBaseUrl))
+                throw new HttpRequestException($"Blocked untrusted redirect target: {currentUrl}");
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, currentUrl);
+            req.Headers.UserAgent.ParseAdd(UserAgent);
+            if (!string.IsNullOrWhiteSpace(acceptHeader))
+                req.Headers.Accept.ParseAdd(acceptHeader);
+
+            var resp = await client.SendAsync(req, completionOption, ct).ConfigureAwait(false);
+            int status = (int)resp.StatusCode;
+            if (status is 301 or 302 or 303 or 307 or 308)
+            {
+                Uri? loc = resp.Headers.Location;
+                resp.Dispose();
+                if (loc is null)
+                    throw new HttpRequestException("Redirect missing Location header");
+
+                Uri resolved = loc.IsAbsoluteUri ? loc : new Uri(new Uri(currentUrl), loc);
+                currentUrl = resolved.ToString();
+                continue;
+            }
+
+            return resp;
+        }
+
+        throw new HttpRequestException("Too many redirects while downloading GitHub asset");
     }
 
     private async Task<(NotesSyncResult Result, List<QuickNoteEntry>? MergedNotes, bool WasTransportError)> SyncOverRouteAsync(
@@ -1139,12 +1393,24 @@ public sealed class GitHubNotesSyncService : IDisposable
         }
     }
 
-    private static async Task<(string? Ip, string Source)> ResolveViaDomesticDohAsync(CancellationToken ct)
+    private Task<(string? Ip, string Source)> ResolveViaDomesticDohAsync(CancellationToken ct)
+        => ResolveHostViaDomesticDohAsync(GitHubApiHost, ct);
+
+    private async Task<(string? Ip, string Source)> ResolveHostViaDomesticDohAsync(string host, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(host))
+            return (null, string.Empty);
+
+        if (_dohHostCache.TryGetValue(host, out var cached) &&
+            DateTime.UtcNow - cached.CachedAtUtc < RouteCacheTtl)
+        {
+            return (cached.Ip.ToString(), cached.Source);
+        }
+
         (string Name, string Url)[] dohEndpoints =
         {
-            ("AliDNS", $"https://dns.alidns.com/resolve?name={GitHubApiHost}&type=A"),
-            ("DNSPod", $"https://doh.pub/dns-query?name={GitHubApiHost}&type=A")
+            ("AliDNS", $"https://dns.alidns.com/resolve?name={Uri.EscapeDataString(host)}&type=A"),
+            ("DNSPod", $"https://doh.pub/dns-query?name={Uri.EscapeDataString(host)}&type=A")
         };
 
         using var handler = new SocketsHttpHandler
@@ -1175,6 +1441,7 @@ public sealed class GitHubNotesSyncService : IDisposable
                     string? data = ans.TryGetProperty("data", out var dEl) && dEl.ValueKind == JsonValueKind.String ? dEl.GetString() : null;
                     if (!string.IsNullOrWhiteSpace(data) && IPAddress.TryParse(data, out var parsed) && parsed.AddressFamily == AddressFamily.InterNetwork)
                     {
+                        _dohHostCache[host] = (parsed, name, DateTime.UtcNow);
                         return (parsed.ToString(), name);
                     }
                 }
@@ -1183,6 +1450,63 @@ public sealed class GitHubNotesSyncService : IDisposable
         }
 
         return (null, string.Empty);
+    }
+
+    private HttpClient CreateMultiHostClientForRoute(ResolvedRoute route, TimeSpan timeout)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = timeout,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+        };
+
+        if (route.RouteId == GitHubRouteIds.LocalProxy && route.LocalProxyPort is int port)
+        {
+            handler.UseProxy = true;
+            handler.Proxy = new WebProxy($"http://127.0.0.1:{port}");
+        }
+        else if (!string.IsNullOrEmpty(route.DirectIp))
+        {
+            var apiIp = IPAddress.Parse(route.DirectIp);
+            handler.UseProxy = false;
+            handler.ConnectCallback = async (context, token) =>
+            {
+                string host = context.DnsEndPoint.Host;
+                IPAddress? targetIp = string.Equals(host, GitHubApiHost, StringComparison.OrdinalIgnoreCase) ? apiIp : null;
+                if (targetIp is null)
+                {
+                    var (dohIp, _) = await ResolveHostViaDomesticDohAsync(host, token).ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(dohIp) && IPAddress.TryParse(dohIp, out var parsed))
+                        targetIp = parsed;
+                }
+
+                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+                {
+                    NoDelay = true
+                };
+                try
+                {
+                    if (targetIp is not null)
+                        await socket.ConnectAsync(targetIp, context.DnsEndPoint.Port, token).ConfigureAwait(false);
+                    else
+                        await socket.ConnectAsync(host, context.DnsEndPoint.Port, token).ConfigureAwait(false);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+            };
+        }
+        else
+        {
+            handler.UseProxy = true;
+        }
+
+        return new HttpClient(handler) { Timeout = timeout };
     }
 
     private static HttpClient CreateClientForRoute(ResolvedRoute route, TimeSpan timeout)
@@ -1310,6 +1634,26 @@ public sealed class GitHubNotesSyncService : IDisposable
         repo = parts[1].Trim();
         return owner.Length > 0 && repo.Length > 0 &&
                !owner.Contains(' ') && !repo.Contains(' ');
+    }
+
+    internal static bool IsTrustedPublicGitHubUrl(string? url, string? normalizedCustomBaseUrl = null)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!uri.IsDefaultPort) return false;
+        if (!string.IsNullOrEmpty(uri.UserInfo)) return false;
+        if (TrustedPublicGitHubHosts.Contains(uri.DnsSafeHost)) return true;
+
+        if (!string.IsNullOrWhiteSpace(normalizedCustomBaseUrl) &&
+            TryNormalizeCustomBaseUrl(normalizedCustomBaseUrl, out string norm) &&
+            Uri.TryCreate(norm, UriKind.Absolute, out var customUri) &&
+            string.Equals(uri.DnsSafeHost, customUri.DnsSafeHost, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     internal static bool TryNormalizeCustomBaseUrl(string? raw, out string normalized)

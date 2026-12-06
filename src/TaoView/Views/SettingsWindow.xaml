@@ -131,6 +131,12 @@
                                         <TextBlock Text="快捷键管理" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
+                                <RadioButton x:Name="NavExtensions" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Extensions">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <controls:MorphIcon IconName="Package" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
+                                        <TextBlock Text="扩展与图标包" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
                                 <RadioButton x:Name="NavAbout" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="About">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <controls:MorphIcon IconName="Cpu" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
@@ -241,6 +247,17 @@
                                                 <ComboBoxItem Content="炽焰流光 (RareFlare)" Tag="rareflare" />
                                                 <ComboBoxItem Content="随心随机 (Random)" Tag="random" />
                                             </ComboBox>
+                                        </DockPanel>
+                                        <Border Height="1" Background="#16FFFFFF" Margin="0,12,0,10" />
+                                        <DockPanel Margin="0,2">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button Content="管理扩展…" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="11.5" Margin="0,0,10,0" Click="OpenExtensionsTab_Click" />
+                                                <CheckBox x:Name="ChkGeneralIconPack" Style="{StaticResource TaoToggleSwitchStyle}" Click="GeneralIconPackToggle_Click" />
+                                            </StackPanel>
+                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="图标包" FontSize="13" Foreground="#FFFFFFFF" />
+                                                <TextBlock x:Name="LblGeneralIconPackStatus" Text="未启用 · 默认按需从发布仓库下载" FontSize="11" Foreground="#8CFFFFFF" Margin="0,2,0,0" />
+                                            </StackPanel>
                                         </DockPanel>
                                     </StackPanel>
                                 </Border>
@@ -868,6 +885,60 @@
                                 </Border>
                             </StackPanel>
 
+                            <!-- ==================== TAB 8B: EXTENSIONS & ICON PACKS ==================== -->
+                            <StackPanel x:Name="TabExtensions" Visibility="Collapsed">
+                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,16">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,8">
+                                            <Button DockPanel.Dock="Right" Content="加速通道设置" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="11.5" Click="OpenNotesRouteSettings_Click" />
+                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="扩展中心（按需下载 · 本地直装）" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
+                                                <TextBlock Text="图标包与原生扩展工具默认不随安装包携带，启用时从 ra1nzzz/TaoView-RC 校验下载（复用便签 GitHub 加速通道）" FontSize="11.5" Foreground="#8CFFFFFF" TextWrapping="Wrap" Margin="0,3,0,0" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <TextBlock x:Name="LblExtensionsRouteInfo" Text="当前加速策略：自动择优（默认优先）" FontSize="11.5" Foreground="#B3FFFFFF" Margin="0,2,0,10" />
+                                        <WrapPanel Margin="0,0,0,6">
+                                            <Button x:Name="BtnRefreshExtensionsCatalog" Content="刷新目录" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" FontSize="12" Margin="0,0,8,4" Click="RefreshExtensionsCatalog_Click" />
+                                            <Button x:Name="BtnInstallLocalExtension" Content="本地安装扩展…" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" FontSize="12" Margin="0,0,8,4" Click="InstallLocalExtension_Click" />
+                                            <Button Content="打开扩展目录" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" FontSize="12" Margin="0,0,0,4" Click="OpenExtensionsFolder_Click" />
+                                        </WrapPanel>
+                                        <ProgressBar x:Name="ExtensionsProgressBar" Height="5" Minimum="0" Maximum="100" Value="0" Visibility="Collapsed"
+                                                     Foreground="{DynamicResource TaoAccentBrush}" Background="#20FFFFFF" BorderThickness="0" Margin="0,6,0,6" />
+                                        <Border x:Name="ExtensionsStatusBanner" Visibility="Collapsed" Background="#14FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1" CornerRadius="8" Padding="11,8" Margin="0,4,0,0">
+                                            <TextBlock x:Name="TxtExtensionsStatus" Text="" FontSize="11.5" Foreground="#CCFFFFFF" TextWrapping="Wrap" />
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,16">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,10">
+                                            <CheckBox x:Name="ChkExtensionsIconPackEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="ExtensionsIconPackToggle_Click" />
+                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="图标包（Icon Packs）" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
+                                                <TextBlock Text="统一替换 Dock 栏、桌面图标与系统入口图标，支持实时切换无需重启" FontSize="11.5" Foreground="#8CFFFFFF" Margin="0,2,0,0" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <StackPanel x:Name="IconPacksListPanel" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,10">
+                                            <Border DockPanel.Dock="Right" Background="#16FFFFFF" CornerRadius="6" Padding="8,2.5" VerticalAlignment="Center">
+                                                <TextBlock Text="能力扩展架构" FontSize="10.5" Foreground="#B3FFFFFF" />
+                                            </Border>
+                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="原生扩展工具（Native Tools）" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
+                                                <TextBlock Text="支持按需下载或本地安装独立原生工具（如 Rust 文件管理器、任务管理器等），启用后自动接管对应入口" FontSize="11.5" Foreground="#8CFFFFFF" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <StackPanel x:Name="NativeToolsListPanel" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
                             <!-- ==================== TAB 9: ABOUT ==================== -->
                             <StackPanel x:Name="TabAbout" Visibility="Collapsed">
                                 <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="20,18" Margin="0,0,0,20">
@@ -885,7 +956,7 @@
 
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                             <TextBlock Text="TAOVIEW" FontSize="22" FontWeight="Bold" Foreground="#FFFFFFFF" />
-                                            <TextBlock x:Name="AboutVersionText" Text="版本 2.4.13" FontSize="12.5" Foreground="#B3FFFFFF" Margin="0,4,0,0" />
+                                            <TextBlock x:Name="AboutVersionText" Text="版本 2.4.14" FontSize="12.5" Foreground="#B3FFFFFF" Margin="0,4,0,0" />
                                             <TextBlock Text="原生 Windows 11 轻量桌面套件"
                                                        FontSize="12" Foreground="#73FFFFFF" Margin="0,6,0,0" />
                                         </StackPanel>

@@ -181,8 +181,9 @@ public sealed class ConfigService : IConfigService
                     bool hadNotesSyncSection = json.Contains("\"NotesSync\"", StringComparison.OrdinalIgnoreCase);
                     bool hadMagicSection = json.Contains("\"MagicWidgets\"", StringComparison.OrdinalIgnoreCase);
                     bool hadLocalApiSection = json.Contains("\"LocalApi\"", StringComparison.OrdinalIgnoreCase);
+                    bool hadExtensionsSection = json.Contains("\"Extensions\"", StringComparison.OrdinalIgnoreCase);
                     bool appended = Normalize(loaded);
-                    if (migrated || appended || !hadHotkeysSection || !hadNotesSyncSection || !hadMagicSection || !hadLocalApiSection) SaveInternal(loaded);
+                    if (migrated || appended || !hadHotkeysSection || !hadNotesSyncSection || !hadMagicSection || !hadLocalApiSection || !hadExtensionsSection) SaveInternal(loaded);
                     return loaded;
                 }
             }
@@ -258,6 +259,14 @@ public sealed class ConfigService : IConfigService
         }
         if (cfg.LocalApi.Port < 1024 || cfg.LocalApi.Port > 65535)
             cfg.LocalApi.Port = 29760;
+
+        if (cfg.Extensions is null)
+        {
+            cfg.Extensions = new ExtensionsSettings();
+            appendedNewDefaults = true;
+        }
+        cfg.Extensions.ActiveIconPackId ??= string.Empty;
+        cfg.Extensions.EnabledExtensionIds ??= new List<string>();
 
         if (string.IsNullOrWhiteSpace(cfg.TopBar.BrandText))
             cfg.TopBar.BrandText = "TAOVIEW";

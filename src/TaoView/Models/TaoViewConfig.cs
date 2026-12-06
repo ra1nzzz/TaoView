@@ -84,6 +84,7 @@ public enum SettingsTab
     Wallpaper,
     Hotkeys,
     MagicWidgets,
+    Extensions,
     About
 }
 
@@ -102,6 +103,14 @@ public sealed class TaoViewConfig
     public MagicWidgetsSettings MagicWidgets { get; set; } = new();
     public LocalApiSettings LocalApi { get; set; } = new();
     public SilentConsoleSettings SilentConsole { get; set; } = new();
+    public ExtensionsSettings Extensions { get; set; } = new();
+}
+
+public sealed class ExtensionsSettings
+{
+    public bool IconPackEnabled { get; set; } = false;
+    public string ActiveIconPackId { get; set; } = string.Empty;
+    public List<string> EnabledExtensionIds { get; set; } = new();
 }
 
 public sealed class SilentConsoleSettings

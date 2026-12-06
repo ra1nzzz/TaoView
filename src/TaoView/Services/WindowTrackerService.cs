@@ -18,6 +18,7 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
     private readonly Action<SettingsTab> _openSettingsAction;
     private readonly ITrayBridge? _trayBridge;
     private readonly Func<DisplayInfo>? _primaryDisplayProvider;
+    private readonly Func<string, string?, bool>? _capabilityLauncher;
     private readonly System.Threading.Timer _pollTimer;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _inFlightPinActivations = new(StringComparer.OrdinalIgnoreCase);
     private int _refreshing;
@@ -35,7 +36,8 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
         IGenieService genie,
         Action<SettingsTab> openSettingsAction,
         ITrayBridge? trayBridge = null,
-        Func<DisplayInfo>? primaryDisplayProvider = null)
+        Func<DisplayInfo>? primaryDisplayProvider = null,
+        Func<string, string?, bool>? capabilityLauncher = null)
     {
         _config = config;
         _enumerator = enumerator;
@@ -44,8 +46,18 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
         _openSettingsAction = openSettingsAction;
         _trayBridge = trayBridge;
         _primaryDisplayProvider = primaryDisplayProvider;
+        _capabilityLauncher = capabilityLauncher;
 
         _pollTimer = new System.Threading.Timer(_ => RefreshNow(), null, 200, 4000);
+    }
+
+    public void RefreshNow(bool force)
+    {
+        if (force)
+        {
+            _lastFingerprint = string.Empty;
+        }
+        RefreshNow();
     }
 
     public void RefreshNow()
@@ -547,6 +559,14 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
                 return;
             }
 
+            if (string.IsNullOrWhiteSpace(arguments) &&
+                Path.GetFileName(executablePath).Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) &&
+                _capabilityLauncher?.Invoke(ExtensionCapabilities.FileManager, null) == true)
+            {
+                Task.Delay(500).ContinueWith(_ => RefreshNow());
+                return;
+            }
+
             var psi = new ProcessStartInfo(executablePath)
             {
                 Arguments = arguments ?? string.Empty,
@@ -578,6 +598,8 @@ public sealed class WindowTrackerService : IWindowTrackerService, IDisposable
                 _openSettingsAction(SettingsTab.General);
                 break;
             case PinnedItemKind.Folder:
+                if (_capabilityLauncher?.Invoke(ExtensionCapabilities.FileManager, null) == true)
+                    break;
                 LaunchApp("explorer.exe");
                 break;
         }

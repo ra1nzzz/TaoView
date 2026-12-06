@@ -77,6 +77,10 @@ public partial class SettingsWindow : Window
         _services.LocalApi.StatusChanged += OnLocalApiStatusChanged;
         _services.SilentConsoles.SilencedWindowsChanged += OnSilencedConsolesChanged;
         _services.Updates.StatusChanged += OnUpdateStatusChanged;
+        _services.Extensions.StatusChanged += OnExtensionStatusChanged;
+        _services.Extensions.ExtensionsChanged += OnExtensionsChanged;
+        _services.Extensions.CatalogChanged += OnExtensionsCatalogChanged;
+        _services.IconPacks.ActivePackChanged += OnIconPackChanged;
 
         PreviewKeyDown += SettingsWindow_PreviewKeyDown;
         Activated += (_, _) => UpdateAboutOrbPlayback();
@@ -95,6 +99,8 @@ public partial class SettingsWindow : Window
         RenderLocalApiStatus(_services.LocalApi.Status);
         RenderSilencedConsoles(_services.SilentConsoles.SilencedWindows);
         RenderUpdateStatus(_services.Updates.Latest);
+        RenderExtensionStatus(_services.Extensions.Status);
+        RebuildExtensionsLists();
         RefreshDiagnostics();
         SelectTab(initialTab);
     }
@@ -144,6 +150,10 @@ public partial class SettingsWindow : Window
         _services.LocalApi.StatusChanged -= OnLocalApiStatusChanged;
         _services.SilentConsoles.SilencedWindowsChanged -= OnSilencedConsolesChanged;
         _services.Updates.StatusChanged -= OnUpdateStatusChanged;
+        _services.Extensions.StatusChanged -= OnExtensionStatusChanged;
+        _services.Extensions.ExtensionsChanged -= OnExtensionsChanged;
+        _services.Extensions.CatalogChanged -= OnExtensionsCatalogChanged;
+        _services.IconPacks.ActivePackChanged -= OnIconPackChanged;
         base.OnClosed(e);
     }
 
@@ -160,6 +170,7 @@ public partial class SettingsWindow : Window
         TabGenie.Visibility = tab == SettingsTab.Genie ? Visibility.Visible : Visibility.Collapsed;
         TabWallpaper.Visibility = tab == SettingsTab.Wallpaper ? Visibility.Visible : Visibility.Collapsed;
         TabHotkeys.Visibility = tab == SettingsTab.Hotkeys ? Visibility.Visible : Visibility.Collapsed;
+        TabExtensions.Visibility = tab == SettingsTab.Extensions ? Visibility.Visible : Visibility.Collapsed;
         TabAbout.Visibility = tab == SettingsTab.About ? Visibility.Visible : Visibility.Collapsed;
 
         (RadioButton nav, string title, StackPanel activePanel) = tab switch
@@ -172,6 +183,7 @@ public partial class SettingsWindow : Window
             SettingsTab.Genie => (NavGenie, "窗口收放动画", TabGenie),
             SettingsTab.Wallpaper => (NavWallpaper, "动态壁纸", TabWallpaper),
             SettingsTab.Hotkeys => (NavHotkeys, "快捷键管理", TabHotkeys),
+            SettingsTab.Extensions => (NavExtensions, "扩展与图标包", TabExtensions),
             SettingsTab.About => (NavAbout, "运行状态与关于", TabAbout),
             _ => (NavGeneral, "常规与启动", TabGeneral)
         };
@@ -191,6 +203,14 @@ public partial class SettingsWindow : Window
             RebuildMagicInstalledList(_services.MagicWidgets.Installed);
         }
         if (tab == SettingsTab.Hotkeys) RebuildHotkeysList(_services.Hotkeys.GetAllBindings());
+        if (tab == SettingsTab.Extensions)
+        {
+            RebuildExtensionsLists();
+            if (_services.Extensions.Catalog.IsDefaultOrEmpty)
+            {
+                _ = _services.Extensions.RefreshCatalogAsync();
+            }
+        }
         if (tab == SettingsTab.About) RefreshDiagnostics();
     }
 
@@ -257,6 +277,7 @@ public partial class SettingsWindow : Window
             SelectComboByTag(CmbOrbPalette, cfg.General.FluidOrbPalette);
             AboutFluidOrb.CustomPaletteSpec = cfg.General.CustomPaletteSpec;
             AboutFluidOrb.Palette = cfg.General.FluidOrbPalette;
+            SyncIconPackSummaryUi(cfg);
 
             // TopBar
             ChkTopBarEnabled.IsChecked = cfg.TopBar.Enabled;
@@ -2781,5 +2802,404 @@ public partial class SettingsWindow : Window
         var b = new SolidColorBrush(c);
         b.Freeze();
         return b;
+    }
+
+    // ==================== EXTENSIONS & ICON PACKS ====================
+
+    private void OnExtensionStatusChanged(ExtensionStatusSnapshot snap) =>
+        Dispatcher.BeginInvoke(() => RenderExtensionStatus(snap));
+
+    private void OnExtensionsChanged(ImmutableArray<InstalledExtensionInfo> _) =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            SyncIconPackSummaryUi(_services.Config.Current);
+            RebuildExtensionsLists();
+        });
+
+    private void OnExtensionsCatalogChanged(ImmutableArray<ExtensionCatalogItem> _) =>
+        Dispatcher.BeginInvoke(RebuildExtensionsLists);
+
+    private void OnIconPackChanged() =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            SyncIconPackSummaryUi(_services.Config.Current);
+            RebuildExtensionsLists();
+        });
+
+    private void SyncIconPackSummaryUi(TaoViewConfig cfg)
+    {
+        var active = _services.IconPacks.ActivePack;
+        bool enabled = cfg.Extensions?.IconPackEnabled == true && active is not null;
+        bool prevBinding = _isBinding;
+        _isBinding = true;
+        try
+        {
+            ChkGeneralIconPack.IsChecked = enabled;
+            ChkExtensionsIconPackEnabled.IsChecked = enabled;
+        }
+        finally
+        {
+            _isBinding = prevBinding;
+        }
+
+        LblGeneralIconPackStatus.Text = enabled && active is not null
+            ? $"已启用：{active.Manifest.Name} v{active.Manifest.Version}（{active.IconCount} 枚图标）"
+            : (_services.Extensions.Installed.Any(e => string.Equals(e.Manifest.Kind, ExtensionKinds.IconPack, StringComparison.OrdinalIgnoreCase))
+                ? "未启用 · 已安装本地图标包，点击即可切换"
+                : "未启用 · 默认按需从发布仓库下载");
+
+        string routeName = GitHubNotesSyncService.GetRouteDisplayName(cfg.NotesSync?.PreferredRoute);
+        string customNote = string.Equals(cfg.NotesSync?.PreferredRoute, GitHubRouteIds.CustomProxy, StringComparison.OrdinalIgnoreCase) &&
+                            !string.IsNullOrWhiteSpace(cfg.NotesSync?.CustomProxyBaseUrl)
+            ? $" ({cfg.NotesSync.CustomProxyBaseUrl})"
+            : string.Empty;
+        LblExtensionsRouteInfo.Text = $"当前 GitHub 加速通道：{routeName}{customNote}";
+    }
+
+    private void OpenExtensionsTab_Click(object sender, RoutedEventArgs e) => SelectTab(SettingsTab.Extensions);
+
+    private void OpenNotesRouteSettings_Click(object sender, RoutedEventArgs e) => SelectTab(SettingsTab.Widgets);
+
+    private async void GeneralIconPackToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        await HandleIconPackToggleAsync(ChkGeneralIconPack);
+    }
+
+    private async void ExtensionsIconPackToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBinding) return;
+        await HandleIconPackToggleAsync(ChkExtensionsIconPackEnabled);
+    }
+
+    private async Task HandleIconPackToggleAsync(CheckBox toggle)
+    {
+        bool wantsOn = toggle.IsChecked == true;
+        if (!wantsOn)
+        {
+            _services.IconPacks.DisableIconPack();
+            return;
+        }
+
+        toggle.IsEnabled = false;
+        try
+        {
+            var res = await _services.IconPacks.EnableOrDownloadDefaultPackAsync();
+            if (!res.Succeeded)
+            {
+                bool prev = _isBinding;
+                _isBinding = true;
+                toggle.IsChecked = false;
+                _isBinding = prev;
+                TaoMotion.ShakeHorizontal(toggle);
+                RenderExtensionStatus(new ExtensionStatusSnapshot(ExtensionOperationState.Error, res.Message, 0.0));
+            }
+        }
+        finally
+        {
+            toggle.IsEnabled = true;
+        }
+    }
+
+    private async void RefreshExtensionsCatalog_Click(object sender, RoutedEventArgs e)
+    {
+        await _services.Extensions.RefreshCatalogAsync();
+    }
+
+    private async void InstallLocalExtension_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择本地 TaoView 扩展包或图标包",
+            Filter = "TaoView 扩展 / 图标包 (*.zip;extension.json;manifest.json)|*.zip;extension.json;manifest.json|所有文件 (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        var res = await _services.Extensions.InstallFromLocalPathAsync(dlg.FileName, enableAfterInstall: true);
+        if (!res.Succeeded)
+        {
+            RenderExtensionStatus(new ExtensionStatusSnapshot(ExtensionOperationState.Error, res.Message, 0.0));
+        }
+    }
+
+    private void OpenExtensionsFolder_Click(object sender, RoutedEventArgs e)
+    {
+        _services.Extensions.OpenExtensionsFolder();
+    }
+
+    private void RenderExtensionStatus(ExtensionStatusSnapshot snap)
+    {
+        bool busy = snap.State is ExtensionOperationState.RefreshingCatalog
+            or ExtensionOperationState.Downloading
+            or ExtensionOperationState.Verifying
+            or ExtensionOperationState.Installing;
+
+        BtnRefreshExtensionsCatalog.IsEnabled = !busy;
+        BtnInstallLocalExtension.IsEnabled = !busy;
+
+        if (snap.State is ExtensionOperationState.Downloading or ExtensionOperationState.Verifying or ExtensionOperationState.Installing)
+        {
+            ExtensionsProgressBar.Value = Math.Clamp(snap.Progress * 100.0, 0.0, 100.0);
+            ExtensionsProgressBar.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ExtensionsProgressBar.Visibility = Visibility.Collapsed;
+        }
+
+        if (!string.IsNullOrWhiteSpace(snap.StatusMessage) && snap.State != ExtensionOperationState.Idle)
+        {
+            ExtensionsStatusBanner.Visibility = Visibility.Visible;
+            TxtExtensionsStatus.Text = snap.StatusMessage;
+            if (snap.State == ExtensionOperationState.Error)
+            {
+                ExtensionsStatusBanner.Background = AmberBadgeBg;
+                ExtensionsStatusBanner.BorderBrush = AmberBannerBorder;
+                TxtExtensionsStatus.Foreground = AmberTextBrush;
+            }
+            else if (snap.State == ExtensionOperationState.Ready)
+            {
+                ExtensionsStatusBanner.Background = MintBadgeBg;
+                ExtensionsStatusBanner.BorderBrush = RowBorder;
+                TxtExtensionsStatus.Foreground = MintTextBrush;
+            }
+            else
+            {
+                ExtensionsStatusBanner.Background = InfoBannerBg;
+                ExtensionsStatusBanner.BorderBrush = InfoBannerBorder;
+                TxtExtensionsStatus.Foreground = TextPrimary;
+            }
+        }
+        else
+        {
+            ExtensionsStatusBanner.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void RebuildExtensionsLists()
+    {
+        IconPacksListPanel.Children.Clear();
+        NativeToolsListPanel.Children.Clear();
+
+        var installedAll = _services.Extensions.Installed;
+        var catalogAll = _services.Extensions.Catalog;
+
+        BuildKindSection(IconPacksListPanel, ExtensionKinds.IconPack, installedAll, catalogAll);
+        BuildKindSection(NativeToolsListPanel, ExtensionKinds.NativeTool, installedAll, catalogAll);
+    }
+
+    private void BuildKindSection(
+        StackPanel host,
+        string kind,
+        ImmutableArray<InstalledExtensionInfo> installedAll,
+        ImmutableArray<ExtensionCatalogItem> catalogAll)
+    {
+        var installed = installedAll.Where(e => string.Equals(e.Manifest.Kind, kind, StringComparison.OrdinalIgnoreCase)).ToList();
+        var catalog = catalogAll.Where(c => string.Equals(c.Kind, kind, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        var ids = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in installed) if (seen.Add(e.Manifest.Id)) ids.Add(e.Manifest.Id);
+        foreach (var c in catalog) if (seen.Add(c.Id)) ids.Add(c.Id);
+
+        if (ids.Count == 0)
+        {
+            string emptyMsg = kind == ExtensionKinds.IconPack
+                ? "暂未安装图标包，点击上方“刷新目录”在线下载，或使用“本地安装扩展…”导入图标包。"
+                : "当前暂无已安装或已发布的原生扩展工具。未来可通过此扩展槽按需安装 Rust 文件管理器（file-manager）或任务管理器（task-manager）等原生模块。";
+            host.Children.Add(new TextBlock
+            {
+                Text = emptyMsg,
+                FontSize = 11.5,
+                Foreground = TextMuted,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(2, 4, 2, 2)
+            });
+            return;
+        }
+
+        foreach (string id in ids)
+        {
+            var inst = installed.FirstOrDefault(e => e.Manifest.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+            var cat = catalog.FirstOrDefault(c => c.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+            host.Children.Add(CreateExtensionRowCard(kind, id, inst, cat));
+        }
+    }
+
+    private Border CreateExtensionRowCard(
+        string kind,
+        string id,
+        InstalledExtensionInfo? inst,
+        ExtensionCatalogItem? cat)
+    {
+        string name = inst?.Manifest.Name ?? cat?.Name ?? id;
+        string version = inst?.Manifest.Version ?? cat?.Version ?? "1.0.0";
+        string author = inst?.Manifest.Author ?? cat?.Author ?? string.Empty;
+        string desc = inst?.Manifest.Description ?? cat?.Description ?? string.Empty;
+        bool isInstalled = inst is not null;
+        bool isEnabled = inst?.IsEnabled == true;
+        bool hasUpdate = inst is not null && cat is not null &&
+            UpdateService.CompareSemVer(cat.Version, inst.Manifest.Version) > 0;
+
+        var row = new Border
+        {
+            Background = RowBg,
+            BorderBrush = isEnabled ? InfoBannerBorder : RowBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14, 12, 14, 12),
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+
+        var dp = new DockPanel();
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        if (!isInstalled && cat is not null)
+        {
+            var dlBtn = new Button
+            {
+                Content = "下载并启用",
+                Style = (Style)FindResource("TaoPrimaryButtonStyle"),
+                Padding = new Thickness(12, 5, 12, 5),
+                FontSize = 11.5
+            };
+            dlBtn.Click += async (_, _) => await _services.Extensions.DownloadAndInstallAsync(id, enableAfterInstall: true);
+            actions.Children.Add(dlBtn);
+        }
+        else if (isInstalled)
+        {
+            if (hasUpdate && cat is not null)
+            {
+                var updBtn = new Button
+                {
+                    Content = $"更新 v{cat.Version}",
+                    Style = (Style)FindResource("TaoPrimaryButtonStyle"),
+                    Padding = new Thickness(10, 5, 10, 5),
+                    FontSize = 11.5,
+                    Margin = new Thickness(0, 0, 6, 0)
+                };
+                updBtn.Click += async (_, _) => await _services.Extensions.DownloadAndInstallAsync(id, enableAfterInstall: isEnabled);
+                actions.Children.Add(updBtn);
+            }
+
+            if (string.Equals(kind, ExtensionKinds.NativeTool, StringComparison.OrdinalIgnoreCase) && isEnabled)
+            {
+                var runBtn = new Button
+                {
+                    Content = "启动",
+                    Style = (Style)FindResource("TaoGlassButtonStyle"),
+                    Padding = new Thickness(10, 5, 10, 5),
+                    FontSize = 11.5,
+                    Margin = new Thickness(0, 0, 6, 0)
+                };
+                runBtn.Click += (_, _) => _services.Extensions.LaunchToolExtension(id);
+                actions.Children.Add(runBtn);
+            }
+
+            var toggleBtn = new Button
+            {
+                Content = isEnabled ? "停用" : "启用",
+                Style = (Style)FindResource(isEnabled ? "TaoGlassButtonStyle" : "TaoPrimaryButtonStyle"),
+                Padding = new Thickness(11, 5, 11, 5),
+                FontSize = 11.5,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            toggleBtn.Click += (_, _) => _services.Extensions.SetExtensionEnabled(id, !isEnabled);
+            actions.Children.Add(toggleBtn);
+
+            var removeBtn = new Button
+            {
+                Content = "移除",
+                Style = (Style)FindResource("TaoGlassButtonStyle"),
+                Padding = new Thickness(10, 5, 10, 5),
+                FontSize = 11.5,
+                Foreground = TextMuted
+            };
+            removeBtn.Click += (_, _) => TaoMotion.ArmOrExecute(removeBtn, "确认移除", () => _services.Extensions.UninstallExtension(id));
+            actions.Children.Add(removeBtn);
+        }
+
+        DockPanel.SetDock(actions, Dock.Right);
+        dp.Children.Add(actions);
+
+        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = name,
+            FontSize = 13,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = TextPrimary,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        titleRow.Children.Add(new Border
+        {
+            Background = isEnabled ? MintBadgeBg : MutedBadgeBg,
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(6, 1.5, 6, 1.5),
+            Margin = new Thickness(8, 0, 0, 0),
+            Child = new TextBlock
+            {
+                Text = isEnabled ? "已启用" : (isInstalled ? "已安装" : "可下载"),
+                FontSize = 10,
+                Foreground = isEnabled ? MintTextBrush : TextMuted
+            }
+        });
+        info.Children.Add(titleRow);
+
+        var metaParts = new List<string> { $"v{version}" };
+        if (!string.IsNullOrWhiteSpace(author)) metaParts.Add($"作者 {author}");
+        int iconCount = inst?.IconCount ?? cat?.IconCount ?? 0;
+        if (iconCount > 0) metaParts.Add($"{iconCount} 枚图标");
+        long sizeBytes = inst?.DiskSizeBytes ?? cat?.SizeBytes ?? 0;
+        if (sizeBytes > 0) metaParts.Add($"{sizeBytes / (1024.0 * 1024.0):F1} MB");
+
+        info.Children.Add(new TextBlock
+        {
+            Text = string.Join(" · ", metaParts),
+            FontSize = 11,
+            Foreground = TextMuted,
+            Margin = new Thickness(0, 3, 0, 0)
+        });
+
+        if (!string.IsNullOrWhiteSpace(desc))
+        {
+            info.Children.Add(new TextBlock
+            {
+                Text = desc,
+                FontSize = 11,
+                Foreground = TextMuted,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+        }
+
+        if (isInstalled && string.Equals(kind, ExtensionKinds.IconPack, StringComparison.OrdinalIgnoreCase))
+        {
+            var previews = _services.IconPacks.GetPreviewIcons(id, 6);
+            if (previews.Count > 0)
+            {
+                var strip = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+                foreach (var src in previews)
+                {
+                    var img = new System.Windows.Controls.Image
+                    {
+                        Source = src,
+                        Width = 26,
+                        Height = 26,
+                        Margin = new Thickness(0, 0, 6, 0),
+                        Stretch = System.Windows.Media.Stretch.Uniform
+                    };
+                    System.Windows.Media.RenderOptions.SetBitmapScalingMode(img, System.Windows.Media.BitmapScalingMode.HighQuality);
+                    strip.Children.Add(img);
+                }
+                info.Children.Add(strip);
+            }
+        }
+
+        dp.Children.Add(info);
+        row.Child = dp;
+        return row;
     }
 }
