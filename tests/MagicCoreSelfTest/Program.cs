@@ -3768,6 +3768,180 @@ finally
         compGlass.IsFrozen && compObsidian.IsFrozen && compBare.IsFrozen &&
         obsTileAlpha >= 220 && bareCornerAlpha == 0 &&
         settingsXaml.Contains("x:Name=\"CmbIconStyle\"", StringComparison.Ordinal));
+
+    // ---- Unified Icon-Pack Fallback Framing (v2.4.18) ----
+    Check("IconCompositor.ComputeInnerIconScale aligns DarkObsidian inner glyph proportion with TaoObsidian pack",
+        Math.Abs(IconCompositor.ComputeInnerIconScale(true, true, IconRenderStyles.DarkObsidian) - 0.56f) < 1e-4f &&
+        Math.Abs(IconCompositor.ComputeInnerIconScale(false, true, IconRenderStyles.DarkObsidian) - 0.60f) < 1e-4f &&
+        Math.Abs(IconCompositor.ComputeInnerIconScale(true, false, IconRenderStyles.DarkObsidian) - 0.56f) < 1e-4f &&
+        Math.Abs(IconCompositor.ComputeInnerIconScale(false, false, IconRenderStyles.DarkObsidian) - 0.60f) < 1e-4f);
+
+    string fallbackRoot = Path.Combine(Path.GetTempPath(), "taoview_pack_fallback_" + Guid.NewGuid().ToString("N"));
+    string fallbackDataDir = Path.Combine(fallbackRoot, "data");
+    string obsidianStage = Path.Combine(fallbackRoot, "obsidian_src");
+    string glassStage = Path.Combine(fallbackRoot, "glass_src");
+    string customStage = Path.Combine(fallbackRoot, "custom_src");
+    try
+    {
+        Directory.CreateDirectory(fallbackDataDir);
+        Directory.CreateDirectory(obsidianStage);
+        Directory.CreateDirectory(glassStage);
+        Directory.CreateDirectory(customStage);
+
+        // Helper to write a valid 128x128 PNG
+        static void WritePng(string path, byte r, byte g, byte b, byte a)
+        {
+            byte[] px = new byte[128 * 128 * 4];
+            for (int y = 8; y < 120; y++)
+            {
+                for (int x = 8; x < 120; x++)
+                {
+                    int idx = (y * 128 + x) * 4;
+                    px[idx] = b; px[idx + 1] = g; px[idx + 2] = r; px[idx + 3] = a;
+                }
+            }
+            var bmp = System.Windows.Media.Imaging.BitmapSource.Create(
+                128, 128, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, px, 128 * 4);
+            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+            using var fs = File.Create(path);
+            enc.Save(fs);
+        }
+
+        WritePng(Path.Combine(obsidianStage, "start.png"), 30, 40, 60, 255);
+        File.WriteAllText(Path.Combine(obsidianStage, "extension.json"), """
+        {
+          "schemaVersion": 1,
+          "id": "tao-obsidian",
+          "kind": "icon-pack",
+          "name": "Tao Obsidian Test",
+          "version": "1.0.0",
+          "iconPackManifestPath": "manifest.json"
+        }
+        """);
+        // Omit fallbackStyle intentionally to verify backward compatibility with installed tao-obsidian v1.0.0!
+        File.WriteAllText(Path.Combine(obsidianStage, "manifest.json"), """
+        {
+          "schemaVersion": 1,
+          "id": "tao-obsidian",
+          "name": "Tao Obsidian Test",
+          "version": "1.0.0",
+          "compositeWithGlassTile": false,
+          "rules": [
+            { "iconFile": "start.png", "kinds": ["StartMenu"] }
+          ]
+        }
+        """);
+        string obsZip = Path.Combine(fallbackRoot, "tao-obsidian.zip");
+        System.IO.Compression.ZipFile.CreateFromDirectory(obsidianStage, obsZip);
+
+        WritePng(Path.Combine(glassStage, "start.png"), 200, 220, 255, 220);
+        File.WriteAllText(Path.Combine(glassStage, "extension.json"), """
+        {
+          "schemaVersion": 1,
+          "id": "gemini-glass",
+          "kind": "icon-pack",
+          "name": "Gemini Glass Test",
+          "version": "1.0.0",
+          "iconPackManifestPath": "manifest.json"
+        }
+        """);
+        File.WriteAllText(Path.Combine(glassStage, "manifest.json"), """
+        {
+          "schemaVersion": 1,
+          "id": "gemini-glass",
+          "name": "Gemini Glass Test",
+          "version": "1.0.0",
+          "compositeWithGlassTile": true,
+          "rules": [
+            { "iconFile": "start.png", "kinds": ["StartMenu"] }
+          ]
+        }
+        """);
+        string glassZip = Path.Combine(fallbackRoot, "gemini-glass.zip");
+        System.IO.Compression.ZipFile.CreateFromDirectory(glassStage, glassZip);
+
+        // Custom frame pack with purple #5B21B6 frame.png
+        WritePng(Path.Combine(customStage, "frame.png"), 0x5B, 0x21, 0xB6, 255);
+        WritePng(Path.Combine(customStage, "start.png"), 0x5B, 0x21, 0xB6, 255);
+        File.WriteAllText(Path.Combine(customStage, "extension.json"), """
+        {
+          "schemaVersion": 1,
+          "id": "custom-purple-pack",
+          "kind": "icon-pack",
+          "name": "Custom Purple Pack",
+          "version": "1.0.0",
+          "iconPackManifestPath": "manifest.json"
+        }
+        """);
+        File.WriteAllText(Path.Combine(customStage, "manifest.json"), """
+        {
+          "schemaVersion": 1,
+          "id": "custom-purple-pack",
+          "name": "Custom Purple Pack",
+          "version": "1.0.0",
+          "compositeWithGlassTile": false,
+          "fallbackFrameFile": "frame.png",
+          "rules": [
+            { "iconFile": "start.png", "kinds": ["StartMenu"] }
+          ]
+        }
+        """);
+        string customZip = Path.Combine(fallbackRoot, "custom-purple-pack.zip");
+        System.IO.Compression.ZipFile.CreateFromDirectory(customStage, customZip);
+
+        var fbCfgSvc = new ConfigService(fallbackDataDir);
+        fbCfgSvc.Update(c => c.General.IconStyle = IconRenderStyles.NativeBare);
+        using var fbGhSync = new GitHubNotesSyncService();
+        using var fbExtMgr = new ExtensionManagerService(fbCfgSvc, fbGhSync);
+        var fbExtractor = new IconExtractor();
+        using var fbPackSvc = new IconPackService(fbCfgSvc, fbExtMgr, fbExtractor);
+
+        var rObs = fbExtMgr.InstallFromLocalPathAsync(obsZip, enableAfterInstall: true).GetAwaiter().GetResult();
+        var compUncoveredObs = IconCompositor.Composite(rawSrc, 128, isDock: true);
+        byte[] compUncoveredPx = new byte[128 * 128 * 4];
+        compUncoveredObs.CopyPixels(compUncoveredPx, 128 * 4, 0);
+        byte uncoveredTileAlpha = compUncoveredPx[(20 * 128 + 20) * 4 + 3];
+        byte uncoveredCornerAlpha = compUncoveredPx[(1 * 128 + 1) * 4 + 3];
+        bool obsidianFallbackOk = rObs.Succeeded &&
+            fbPackSvc.EffectiveIconStyle == IconRenderStyles.DarkObsidian &&
+            IconCompositor.EffectiveStyle == IconRenderStyles.DarkObsidian &&
+            fbPackSvc.HasPackFallbackFrameOverride &&
+            fbCfgSvc.Current.General.IconStyle == IconRenderStyles.NativeBare &&
+            uncoveredTileAlpha >= 230 &&
+            uncoveredCornerAlpha == 0;
+
+        fbPackSvc.DisableIconPack();
+        bool disabledRestoresBare = fbPackSvc.EffectiveIconStyle == IconRenderStyles.NativeBare &&
+            IconCompositor.EffectiveStyle == IconRenderStyles.NativeBare &&
+            !fbPackSvc.HasPackFallbackFrameOverride;
+
+        var rGlass = fbExtMgr.InstallFromLocalPathAsync(glassZip, enableAfterInstall: true).GetAwaiter().GetResult();
+        bool glassPackKeepsUserStyle = rGlass.Succeeded &&
+            fbPackSvc.EffectiveIconStyle == IconRenderStyles.NativeBare &&
+            !fbPackSvc.HasPackFallbackFrameOverride;
+
+        var rCustom = fbExtMgr.InstallFromLocalPathAsync(customZip, enableAfterInstall: true).GetAwaiter().GetResult();
+        var compCustom = IconCompositor.Composite(rawSrc, 128, isDock: true);
+        byte[] compCustomPx = new byte[128 * 128 * 4];
+        compCustom.CopyPixels(compCustomPx, 128 * 4, 0);
+        int marginIdx = (16 * 128 + 16) * 4;
+        bool customFrameOk = rCustom.Succeeded &&
+            IconCompositor.HasCustomFallbackFrame &&
+            fbPackSvc.HasPackFallbackFrameOverride &&
+            compCustomPx[marginIdx + 3] >= 240 &&
+            compCustomPx[marginIdx + 2] > compCustomPx[marginIdx + 1] &&
+            compCustomPx[marginIdx] > compCustomPx[marginIdx + 2];
+
+        Check("IconPackService & IconCompositor automatically frame uncovered icons to match active icon pack",
+            obsidianFallbackOk && disabledRestoresBare && glassPackKeepsUserStyle && customFrameOk);
+    }
+    finally
+    {
+        IconCompositor.SetPackFallback(null, null);
+        IconCompositor.SetActiveStyle(IconRenderStyles.LiquidGlass);
+        try { if (Directory.Exists(fallbackRoot)) Directory.Delete(fallbackRoot, recursive: true); } catch { }
+    }
 }
 
 // ==================== 38. AnalyticSpring1D, Analytical Dock Fisheye & Ray-lea/Argus Extension ====================

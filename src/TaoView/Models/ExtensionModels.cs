@@ -85,6 +85,8 @@ public sealed class IconPackManifest
     public string Version { get; set; } = "1.0.0";
     public string Author { get; set; } = string.Empty;
     public bool CompositeWithGlassTile { get; set; } = true;
+    public string? FallbackStyle { get; set; }
+    public string? FallbackFrameFile { get; set; }
     public List<string> PreviewIcons { get; set; } = new();
     public List<IconPackRule> Rules { get; set; } = new();
 }

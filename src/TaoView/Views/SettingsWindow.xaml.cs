@@ -788,6 +788,22 @@ public partial class SettingsWindow : Window
 
     private void UpdateIconStyleHint(string iconStyle)
     {
+        if (_services.IconPacks.ActivePack is { } activePack && _services.IconPacks.HasPackFallbackFrameOverride)
+        {
+            if (IconCompositor.HasCustomFallbackFrame)
+            {
+                LblIconStyleHint.Text = $"当前已启用「{activePack.Manifest.Name}」，未覆盖图标自动套用图标包专属底框以保持视觉统一";
+                return;
+            }
+            if (string.Equals(_services.IconPacks.EffectiveIconStyle, IconRenderStyles.DarkObsidian, StringComparison.Ordinal))
+            {
+                LblIconStyleHint.Text = $"当前已启用「{activePack.Manifest.Name}」，未覆盖图标自动套用同款黑曜石圆角底座以保持视觉统一";
+                return;
+            }
+            LblIconStyleHint.Text = $"当前已启用「{activePack.Manifest.Name}」，未覆盖图标自动套用统一玻璃底座以保持视觉统一";
+            return;
+        }
+
         LblIconStyleHint.Text = IconRenderStyles.Normalize(iconStyle) switch
         {
             IconRenderStyles.DarkObsidian => "深色黑曜石：为所有原生与第三方应用统一黑曜石圆角底座与品牌微光，免重启实时生效",
@@ -2881,6 +2897,7 @@ public partial class SettingsWindow : Window
             : (_services.Extensions.Installed.Any(e => string.Equals(e.Manifest.Kind, ExtensionKinds.IconPack, StringComparison.OrdinalIgnoreCase))
                 ? "未启用 · 已安装本地图标包，点击即可切换"
                 : "未启用 · 默认按需从发布仓库下载");
+        UpdateIconStyleHint(cfg.General.IconStyle);
 
         string routeName = GitHubNotesSyncService.GetRouteDisplayName(cfg.NotesSync?.PreferredRoute);
         string customNote = string.Equals(cfg.NotesSync?.PreferredRoute, GitHubRouteIds.CustomProxy, StringComparison.OrdinalIgnoreCase) &&

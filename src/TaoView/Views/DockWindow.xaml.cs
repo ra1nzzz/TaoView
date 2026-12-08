@@ -334,11 +334,14 @@ public partial class DockWindow : Window
         }
     });
 
+    private bool IsEffectiveObsidianStyle()
+        => string.Equals(_services.IconPacks.EffectiveIconStyle, IconRenderStyles.DarkObsidian, StringComparison.Ordinal);
+
     private void OnNativeOverflowVisibleChanged(bool visible) => Dispatcher.BeginInvoke(() =>
     {
         _isNativeTrayVisible = visible;
         if (_trayMorphIcon != null) _trayMorphIcon.IconName = visible ? "X" : "ChevronUp";
-        var trayBg = IconRenderStyles.Normalize(_services.Config.Current.General.IconStyle) == IconRenderStyles.DarkObsidian
+        var trayBg = IsEffectiveObsidianStyle()
             ? ObsidianSpecialBg
             : SpecialLiquidGlassBg;
         if (_trayTileBorder != null) _trayTileBorder.Background = visible ? StartActiveBg : trayBg;
@@ -424,7 +427,7 @@ public partial class DockWindow : Window
     {
         var sb = new System.Text.StringBuilder(256);
         sb.Append(_services.IconPacks.Revision).Append('|')
-          .Append(IconRenderStyles.Normalize(_services.Config.Current.General.IconStyle)).Append('|')
+          .Append(_services.IconPacks.EffectiveIconStyle).Append('|')
           .Append(dock.IconSize).Append('|')
           .Append(dock.ShowRunningIndicator).Append('|')
           .Append(dock.ShowSystemShortcuts).Append('|')
@@ -715,7 +718,7 @@ public partial class DockWindow : Window
         };
 
         // Match IconCompositor's 90% inner Squircle tile size & anisotropic glass rim so Start/Tray harmonize 1:1 with app icons
-        bool isObsidianStyle = IconRenderStyles.Normalize(_services.Config.Current.General.IconStyle) == IconRenderStyles.DarkObsidian;
+        bool isObsidianStyle = IsEffectiveObsidianStyle();
         Brush specialBg = isObsidianStyle ? ObsidianSpecialBg : SpecialLiquidGlassBg;
         Brush specialRim = isObsidianStyle ? ObsidianSpecialRim : SpecialLiquidGlassRim;
 
@@ -724,7 +727,7 @@ public partial class DockWindow : Window
             : null;
         bool fullBleedStart = startPackResolved is { CompositeWithGlassTile: false };
 
-        double glassTileSz = fullBleedStart ? iconSize + 4 : Math.Round(iconSize * 0.94);
+        double glassTileSz = fullBleedStart ? iconSize + 4 : Math.Round((iconSize + 4) * 0.90);
         var tile = new Border
         {
             Width = glassTileSz,
@@ -864,7 +867,7 @@ public partial class DockWindow : Window
     private void PulseStartBackplate()
     {
         if (_startTileBorder == null || _startIsFullBleedPackIcon) return;
-        Brush restBg = IconRenderStyles.Normalize(_services.Config.Current.General.IconStyle) == IconRenderStyles.DarkObsidian
+        Brush restBg = IsEffectiveObsidianStyle()
             ? ObsidianSpecialBg
             : SpecialLiquidGlassBg;
         _startTileBorder.Background = StartActiveBg;
@@ -919,7 +922,8 @@ public partial class DockWindow : Window
 
         // 1:1 Honor Magic 视界: IconCompositor already bakes the unified Liquid Glass Squircle tile + anisotropic specular rim + bottom shadow!
         // Render cleanly with ZERO clunky flat gray box around icons!
-        double drawSize = icon != null ? iconSize + 4 : Math.Round(iconSize * 0.94);
+        bool isObsidianFallback = IsEffectiveObsidianStyle();
+        double drawSize = icon != null ? iconSize + 4 : Math.Round((iconSize + 4) * 0.90);
 
         var tile = new Border
         {
@@ -929,8 +933,8 @@ public partial class DockWindow : Window
             VerticalAlignment = VerticalAlignment.Bottom,
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 0, 0, icon != null ? 8 : 11),
-            Background = icon == null ? SpecialLiquidGlassBg : Brushes.Transparent,
-            BorderBrush = icon == null ? SpecialLiquidGlassRim : Brushes.Transparent,
+            Background = icon == null ? (isObsidianFallback ? ObsidianSpecialBg : SpecialLiquidGlassBg) : Brushes.Transparent,
+            BorderBrush = icon == null ? (isObsidianFallback ? ObsidianSpecialRim : SpecialLiquidGlassRim) : Brushes.Transparent,
             BorderThickness = icon == null ? new Thickness(1) : new Thickness(0),
             RenderTransformOrigin = new Point(0.5, 1.0),
             RenderTransform = tg
@@ -1857,6 +1861,7 @@ public partial class DockWindow : Window
 
         var frameStyle = entry.DockSpec?.FrameStyle ?? MagicDockFrameStyle.Squircle;
         bool isRaw = frameStyle == MagicDockFrameStyle.Raw;
+        bool isObsidianMagic = IsEffectiveObsidianStyle();
         double cornerR = Math.Round(iconSize * 0.25);
 
         var tile = new Border
@@ -1864,8 +1869,8 @@ public partial class DockWindow : Window
             Width = iconSize,
             Height = iconSize,
             CornerRadius = new CornerRadius(isRaw ? 0 : cornerR),
-            Background = isRaw ? Brushes.Transparent : SpecialLiquidGlassBg,
-            BorderBrush = isRaw ? Brushes.Transparent : SpecialLiquidGlassRim,
+            Background = isRaw ? Brushes.Transparent : (isObsidianMagic ? ObsidianSpecialBg : SpecialLiquidGlassBg),
+            BorderBrush = isRaw ? Brushes.Transparent : (isObsidianMagic ? ObsidianSpecialRim : SpecialLiquidGlassRim),
             BorderThickness = new Thickness(isRaw ? 0 : 1),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Bottom,

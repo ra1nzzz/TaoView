@@ -104,7 +104,9 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
     {
         var cfg = _config.Current;
         string theme = ThemeManager.NormalizeThemeKey(cfg.General.Theme);
-        string iconStyle = IconRenderStyles.Normalize(cfg.General.IconStyle);
+        string iconStyle = TaoView.Native.IconCompositor.EffectiveStyle;
+        if (string.IsNullOrWhiteSpace(iconStyle))
+            iconStyle = IconRenderStyles.Normalize(cfg.General.IconStyle);
         double opacity = Math.Clamp(cfg.General.GlassOpacity, 0.25, 0.95);
         return new ShellContextSnapshot(
             ProtocolVersion: ProtocolVersion,

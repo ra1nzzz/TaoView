@@ -24,24 +24,48 @@ public static class IconCompositor
         public required byte[] BaseBgra { get; init; }        // Premultiplied BGRA of Layers 1+2+3
         public required float[] InsideMask { get; init; }     // 0..1 coverage inside outer squircle (for subtle hue tint + sheen)
         public required float[] SheenMask { get; init; }      // 0..1 top reflection gradient (0..38%)
+        public float? InteriorLuminance { get; init; }
+    }
+
+    private sealed class CustomFrameTemplateSet
+    {
+        public required string Key { get; init; }
+        public required BitmapSource Source { get; init; }
+        public ConcurrentDictionary<int, SquircleTemplate> ResizedCache { get; } = new();
     }
 
     private static readonly ConcurrentDictionary<(int Size, bool IsDock, string Style), SquircleTemplate> TemplateCache = new();
     private static volatile string _activeStyle = IconRenderStyles.LiquidGlass;
+    private static volatile string? _packFallbackStyleOverride;
+    private static volatile CustomFrameTemplateSet? _packFallbackFrame;
 
     public static string ActiveStyle => _activeStyle;
+    public static string EffectiveStyle => _packFallbackStyleOverride ?? _activeStyle;
+    public static bool HasCustomFallbackFrame => _packFallbackFrame is not null;
+
     public static void SetActiveStyle(string? style) => _activeStyle = IconRenderStyles.Normalize(style);
+
+    public static void SetPackFallback(string? fallbackStyleOverride, BitmapSource? customFrameTemplate, string? frameCacheKey = null)
+    {
+        _packFallbackStyleOverride = string.IsNullOrWhiteSpace(fallbackStyleOverride)
+            ? null
+            : IconRenderStyles.Normalize(fallbackStyleOverride);
+        _packFallbackFrame = customFrameTemplate is null
+            ? null
+            : new CustomFrameTemplateSet
+            {
+                Key = frameCacheKey ?? "custom",
+                Source = customFrameTemplate
+            };
+    }
 
     internal static float ComputeInnerIconScale(bool isHardSquare, bool isDock, string? style = null)
     {
-        string norm = IconRenderStyles.Normalize(style ?? _activeStyle);
+        string norm = IconRenderStyles.Normalize(style ?? EffectiveStyle);
         if (norm == IconRenderStyles.NativeBare)
             return isHardSquare ? 0.78f : 0.84f;
         if (norm == IconRenderStyles.DarkObsidian)
-        {
-            if (isDock) return isHardSquare ? 0.62f : 0.64f;
-            return isHardSquare ? 0.68f : 0.70f;
-        }
+            return isHardSquare ? 0.56f : 0.60f;
         if (isDock)
         {
             return isHardSquare ? 0.56f : 0.58f; // Harmonized with Start tile outer diameter & liquid glass rim
@@ -50,7 +74,23 @@ public static class IconCompositor
     }
 
     public static BitmapSource Composite(BitmapSource rawSource, int targetSize, bool isDock)
-        => Composite(rawSource, targetSize, isDock, _activeStyle);
+    {
+        if (_packFallbackFrame is { } customFrame)
+        {
+            return CompositeOntoCustomFrame(rawSource, customFrame, targetSize, isDock);
+        }
+        return Composite(rawSource, targetSize, isDock, EffectiveStyle);
+    }
+
+    internal static BitmapSource CompositeWithCustomFrame(BitmapSource rawSource, BitmapSource customFrame, int targetSize, bool isDock)
+    {
+        var frameSet = new CustomFrameTemplateSet
+        {
+            Key = "inline-test",
+            Source = customFrame
+        };
+        return CompositeOntoCustomFrame(rawSource, frameSet, targetSize, isDock);
+    }
 
     public static BitmapSource Composite(BitmapSource rawSource, int targetSize, bool isDock, string? iconStyle)
     {
@@ -142,11 +182,11 @@ public static class IconCompositor
 
         if (style == IconRenderStyles.DarkObsidian)
         {
-            // Apply 16% radial brand-hue under-glow + optional subtle cool-white backlight lift for very dark glyphs (< 62 lum)
-            bool liftDarkGlyph = avgLuminance < 62f;
+            // Apply 20% radial brand-hue under-glow + smooth cool-slate backlight lift for dark glyphs (< 76 lum)
+            float darkFactor = Math.Clamp((76f - avgLuminance) / 40f, 0f, 1f);
             float cxObs = s * 0.5f;
             float cyObs = s * 0.49f;
-            float maxRad = s * 0.40f;
+            float maxRad = s * 0.42f;
             for (int y = 0; y < s; y++)
             {
                 float dy = (y + 0.5f - cyObs) / maxRad;
@@ -160,22 +200,25 @@ public static class IconCompositor
                     float rNorm = MathF.Sqrt(dx * dx + dy * dy);
                     if (rNorm >= 1f) continue;
 
-                    float falloff = MathF.Pow(1f - rNorm, 1.8f) * cov;
-                    float glowA = 0.16f * falloff;
+                    float falloff = MathF.Pow(1f - rNorm, 1.75f) * cov;
+                    float glowA = 0.20f * falloff;
                     int p = i * 4;
-                    float b = dst[p] + tintB * glowA;
-                    float g = dst[p + 1] + tintG * glowA;
-                    float r = dst[p + 2] + tintR * glowA;
-                    if (liftDarkGlyph)
+                    float da = dst[p + 3] / 255f;
+                    float invG = 1f - glowA;
+                    float b = dst[p] * invG + tintB * glowA * da;
+                    float g = dst[p + 1] * invG + tintG * glowA * da;
+                    float r = dst[p + 2] * invG + tintR * glowA * da;
+                    if (darkFactor > 0.001f)
                     {
-                        float lift = (38f / 255f) * MathF.Pow(1f - rNorm, 1.4f) * cov;
+                        float lift = (44f / 255f) * darkFactor * MathF.Pow(1f - rNorm, 1.4f) * cov * da;
                         b += 235f * lift;
                         g += 240f * lift;
                         r += 250f * lift;
                     }
-                    dst[p] = (byte)Math.Clamp(b, 0, 255);
-                    dst[p + 1] = (byte)Math.Clamp(g, 0, 255);
-                    dst[p + 2] = (byte)Math.Clamp(r, 0, 255);
+                    float maxRgb = da * 255f;
+                    dst[p] = (byte)Math.Clamp(b, 0, maxRgb);
+                    dst[p + 1] = (byte)Math.Clamp(g, 0, maxRgb);
+                    dst[p + 2] = (byte)Math.Clamp(r, 0, maxRgb);
                 }
             }
         }
@@ -218,6 +261,15 @@ public static class IconCompositor
         float halfInnerW = Math.Max(1f, drawW * 0.5f);
         float halfInnerH = Math.Max(1f, drawH * 0.5f);
         const float innerExp = 4.2f;
+
+        if (style == IconRenderStyles.DarkObsidian)
+        {
+            ApplyInnerGlyphDropShadow(
+                srcPx, srcStride, srcW, srcH,
+                minX, minY, trimW, trimH,
+                isHardSquare, s, tpl.InsideMask,
+                scale, startX, startY, centerX, centerY, halfInnerW, halfInnerH, innerExp, dst);
+        }
 
         for (int dy = y0; dy <= y1; dy++)
         {
@@ -295,6 +347,315 @@ public static class IconCompositor
         var wb = BitmapSource.Create(s, s, 96, 96, PixelFormats.Pbgra32, null, dst, s * 4);
         if (wb.CanFreeze) wb.Freeze();
         return wb;
+    }
+
+    private static BitmapSource CompositeOntoCustomFrame(
+        BitmapSource rawSource,
+        CustomFrameTemplateSet frameSet,
+        int targetSize,
+        bool isDock)
+    {
+        int s = Math.Clamp(targetSize, 48, 256);
+
+        BitmapSource bgra = rawSource.Format == PixelFormats.Bgra32
+            ? rawSource
+            : new FormatConvertedBitmap(rawSource, PixelFormats.Bgra32, null, 0);
+
+        int srcW = bgra.PixelWidth;
+        int srcH = bgra.PixelHeight;
+        if (srcW < 4 || srcH < 4) return rawSource;
+
+        int srcStride = srcW * 4;
+        byte[] srcPx = new byte[srcStride * srcH];
+        bgra.CopyPixels(srcPx, srcStride, 0);
+
+        int minX = srcW, maxX = -1, minY = srcH, maxY = -1;
+        long lumSum = 0, lumWeight = 0;
+
+        for (int y = 0; y < srcH; y++)
+        {
+            int row = y * srcStride;
+            for (int x = 0; x < srcW; x++)
+            {
+                int idx = row + x * 4;
+                byte a = srcPx[idx + 3];
+                if (a >= 12)
+                {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+
+                    if (a >= 120)
+                    {
+                        byte b = srcPx[idx];
+                        byte g = srcPx[idx + 1];
+                        byte r = srcPx[idx + 2];
+                        lumSum += (r * 299L + g * 587L + b * 114L) / 1000L;
+                        lumWeight++;
+                    }
+                }
+            }
+        }
+
+        if (maxX < minX || maxY < minY)
+        {
+            return rawSource;
+        }
+
+        int trimW = maxX - minX + 1;
+        int trimH = maxY - minY + 1;
+        bool isHardSquare = DetectHardSquare(srcPx, srcStride, minX, minY, trimW, trimH);
+        float avgLuminance = lumWeight > 0 ? (float)lumSum / lumWeight : 180f;
+
+        var tpl = frameSet.ResizedCache.GetOrAdd(s, sz => BuildCustomFrameTemplate(frameSet.Source, sz));
+        byte[] dst = new byte[s * s * 4];
+        Buffer.BlockCopy(tpl.BaseBgra, 0, dst, 0, dst.Length);
+
+        float frameLum = tpl.InteriorLuminance ?? 128f;
+        if (frameLum < 80f && avgLuminance < 76f)
+        {
+            float darkFactor = Math.Clamp((76f - avgLuminance) / 40f, 0f, 1f);
+            float cxObs = s * 0.5f;
+            float cyObs = s * 0.49f;
+            float maxRad = s * 0.40f;
+            for (int y = 0; y < s; y++)
+            {
+                float dy = (y + 0.5f - cyObs) / maxRad;
+                for (int x = 0; x < s; x++)
+                {
+                    int i = y * s + x;
+                    float cov = tpl.InsideMask[i];
+                    if (cov <= 0.001f) continue;
+                    float dx = (x + 0.5f - cxObs) / maxRad;
+                    float rNorm = MathF.Sqrt(dx * dx + dy * dy);
+                    if (rNorm >= 1f) continue;
+
+                    int p = i * 4;
+                    float da = dst[p + 3] / 255f;
+                    float lift = (44f / 255f) * darkFactor * MathF.Pow(1f - rNorm, 1.4f) * cov * da;
+                    float maxRgb = da * 255f;
+                    dst[p] = (byte)Math.Clamp(dst[p] + 235f * lift, 0, maxRgb);
+                    dst[p + 1] = (byte)Math.Clamp(dst[p + 1] + 240f * lift, 0, maxRgb);
+                    dst[p + 2] = (byte)Math.Clamp(dst[p + 2] + 250f * lift, 0, maxRgb);
+                }
+            }
+        }
+
+        float innerRatio = isHardSquare ? 0.56f : 0.60f;
+        float targetBox = s * innerRatio;
+        float scale = targetBox / Math.Max(trimW, trimH);
+        float drawW = trimW * scale;
+        float drawH = trimH * scale;
+        float centerX = s * 0.5f;
+        float centerY = s * 0.49f;
+        float startX = centerX - drawW * 0.5f;
+        float startY = centerY - drawH * 0.5f;
+        float halfInnerW = Math.Max(1f, drawW * 0.5f);
+        float halfInnerH = Math.Max(1f, drawH * 0.5f);
+        const float innerExp = 4.2f;
+
+        ApplyInnerGlyphDropShadow(
+            srcPx, srcStride, srcW, srcH,
+            minX, minY, trimW, trimH,
+            isHardSquare, s, tpl.InsideMask,
+            scale, startX, startY, centerX, centerY, halfInnerW, halfInnerH, innerExp, dst);
+
+        int x0 = Math.Max(0, (int)Math.Floor(startX));
+        int y0 = Math.Max(0, (int)Math.Floor(startY));
+        int x1 = Math.Min(s - 1, (int)Math.Ceiling(startX + drawW));
+        int y1 = Math.Min(s - 1, (int)Math.Ceiling(startY + drawH));
+
+        for (int dy = y0; dy <= y1; dy++)
+        {
+            float fy = (dy + 0.5f - startY) / scale;
+            if (fy < 0 || fy >= trimH) continue;
+
+            float ny = (dy + 0.5f - centerY) / halfInnerH;
+            float ay = MathF.Pow(MathF.Abs(ny), innerExp);
+
+            for (int dx = x0; dx <= x1; dx++)
+            {
+                float fx = (dx + 0.5f - startX) / scale;
+                if (fx < 0 || fx >= trimW) continue;
+
+                float mask = 1f;
+                if (isHardSquare)
+                {
+                    float nx = (dx + 0.5f - centerX) / halfInnerW;
+                    float dist = MathF.Pow(MathF.Pow(MathF.Abs(nx), innerExp) + ay, 1f / innerExp);
+                    float aa = 1.2f / Math.Min(halfInnerW, halfInnerH);
+                    if (dist >= 1f + aa) continue;
+                    if (dist > 1f - aa)
+                        mask = Math.Clamp((1f + aa - dist) / (2f * aa), 0f, 1f);
+                }
+
+                int dstIdx = dy * s + dx;
+                float outerCov = tpl.InsideMask[dstIdx];
+                if (outerCov <= 0.001f) continue;
+
+                SampleBilinear(srcPx, srcStride, srcW, srcH, minX + fx - 0.5f, minY + fy - 0.5f,
+                    out float sb, out float sg, out float sr, out float sa);
+
+                sa *= mask * outerCov;
+                if (sa <= 0.002f) continue;
+
+                int p = dstIdx * 4;
+                float invA = 1f - sa;
+                float da = dst[p + 3] / 255f;
+
+                dst[p] = (byte)Math.Clamp(sb * sa + dst[p] * invA, 0, 255);
+                dst[p + 1] = (byte)Math.Clamp(sg * sa + dst[p + 1] * invA, 0, 255);
+                dst[p + 2] = (byte)Math.Clamp(sr * sa + dst[p + 2] * invA, 0, 255);
+                dst[p + 3] = (byte)Math.Clamp((sa + da * invA) * 255f, 0, 255);
+            }
+        }
+
+        var wb = BitmapSource.Create(s, s, 96, 96, PixelFormats.Pbgra32, null, dst, s * 4);
+        if (wb.CanFreeze) wb.Freeze();
+        return wb;
+    }
+
+    private static SquircleTemplate BuildCustomFrameTemplate(BitmapSource frameSource, int s)
+    {
+        BitmapSource bgra = frameSource.Format == PixelFormats.Bgra32
+            ? frameSource
+            : new FormatConvertedBitmap(frameSource, PixelFormats.Bgra32, null, 0);
+
+        int srcW = bgra.PixelWidth;
+        int srcH = bgra.PixelHeight;
+        int srcStride = srcW * 4;
+        byte[] srcPx = new byte[srcStride * srcH];
+        bgra.CopyPixels(srcPx, srcStride, 0);
+
+        byte[] dst = new byte[s * s * 4];
+        float[] insideMask = new float[s * s];
+        float[] sheenMask = new float[s * s];
+
+        float scaleX = (float)srcW / s;
+        float scaleY = (float)srcH / s;
+
+        int opaqueCount = 0;
+        long lumSum = 0;
+        long lumWeight = 0;
+
+        for (int y = 0; y < s; y++)
+        {
+            float fy = (y + 0.5f) * scaleY - 0.5f;
+            for (int x = 0; x < s; x++)
+            {
+                float fx = (x + 0.5f) * scaleX - 0.5f;
+                SampleBilinear(srcPx, srcStride, srcW, srcH, fx, fy,
+                    out float fb, out float fg, out float fr, out float fa);
+
+                int idx = y * s + x;
+                int p = idx * 4;
+                dst[p] = (byte)Math.Clamp(fb * fa, 0, 255);
+                dst[p + 1] = (byte)Math.Clamp(fg * fa, 0, 255);
+                dst[p + 2] = (byte)Math.Clamp(fr * fa, 0, 255);
+                dst[p + 3] = (byte)Math.Clamp(fa * 255f, 0, 255);
+
+                float cov = fa >= 0.45f ? Math.Clamp((fa - 0.45f) / 0.35f, 0f, 1f) : 0f;
+                insideMask[idx] = cov;
+                if (cov > 0.5f)
+                {
+                    opaqueCount++;
+                    lumSum += (long)((fr * 299f + fg * 587f + fb * 114f) / 1000f);
+                    lumWeight++;
+                }
+            }
+        }
+
+        // If custom frame is mostly translucent glass, fall back to standard 90% Lamé n=4.2 squircle mask
+        if (opaqueCount < s * s * 0.15f)
+        {
+            float tileSize = s * 0.90f;
+            float halfA = tileSize * 0.5f;
+            float cx = s * 0.5f;
+            float cy = s * 0.49f;
+            const float expN = 4.2f;
+            float aaWidth = 1.0f / halfA;
+
+            for (int y = 0; y < s; y++)
+            {
+                float ny = (y + 0.5f - cy) / halfA;
+                float ay = MathF.Pow(MathF.Abs(ny), expN);
+                for (int x = 0; x < s; x++)
+                {
+                    float nx = (x + 0.5f - cx) / halfA;
+                    float distNorm = MathF.Pow(MathF.Pow(MathF.Abs(nx), expN) + ay, 1f / expN);
+                    insideMask[y * s + x] = Math.Clamp((1f + aaWidth * 0.5f - distNorm) / aaWidth, 0f, 1f);
+                }
+            }
+        }
+
+        return new SquircleTemplate
+        {
+            Size = s,
+            BaseBgra = dst,
+            InsideMask = insideMask,
+            SheenMask = sheenMask,
+            InteriorLuminance = lumWeight > 0 ? (float)lumSum / lumWeight : null
+        };
+    }
+
+    private static void ApplyInnerGlyphDropShadow(
+        byte[] srcPx, int srcStride, int srcW, int srcH,
+        int minX, int minY, int trimW, int trimH,
+        bool isHardSquare, int s, float[] insideMask,
+        float scale, float startX, float startY,
+        float centerX, float centerY, float halfInnerW, float halfInnerH, float innerExp,
+        byte[] dst)
+    {
+        float shadowOffsetY = Math.Max(1.0f, s * 0.018f);
+        int x0 = Math.Max(0, (int)Math.Floor(startX));
+        int y0 = Math.Max(0, (int)Math.Floor(startY + shadowOffsetY));
+        int x1 = Math.Min(s - 1, (int)Math.Ceiling(startX + trimW * scale));
+        int y1 = Math.Min(s - 1, (int)Math.Ceiling(startY + trimH * scale + shadowOffsetY));
+
+        for (int dy = y0; dy <= y1; dy++)
+        {
+            float fy = (dy + 0.5f - shadowOffsetY - startY) / scale;
+            if (fy < 0 || fy >= trimH) continue;
+
+            float ny = (dy + 0.5f - shadowOffsetY - centerY) / halfInnerH;
+            float ay = MathF.Pow(MathF.Abs(ny), innerExp);
+
+            for (int dx = x0; dx <= x1; dx++)
+            {
+                float fx = (dx + 0.5f - startX) / scale;
+                if (fx < 0 || fx >= trimW) continue;
+
+                float mask = 1f;
+                if (isHardSquare)
+                {
+                    float nx = (dx + 0.5f - centerX) / halfInnerW;
+                    float dist = MathF.Pow(MathF.Pow(MathF.Abs(nx), innerExp) + ay, 1f / innerExp);
+                    float aa = 1.2f / Math.Min(halfInnerW, halfInnerH);
+                    if (dist >= 1f + aa) continue;
+                    if (dist > 1f - aa)
+                        mask = Math.Clamp((1f + aa - dist) / (2f * aa), 0f, 1f);
+                }
+
+                int dstIdx = dy * s + dx;
+                float outerCov = insideMask[dstIdx];
+                if (outerCov <= 0.001f) continue;
+
+                SampleBilinear(srcPx, srcStride, srcW, srcH, minX + fx - 0.5f, minY + fy - 0.5f,
+                    out _, out _, out _, out float sa);
+
+                float shA = sa * mask * outerCov * 0.30f;
+                if (shA <= 0.002f) continue;
+
+                int p = dstIdx * 4;
+                float invA = 1f - shA;
+                float da = dst[p + 3] / 255f;
+                dst[p] = (byte)Math.Clamp(dst[p] * invA, 0, 255);
+                dst[p + 1] = (byte)Math.Clamp(dst[p + 1] * invA, 0, 255);
+                dst[p + 2] = (byte)Math.Clamp(dst[p + 2] * invA, 0, 255);
+                dst[p + 3] = (byte)Math.Clamp((shA + da * invA) * 255f, 0, 255);
+            }
+        }
     }
 
     private static bool DetectHardSquare(byte[] px, int stride, int minX, int minY, int w, int h)
@@ -534,10 +895,10 @@ public static class IconCompositor
             float baseR = 39f + (18f - 39f) * relTop; // #272C3D -> #12151F
             float baseG = 44f + (21f - 44f) * relTop;
             float baseB = 61f + (31f - 61f) * relTop;
-            float baseA = (238f + (246f - 238f) * relTop) / 255f;
+            float baseA = (242f + (248f - 242f) * relTop) / 255f;
 
-            float rawSheen = relTop <= 0.32f
-                ? (18f / 255f) * (1f - relTop / 0.32f)
+            float sheen = relTop <= 0.34f
+                ? (22f / 255f) * (1f - relTop / 0.34f)
                 : 0f;
 
             for (int x = 0; x < s; x++)
@@ -551,7 +912,7 @@ public static class IconCompositor
 
                 int idx = y * s + x;
                 insideMask[idx] = cov;
-                sheenMask[idx] = rawSheen * cov;
+                sheenMask[idx] = 0f;
 
                 float outR = 0f, outG = 0f, outB = 0f, outA = 0f;
 
@@ -561,7 +922,7 @@ public static class IconCompositor
                     if (shNorm > 0.95f)
                     {
                         float outsidePx = Math.Max(0f, (shNorm - 1f) * halfA);
-                        float shAlpha = (78f / 255f) * MathF.Exp(-MathF.Pow(outsidePx / shadowDecayPx, 1.45f));
+                        float shAlpha = (80f / 255f) * MathF.Exp(-MathF.Pow(outsidePx / shadowDecayPx, 1.45f));
                         outA = shAlpha * (1f - cov);
                     }
                 }
@@ -576,9 +937,9 @@ public static class IconCompositor
                     float distInPx = Math.Max(0f, (1f - distNorm) * halfA);
                     if (distInPx < rimWidthPx * 3.2f)
                     {
-                        // Top-left directional specular bevel rim (0.30) -> bottom-right (0.08)
+                        // Top-left directional specular bevel rim matching TaoObsidianIconRenderer
                         float dir = Math.Clamp(0.5f - 0.35f * (nx + ny), 0f, 1f);
-                        float rimPeak = 0.08f + 0.22f * dir;
+                        float rimPeak = 0.09f + 0.24f * dir;
                         float decay = MathF.Exp(-MathF.Pow(distInPx / rimWidthPx, 1.7f));
                         float rimA = Math.Clamp(rimPeak * decay, 0f, 0.36f);
 
@@ -587,6 +948,14 @@ public static class IconCompositor
                         g = 255f * rimA + g * invRim;
                         b = 255f * rimA + b * invRim;
                         a = Math.Clamp(rimA + a * invRim, 0f, 1f);
+                    }
+
+                    if (sheen > 0.001f)
+                    {
+                        float invS = 1f - sheen;
+                        r = 255f * sheen + r * invS;
+                        g = 255f * sheen + g * invS;
+                        b = 255f * sheen + b * invS;
                     }
 
                     float tileA = a * cov;

@@ -13,6 +13,8 @@ public interface IIconPackService
     int Revision { get; }
     InstalledExtensionInfo? ActivePack { get; }
     bool IsIconPackEnabled { get; }
+    string EffectiveIconStyle { get; }
+    bool HasPackFallbackFrameOverride { get; }
     event Action? ActivePackChanged;
 
     IconPackResolvedIcon? ResolveIcon(IconPackLookupRequest request);
@@ -42,6 +44,9 @@ public sealed class IconPackService : IIconPackService, IDisposable
     {
         public required InstalledExtensionInfo Info { get; init; }
         public required bool CompositeWithGlassTile { get; init; }
+        public string? FallbackStyle { get; init; }
+        public BitmapSource? FallbackFrameImage { get; init; }
+        public string? FallbackFramePath { get; init; }
         public required Dictionary<string, CompiledRule> ByKind { get; init; }
         public required Dictionary<string, CompiledRule> ByUri { get; init; }
         public required Dictionary<string, CompiledRule> ByExe { get; init; }
@@ -60,11 +65,15 @@ public sealed class IconPackService : IIconPackService, IDisposable
     private CompiledPack? _compiled;
     private string _lastStateKey = string.Empty;
     private int _revision;
+    private string _effectiveIconStyle = IconRenderStyles.LiquidGlass;
+    private bool _hasPackFallbackOverride;
     private bool _disposed;
 
     public int Revision => _revision;
     public InstalledExtensionInfo? ActivePack => _compiled?.Info;
     public bool IsIconPackEnabled => _compiled is not null;
+    public string EffectiveIconStyle => _effectiveIconStyle;
+    public bool HasPackFallbackFrameOverride => _hasPackFallbackOverride;
     public event Action? ActivePackChanged;
 
     public IconPackService(
@@ -106,19 +115,29 @@ public sealed class IconPackService : IIconPackService, IDisposable
                 e.IsEnabled)
             : null;
 
-        string stateKey = active is null
+        string candidateKey = active is null
             ? $"{iconStyle}|NONE"
             : $"{iconStyle}|{active.Manifest.Id}|{active.Manifest.Version}|{active.InstallDirectory}";
 
         bool changed;
         lock (_compileLock)
         {
-            if (string.Equals(stateKey, _lastStateKey, StringComparison.Ordinal))
+            if (string.Equals(candidateKey, _lastStateKey, StringComparison.Ordinal))
                 return;
 
-            _lastStateKey = stateKey;
             _imageCache.Clear();
-            _compiled = active is null ? null : CompilePack(active);
+            CompiledPack? compiled = active is null ? null : CompilePack(active, iconStyle, LoadFrozenPngNoLock);
+            string? fallbackOverride = compiled?.FallbackStyle;
+            BitmapSource? customFrame = compiled?.FallbackFrameImage;
+            string effectiveStyle = fallbackOverride ?? iconStyle;
+
+            IconCompositor.SetPackFallback(fallbackOverride, customFrame, compiled?.FallbackFramePath);
+
+            _lastStateKey = candidateKey;
+            _compiled = compiled;
+            _effectiveIconStyle = effectiveStyle;
+            _hasPackFallbackOverride = customFrame is not null ||
+                (!string.IsNullOrEmpty(fallbackOverride) && !string.Equals(fallbackOverride, iconStyle, StringComparison.Ordinal));
             _revision++;
             changed = true;
         }
@@ -129,6 +148,33 @@ public sealed class IconPackService : IIconPackService, IDisposable
             _refreshWindowsAndDesktop();
             ActivePackChanged?.Invoke();
         }
+    }
+
+    internal static string? ResolvePackFallbackStyle(IconPackManifest manifest, string userIconStyle)
+    {
+        if (!string.IsNullOrWhiteSpace(manifest.FallbackStyle) &&
+            !manifest.FallbackStyle.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase))
+        {
+            return IconRenderStyles.Normalize(manifest.FallbackStyle);
+        }
+
+        if (!manifest.CompositeWithGlassTile)
+        {
+            if (manifest.Id.Contains("obsidian", StringComparison.OrdinalIgnoreCase) ||
+                manifest.Id.Contains("dark", StringComparison.OrdinalIgnoreCase))
+            {
+                return IconRenderStyles.DarkObsidian;
+            }
+
+            if (string.Equals(userIconStyle, IconRenderStyles.NativeBare, StringComparison.Ordinal))
+            {
+                return IconRenderStyles.LiquidGlass;
+            }
+
+            return userIconStyle;
+        }
+
+        return null;
     }
 
     public IconPackResolvedIcon? ResolveIcon(IconPackLookupRequest request)
@@ -383,7 +429,10 @@ public sealed class IconPackService : IIconPackService, IDisposable
         }
     }
 
-    private static CompiledPack? CompilePack(InstalledExtensionInfo info)
+    private static CompiledPack? CompilePack(
+        InstalledExtensionInfo info,
+        string userIconStyle,
+        Func<string, ImageSource?> imageLoader)
     {
         try
         {
@@ -393,6 +442,19 @@ public sealed class IconPackService : IIconPackService, IDisposable
 
             var man = JsonSerializer.Deserialize<IconPackManifest>(File.ReadAllText(manPath), JsonOptions);
             if (man is null) return null;
+
+            BitmapSource? fallbackFrameImage = null;
+            string? fallbackFramePath = null;
+            if (!string.IsNullOrWhiteSpace(man.FallbackFrameFile) &&
+                ExtensionManagerService.TryResolveContainedPath(info.InstallDirectory, man.FallbackFrameFile, out string fullFramePath) &&
+                File.Exists(fullFramePath))
+            {
+                fallbackFrameImage = imageLoader(fullFramePath) as BitmapSource;
+                if (fallbackFrameImage is not null)
+                    fallbackFramePath = fullFramePath;
+            }
+
+            string? fallbackStyle = ResolvePackFallbackStyle(man, userIconStyle);
 
             var byKind = new Dictionary<string, CompiledRule>(StringComparer.OrdinalIgnoreCase);
             var byUri = new Dictionary<string, CompiledRule>(StringComparer.OrdinalIgnoreCase);
@@ -430,6 +492,9 @@ public sealed class IconPackService : IIconPackService, IDisposable
             {
                 Info = info,
                 CompositeWithGlassTile = man.CompositeWithGlassTile,
+                FallbackStyle = fallbackStyle,
+                FallbackFrameImage = fallbackFrameImage,
+                FallbackFramePath = fallbackFramePath,
                 ByKind = byKind,
                 ByUri = byUri,
                 ByExe = byExe,

@@ -1101,13 +1101,41 @@ public partial class WidgetsWindow : Window
         }
         else
         {
-            stack.Children.Add(new MorphIcon
+            string effStyle = _services.IconPacks.EffectiveIconStyle;
+            var fallbackIcon = new MorphIcon
             {
                 IconName = item.IsDirectory ? "Folder" : "Sparkles",
-                IconSize = iconSize * 0.72,
+                IconSize = iconSize * 0.54,
                 Foreground = PrimaryText,
-                HorizontalAlignment = HorizontalAlignment.Center
-            });
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            if (effStyle == IconRenderStyles.NativeBare)
+            {
+                fallbackIcon.IconSize = iconSize * 0.72;
+                stack.Children.Add(fallbackIcon);
+            }
+            else
+            {
+                double tileSz = Math.Round(renderIconSz * 0.90);
+                bool isObsidian = effStyle == IconRenderStyles.DarkObsidian;
+                var fallbackFrame = new Border
+                {
+                    Width = tileSz,
+                    Height = tileSz,
+                    CornerRadius = new CornerRadius(Math.Round(tileSz * 0.27)),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Background = isObsidian
+                        ? FreezeBrush(Color.FromArgb(0xF2, 0x1D, 0x22, 0x31))
+                        : FreezeBrush(Color.FromArgb(0x2F, 0x88, 0x88, 0x88)),
+                    BorderBrush = FreezeBrush(Color.FromArgb(isObsidian ? (byte)0x38 : (byte)0x5A, 0xFF, 0xFF, 0xFF)),
+                    BorderThickness = new Thickness(1),
+                    RenderTransform = iconLift,
+                    Child = fallbackIcon
+                };
+                stack.Children.Add(fallbackFrame);
+            }
         }
 
         // Zero-shader dual-layer frozen-shadow label (100% crisp on both light and dark wallpapers!)

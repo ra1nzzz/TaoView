@@ -759,6 +759,7 @@ $manifestJson = [ordered]@{
     version = $packVersion
     author = "弈韬"
     compositeWithGlassTile = $false
+    fallbackStyle = "DarkObsidian"
     previewIcons = @("icons/start.png", "icons/folder.png", "icons/edge.png", "icons/vscode.png", "icons/wechat.png", "icons/terminal.png")
     rules = $rules
 } | ConvertTo-Json -Depth 6

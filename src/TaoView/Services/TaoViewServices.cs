@@ -167,6 +167,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _extensionManagerService.SetBridgeHost(_extensionBridgeService);
         _extensionManagerService.SetWindowProxy(_windowTrackerService.TryActivateOrToggleByExecutable);
         _configService.ConfigChanged += _ => _extensionBridgeService.BroadcastContextChanged();
+        _iconPackService.ActivePackChanged += () => _extensionBridgeService.BroadcastContextChanged();
         _shellCoordinator.StatusChanged += _ => _extensionBridgeService.BroadcastContextChanged();
         _systemMonitorService = new SystemMonitorService(
             _configService,
