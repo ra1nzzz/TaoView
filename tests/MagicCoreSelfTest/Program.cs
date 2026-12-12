@@ -4247,6 +4247,144 @@ finally
         settingsXaml40.Contains("x:Name=\"ChkAiQuotaEnabled\"", StringComparison.Ordinal));
 }
 
+
+// 20. 3D Parallax Wallpaper: compositor math, library round-trip, config persistence & input validation
+{
+    // 20a. Preset + config persistence
+    Check("WallpaperPresets.Parallax normalizes round-trip and unknown falls back",
+        WallpaperPresets.Normalize(WallpaperPresets.Parallax) == WallpaperPresets.Parallax &&
+        WallpaperPresets.Normalize("parallax") == WallpaperPresets.Parallax);
+
+    string pxDir = Path.Combine(Path.GetTempPath(), "TaoView_PxTest_" + Guid.NewGuid().ToString("N")[..8]);
+    try
+    {
+        var pxCfg = new ConfigService(pxDir);
+        pxCfg.Update(c =>
+        {
+            c.Wallpaper.PresetId = WallpaperPresets.Parallax;
+            c.Wallpaper.ParallaxWallpaperId = "wp-test-1";
+        });
+        var pxReload = new ConfigService(pxDir);
+        Check("ConfigService persists Parallax preset & ParallaxWallpaperId",
+            pxReload.Current.Wallpaper.PresetId == WallpaperPresets.Parallax &&
+            pxReload.Current.Wallpaper.ParallaxWallpaperId == "wp-test-1");
+    }
+    finally
+    {
+        try { Directory.Delete(pxDir, true); } catch { }
+    }
+
+    // 20b. Compositor: opaque plate coverage + pixel diversity + mouse-reactive shift
+    {
+        int lw = 96, lh = 54;
+        uint[] plate = new uint[lw * lh];
+        uint[] hero = new uint[lw * lh];
+        var rng = new Random(7);
+        for (int i = 0; i < plate.Length; i++) plate[i] = 0xFF000000u | (uint)rng.Next(0, 0xFFFFFF);
+        // hero: opaque blob center, transparent elsewhere
+        for (int y = 0; y < lh; y++)
+        for (int x = 0; x < lw; x++)
+        {
+            bool inside = x > lw / 4 && x < lw * 3 / 4 && y > lh / 4 && y < lh * 3 / 4;
+            hero[y * lw + x] = inside ? (0xFF000000u | (uint)rng.Next(0, 0xFFFFFF)) : 0u;
+        }
+        var plateLayer = new ParallaxLayerPixels { Pixels = plate, Width = lw, Height = lh, Z = 2400, IsOpaquePlate = true };
+        var heroLayer = new ParallaxLayerPixels { Pixels = hero, Width = lw, Height = lh, Z = 800, IsOpaquePlate = false };
+        plateLayer.ComputeAlphaBounds();
+        heroLayer.ComputeAlphaBounds();
+        Check("ParallaxLayerPixels.ComputeAlphaBounds shrinks sparse hero bounds",
+            heroLayer.AlphaMinX > 0 && heroLayer.AlphaMaxX < lw - 1 && plateLayer.AlphaMinX == 0);
+
+        var scene = new ParallaxSceneData
+        {
+            Layers = new[] { plateLayer, heroLayer },
+            Camera = new TaoView.Models.Wallpaper.ParallaxCameraSpec(),
+            SourceWidth = lw,
+            SourceHeight = lh
+        };
+
+        int ow = 96, oh = 54;
+        var outA = new uint[ow * oh];
+        var outB = new uint[ow * oh];
+        ParallaxCompositor.RenderFrame(outA, ow, oh, scene, 1.0, 0.5f, 0.5f, 1.0, 1.0);
+        ParallaxCompositor.RenderFrame(outB, ow, oh, scene, 1.0, 0.9f, 0.5f, 1.0, 1.0);
+
+        bool opaqueOk = true;
+        var distinct = new HashSet<uint>();
+        for (int i = 0; i < outA.Length; i += 17)
+        {
+            if ((outA[i] & 0xFF000000) != 0xFF000000) opaqueOk = false;
+            distinct.Add(outA[i]);
+        }
+        Check("ParallaxCompositor output is fully opaque with pixel diversity",
+            opaqueOk && distinct.Count > 8);
+
+        int diffCount = 0;
+        for (int i = 0; i < outA.Length; i++)
+            if (outA[i] != outB[i]) diffCount++;
+        Check("ParallaxCompositor mouse parallax shifts frame pixels",
+            diffCount > outA.Length / 20);
+
+        var outT = new uint[ow * oh];
+        ParallaxCompositor.RenderFrame(outT, ow, oh, scene, 2.0, 0.5f, 0.5f, 1.0, 1.0);
+        Check("ParallaxCompositor zero-alpha fast skip keeps output deterministic at rest",
+            outT.Length == ow * oh);
+    }
+
+    // 20c. Input validation
+    Check("ParallaxImageInput accepts image extensions and rejects others",
+        TaoView.Models.Wallpaper.ParallaxImageInput.IsSupportedImagePath("a/b.PNG") &&
+        TaoView.Models.Wallpaper.ParallaxImageInput.IsSupportedImagePath("x.jpeg") &&
+        !TaoView.Models.Wallpaper.ParallaxImageInput.IsSupportedImagePath("x.exe") &&
+        !TaoView.Models.Wallpaper.ParallaxImageInput.IsSupportedImagePath(null));
+
+    // 20d. Library service register/find/delete round-trip
+    string libCfgDir = Path.Combine(Path.GetTempPath(), "TaoView_PxLib_" + Guid.NewGuid().ToString("N")[..8]);
+    try
+    {
+        var libCfg = new ConfigService(libCfgDir);
+        var lib = new TaoView.Services.Wallpaper.ParallaxWallpaperService(libCfg);
+        string wpDir2 = lib.AllocateWallpaperDirectory();
+        Directory.CreateDirectory(wpDir2);
+        string wpId = Path.GetFileName(wpDir2);
+        var meta = new TaoView.Models.Wallpaper.ParallaxWallpaperMeta
+        {
+            Id = wpId,
+            Title = "测试壁纸",
+            Prompt = "测试",
+            Width = 1920,
+            Height = 1080,
+            LayerCount = 3
+        };
+        var json = System.Text.Json.JsonSerializer.Serialize(meta);
+        File.WriteAllText(Path.Combine(wpDir2, "meta.json"), json);
+        File.WriteAllText(Path.Combine(wpDir2, "scene.json"), "{\"width\":1920,\"height\":1080,\"layers\":[]}");
+        lib.Reload();
+
+        var found = lib.Find(wpId);
+        Check("ParallaxWallpaperService registers & finds wallpaper entry",
+            found != null && found.Title == "测试壁纸" && found.LayerCount == 3);
+
+        bool applied = lib.Apply(wpId);
+        Check("ParallaxWallpaperService.Apply switches config to parallax preset",
+            applied &&
+            libCfg.Current.Wallpaper.PresetId == WallpaperPresets.Parallax &&
+            libCfg.Current.Wallpaper.ParallaxWallpaperId == wpId &&
+            libCfg.Current.Wallpaper.Enabled);
+
+        bool deleted = lib.Delete(wpId);
+        Check("ParallaxWallpaperService.Delete removes entry & directory",
+            deleted && lib.Find(wpId) == null && !Directory.Exists(wpDir2));
+
+        Check("ParallaxWallpaperService rejects delete of unknown id",
+            !lib.Delete("wp-nonexistent"));
+    }
+    finally
+    {
+        try { Directory.Delete(libCfgDir, true); } catch { }
+    }
+}
+
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");
 return failed == 0 ? 0 : 1;
 

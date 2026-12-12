@@ -1,5 +1,6 @@
 using TaoView.Native;
 using TaoView.Services.Api;
+using TaoView.Services.Wallpaper;
 
 namespace TaoView.Services;
 
@@ -47,6 +48,9 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     private readonly ExtensionBridgeService _extensionBridgeService;
     private readonly ShellCoordinator _shellCoordinator;
     private readonly TrayIconService _trayIconService;
+    private readonly ParallaxWallpaperService _parallaxWallpaperService;
+    private readonly RealEsrganService _realEsrganService;
+    private readonly WallpaperCraftService _wallpaperCraftService;
 
     public IConfigService Config => _configService;
     public IWindowTrackerService Windows => _windowTrackerService;
@@ -72,6 +76,9 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     public IIconPackService IconPacks => _iconPackService;
     public IExtensionBridgeService ExtensionBridge => _extensionBridgeService;
     public IShellCoordinator Shell => _shellCoordinator;
+    public IParallaxWallpaperService ParallaxWallpapers => _parallaxWallpaperService;
+    public IRealEsrganService RealEsrgan => _realEsrganService;
+    public IWallpaperCraftService WallpaperCraft => _wallpaperCraftService;
 
     public TaoViewServices()
     {
@@ -186,6 +193,9 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _notesService = new NotesService(_configService, _gitHubNotesSyncService);
         _agentCliService = new AgentCliService(_configService);
         _magicWidgetService = new MagicWidgetService(_configService, _shellCoordinator, _desktopItemsService, _agentCliService);
+        _parallaxWallpaperService = new ParallaxWallpaperService(_configService);
+        _realEsrganService = new RealEsrganService(_configService, _gitHubNotesSyncService);
+        _wallpaperCraftService = new WallpaperCraftService(_configService, _agentCliService, _parallaxWallpaperService, _realEsrganService);
         _localApiService = new LocalApiService(_configService, _magicWidgetService);
         _silentConsoleService = new SilentConsoleService(_configService);
         _updateService = new UpdateService(_configService);
@@ -199,6 +209,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
 
         _shellCoordinator.Initialize(this);
         _trayIconService = new TrayIconService(_configService, _shellCoordinator, _updateService);
+        _wallpaperCraftService.JobStateChanged += OnWallpaperCraftJobState;
 
         // One-shot post-startup working-set trim after WPF shaders & DirectWrite tables settle
         _ = Task.Run(async () =>
@@ -213,6 +224,29 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _hotkeyService.UnregisterAllSafe();
         _silentConsoleService.RestoreAllSilencedWindows();
         _shellCoordinator.RestoreAllNativeStateSafe();
+    }
+
+
+    private void OnWallpaperCraftJobState(object? sender, TaoView.Services.Wallpaper.WallpaperCraftJobState state)
+    {
+        switch (state.Status)
+        {
+            case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Running:
+                int pct = (int)Math.Round(state.Fraction * 100);
+                _trayIconService.SetToolTip($"TaoView — 壁纸生成中 {pct}%");
+                break;
+            case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Completed:
+                _trayIconService.SetToolTip(null);
+                _trayIconService.ShowBalloon("TaoView 视差壁纸", "新壁纸已生成并应用，移动鼠标感受景深变化");
+                break;
+            case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Failed:
+                _trayIconService.SetToolTip(null);
+                _trayIconService.ShowBalloon("TaoView 视差壁纸", $"壁纸生成未完成：{state.Message}");
+                break;
+            case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Cancelled:
+                _trayIconService.SetToolTip(null);
+                break;
+        }
     }
 
     public void Dispose()

@@ -28,3 +28,9 @@ Thumbs.db
 .DS_Store
 *.res
 native/TaoView/src/*_bc.h
+
+# local dev artifacts & gate evidence
+artifacts/
+.yt-gate.json
+.yt-gate-evidence.json
+.yt-review-state.json

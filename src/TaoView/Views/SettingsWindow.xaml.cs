@@ -361,6 +361,7 @@ public partial class SettingsWindow : Window
 
             // Wallpaper
             ChkWallpaperEnabled.IsChecked = cfg.Wallpaper.Enabled;
+            RefreshParallaxGallery(cfg);
             string activePreset = WallpaperPresets.Normalize(cfg.Wallpaper.PresetId);
             SelectComboByTag(CmbWallpaperPreset, activePreset == WallpaperPresets.Custom ? WallpaperPresets.OrbitWave : activePreset);
             SelectComboByTag(CmbWallpaperPalette, TaoThemeTokens.NormalizePaletteKey(cfg.General.FluidOrbPalette));
@@ -1637,6 +1638,230 @@ public partial class SettingsWindow : Window
             c.Wallpaper.RenderScale = scale;
             c.Wallpaper.FpsLimit = fps;
         });
+    }
+
+    private void BuildParallaxAdjustmentPanel(TaoViewConfig cfg)
+    {
+        if (ParallaxAdjustHost == null) return;
+        ParallaxAdjustHost.Children.Clear();
+        if (cfg.Wallpaper.PresetId != WallpaperPresets.Parallax) return;
+        string? id = cfg.Wallpaper.ParallaxWallpaperId;
+        if (string.IsNullOrWhiteSpace(id)) return;
+        var scene = _services.ParallaxWallpapers.LoadScene(id);
+        if (scene == null || scene.Layers.Count == 0) return;
+
+        var header = new TextBlock
+        {
+            Text = "图层调节（主体通常为中间层；缩放/位置即时生效）",
+            FontSize = 11.5,
+            Foreground = new SolidColorBrush(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)),
+            Margin = new Thickness(0, 10, 0, 6)
+        };
+        ParallaxAdjustHost.Children.Add(header);
+
+        // Column captions aligned exactly with the slider columns below.
+        var captionRow = new Grid { Margin = new Thickness(0, 0, 0, 2) };
+        captionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
+        captionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        captionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        captionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        string[] captions = { "", "缩放比例", "水平位置", "垂直位置" };
+        for (int c = 1; c <= 3; c++)
+        {
+            var cap = new TextBlock
+            {
+                Text = captions[c],
+                FontSize = 10,
+                Foreground = new SolidColorBrush(Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF)),
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            Grid.SetColumn(cap, c);
+            captionRow.Children.Add(cap);
+        }
+        ParallaxAdjustHost.Children.Add(captionRow);
+
+        // Debounced persistence: slider drags stream many ticks; flush once the gesture settles.
+        var flushTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(280) };
+        var dirty = new HashSet<int>();
+        flushTimer.Tick += (_, _) =>
+        {
+            flushTimer.Stop();
+            foreach (int di in dirty)
+            {
+                var cur = scene.Layers[di];
+                _services.ParallaxWallpapers.UpdateLayerAdjustment(id, di, cur.UserScale, cur.UserOffsetX, cur.UserOffsetY);
+            }
+            dirty.Clear();
+        };
+        void QueuePersist(int layerIndex)
+        {
+            dirty.Add(layerIndex);
+            flushTimer.Stop();
+            flushTimer.Start();
+        }
+
+        string wpId = id;
+        for (int i = scene.Layers.Count - 1; i >= 0; i--)
+        {
+            var spec = scene.Layers[i];
+            int li = i;
+            string label = i == 0 ? "背景" : (i == scene.Layers.Count - 1 ? "前景" : (i == scene.Layers.Count - 2 ? "主体" : $"L{i + 1}"));
+            var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var tag = new TextBlock
+            {
+                Text = label,
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF)),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(tag, 0);
+            row.Children.Add(tag);
+
+            Slider MakeSlider(double min, double max, double val, string tip, Action<double> apply)
+            {
+                var sl = new Slider
+                {
+                    Minimum = min, Maximum = max, Value = val,
+                    Margin = new Thickness(6, 0, 6, 0),
+                    ToolTip = tip,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                bool guard = false;
+                sl.ValueChanged += (_, e) =>
+                {
+                    if (guard) return;
+                    guard = true;
+                    apply(sl.Value);
+                    guard = false;
+                };
+                return sl;
+            }
+
+            var scaleSlider = MakeSlider(0.5, 2.0, spec.UserScale <= 0 ? 1.0 : spec.UserScale, "主体/图层尺寸比例（0.5x ~ 2.0x）", v => { scene.Layers[li].UserScale = v; QueuePersist(li); });
+            Grid.SetColumn(scaleSlider, 1);
+            row.Children.Add(scaleSlider);
+            var xSlider = MakeSlider(-0.3, 0.3, spec.UserOffsetX, "水平位置（左负右正）", v => { scene.Layers[li].UserOffsetX = v; QueuePersist(li); });
+            Grid.SetColumn(xSlider, 2);
+            row.Children.Add(xSlider);
+            var ySlider = MakeSlider(-0.3, 0.3, spec.UserOffsetY, "垂直位置（上负下正）", v => { scene.Layers[li].UserOffsetY = v; QueuePersist(li); });
+            Grid.SetColumn(ySlider, 3);
+            row.Children.Add(ySlider);
+            ParallaxAdjustHost.Children.Add(row);
+        }
+    }
+
+    private void RefreshParallaxGallery(TaoViewConfig cfg)
+    {
+        if (ParallaxGalleryHost == null) return;
+        ParallaxGalleryHost.Children.Clear();
+        var entries = _services.ParallaxWallpapers.Entries;
+        bool any = !entries.IsDefaultOrEmpty;
+        PanelParallaxLibrary.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+        if (!any) return;
+
+        LblParallaxCount.Text = $"{entries.Length} 张";
+        BuildParallaxAdjustmentPanel(cfg);
+        string activeId = cfg.Wallpaper.ParallaxWallpaperId ?? string.Empty;
+        bool parallaxActive = cfg.Wallpaper.PresetId == WallpaperPresets.Parallax;
+
+        foreach (var entry in entries)
+        {
+            bool isActive = parallaxActive && string.Equals(activeId, entry.Id, StringComparison.OrdinalIgnoreCase);
+            var card = new Border
+            {
+                Width = 168,
+                Margin = new Thickness(0, 0, 10, 10),
+                CornerRadius = new CornerRadius(10),
+                Background = new SolidColorBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)),
+                BorderBrush = isActive
+                    ? new SolidColorBrush(Color.FromArgb(0xCC, 0x59, 0xA4, 0xFF))
+                    : new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)),
+                BorderThickness = new Thickness(isActive ? 1.6 : 1),
+                Cursor = System.Windows.Input.Cursors.Hand,
+                ToolTip = entry.Prompt
+            };
+            var stack = new StackPanel();
+            var thumbHost = new Border
+            {
+                Height = 94,
+                CornerRadius = new CornerRadius(10, 10, 0, 0),
+                ClipToBounds = true,
+                Background = new SolidColorBrush(Color.FromArgb(0x30, 0x10, 0x10, 0x14))
+            };
+            if (!string.IsNullOrWhiteSpace(entry.PreviewImagePath) && System.IO.File.Exists(entry.PreviewImagePath))
+            {
+                try
+                {
+                    var bmp = new System.Windows.Media.Imaging.BitmapImage();
+                    bmp.BeginInit();
+                    bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                    bmp.DecodePixelWidth = 336;
+                    bmp.UriSource = new Uri(entry.PreviewImagePath, UriKind.Absolute);
+                    bmp.EndInit();
+                    bmp.Freeze();
+                    thumbHost.Child = new System.Windows.Controls.Image
+                    {
+                        Source = bmp,
+                        Stretch = System.Windows.Media.Stretch.UniformToFill
+                    };
+                }
+                catch { }
+            }
+            stack.Children.Add(thumbHost);
+
+            var metaRow = new DockPanel { Margin = new Thickness(10, 8, 10, 10) };
+            var title = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(entry.Title) ? "视差壁纸" : entry.Title,
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF)),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var delBtn = new Button
+            {
+                Content = "删",
+                FontSize = 10.5,
+                Padding = new Thickness(7, 2, 7, 2),
+                Margin = new Thickness(6, 0, 0, 0),
+                Style = (Style)FindResource("TaoGlassButtonStyle"),
+                ToolTip = "删除此壁纸"
+            };
+            string delId = entry.Id;
+            delBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                _services.ParallaxWallpapers.Delete(delId);
+                RefreshParallaxGallery(_services.Config.Current);
+            };
+            DockPanel.SetDock(delBtn, Dock.Right);
+            metaRow.Children.Add(delBtn);
+            metaRow.Children.Add(title);
+            stack.Children.Add(metaRow);
+
+            var sub = new TextBlock
+            {
+                Text = $"{entry.Width}×{entry.Height} · {entry.LayerCount} 层" + (isActive ? " · 使用中" : ""),
+                FontSize = 10,
+                Foreground = new SolidColorBrush(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF)),
+                Margin = new Thickness(8, 0, 8, 8)
+            };
+            stack.Children.Add(sub);
+
+            card.Child = stack;
+            string applyId = entry.Id;
+            card.MouseLeftButtonUp += (_, e) =>
+            {
+                if (e.OriginalSource is System.Windows.Controls.Primitives.ButtonBase) return;
+                _services.ParallaxWallpapers.Apply(applyId);
+                RefreshParallaxGallery(_services.Config.Current);
+            };
+            ParallaxGalleryHost.Children.Add(card);
+        }
     }
 
     private void PickWallpaperMedia_Click(object sender, RoutedEventArgs e)

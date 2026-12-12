@@ -51,12 +51,14 @@ public partial class MagicStudioWindow : Window
 
     private Guid? _editWidgetId;
     private MagicDraft? _activeDraft;
+    private string? _pendingWallpaperImagePath;
     private MagicCardHost? _previewHost;
     private MagicTopBarHost? _previewTopBarHost;
     private MagicGifImage? _previewDockGif;
     private string? _stagedDockAssetPath;
     private CancellationTokenSource? _genCts;
     private bool _isGenerating;
+    private bool _windowClosed;
     private bool _hasReadyCli;
     private bool _isBindingProvider;
 
@@ -91,6 +93,76 @@ public partial class MagicStudioWindow : Window
         bool hasReadyCached = !_services.AgentClis.Current.IsDefaultOrEmpty
             && _services.AgentClis.Current.Any(c => c.Availability == MagicAvailability.Ready);
         _ = DetectClisAsync(forceRefresh: !hasReadyCached);
+
+        _services.WallpaperCraft.JobStateChanged += OnWallpaperJobState;
+        ReattachWallpaperJobIfRunning();
+    }
+
+    /// <summary>
+    /// Wallpaper crafting is fire-and-forget: the job outlives this window. When the studio
+    /// opens while a job is mid-flight, adopt the progress UI so the user seamlessly sees status.
+    /// </summary>
+    private void ReattachWallpaperJobIfRunning()
+    {
+        var job = _services.WallpaperCraft.GetActiveJob();
+        if (job == null) return;
+        _isGenerating = true;
+        RadSurfaceWallpaper.IsChecked = true;
+        UpdateGenerateEnabled();
+        BtnCancel.Visibility = Visibility.Visible;
+        BtnCommit.IsEnabled = false;
+        SkeletonShape.Width = 320;
+        SkeletonShape.Height = 180;
+        SkeletonShape.CornerRadius = new CornerRadius(12);
+        PrepareWallpaperPreviewVisual();
+        SetPreviewGeneratingState(true, job.Message);
+        ShowProgressBanner(job.Message + "（后台任务进行中，可随时关闭本窗口）", isWarning: false);
+        ShowWallpaperGenerationProgress(job.Fraction, job.Message);
+        _genWatch.Restart();
+        _elapsedTimer.Start();
+    }
+
+    private void OnWallpaperJobState(object? sender, TaoView.Services.Wallpaper.WallpaperCraftJobState state)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_windowClosed) return;
+            switch (state.Status)
+            {
+                case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Running:
+                    if (!_isGenerating) return;
+                    ShowProgressBanner(state.Message, isWarning: false);
+                    SkeletonPhaseText.Text = state.Message;
+                    ShowWallpaperGenerationProgress(state.Fraction, state.Message);
+                    break;
+                case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Completed:
+                    if (!_isGenerating) return;
+                    FinishWallpaperUi();
+                    Close();
+                    break;
+                case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Failed:
+                    if (!_isGenerating) return;
+                    FinishWallpaperUi();
+                    ShowProgressBanner(state.Message, isWarning: true);
+                    break;
+                case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Cancelled:
+                    if (!_isGenerating) return;
+                    FinishWallpaperUi();
+                    ShowProgressBanner("已取消生成", isWarning: false);
+                    break;
+            }
+        });
+    }
+
+    private void FinishWallpaperUi()
+    {
+        _isGenerating = false;
+        _elapsedTimer.Stop();
+        _genWatch.Stop();
+        SetPreviewGeneratingState(false);
+        ResetWallpaperGenerationProgressVisual();
+        BtnCancel.Visibility = Visibility.Collapsed;
+        UpdateGenerateEnabled();
     }
 
     public void ApplyLaunchContext(MagicStudioLaunchRequest? launch)
@@ -157,11 +229,15 @@ public partial class MagicStudioWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _windowClosed = true;
         _elapsedTimer.Stop();
-        try { _genCts?.Cancel(); } catch { }
+        // Wallpaper crafting is fire-and-forget — closing this window must NOT cancel it.
+        // _genCts only governs widget generation, which remains tied to the window.
+        try { if (!_services.WallpaperCraft.IsCrafting) _genCts?.Cancel(); } catch { }
         _genCts?.Dispose();
         _services.Config.ConfigChanged -= OnConfigChanged;
         _services.AgentClis.Changed -= OnClisChanged;
+        _services.WallpaperCraft.JobStateChanged -= OnWallpaperJobState;
         ClearPreview(discardDraft: true);
         base.OnClosed(e);
     }
@@ -226,6 +302,9 @@ public partial class MagicStudioWindow : Window
         }
     }
 
+    // Null-conditional: surface radios fire Checked DURING XAML parsing, before later siblings exist.
+    private bool IsWallpaperMode => RadSurfaceWallpaper?.IsChecked == true;
+
     private MagicSurface? GetSelectedSurface()
     {
         if (RadSurfaceWidget.IsChecked == true) return MagicSurface.Widget;
@@ -265,6 +344,18 @@ public partial class MagicStudioWindow : Window
 
     private void UpdateSurfaceOptionPanels()
     {
+        if (WallpaperOptionsPanel != null)
+        {
+            WallpaperOptionsPanel.Visibility = IsWallpaperMode ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (IsWallpaperMode)
+        {
+            if (WidgetSizeOptionsPanel != null) WidgetSizeOptionsPanel.Visibility = Visibility.Collapsed;
+            if (DockOptionsPanel != null) DockOptionsPanel.Visibility = Visibility.Collapsed;
+            SyncWallpaperDropZoneUi();
+            return;
+        }
+
         if (WidgetSizeOptionsPanel == null || DockOptionsPanel == null) return;
         var s = GetSelectedSurface();
         WidgetSizeOptionsPanel.Visibility = s == MagicSurface.Widget ? Visibility.Visible : Visibility.Collapsed;
@@ -476,32 +567,81 @@ public partial class MagicStudioWindow : Window
     {
         if (generating)
         {
-            PreviewEmptyIcon.IconName = "Sparkles";
-            PreviewEmptyIcon.Foreground = AccentFg;
-            PreviewEmptyText.Text = string.IsNullOrWhiteSpace(phaseLabel) ? "正在生成…" : phaseLabel;
+            ShapeSkeletonForTarget();
+            PreviewEmptyState.Visibility = Visibility.Collapsed;
+            PreviewSkeleton.Visibility = Visibility.Visible;
+            SkeletonPhaseText.Text = string.IsNullOrWhiteSpace(phaseLabel) ? "正在生成…" : phaseLabel;
+            SkeletonShimmer.Start();
             if (TaoMotion.IsMotionEnabled)
             {
-                var pulse = new DoubleAnimation(0.45, 1.0, TimeSpan.FromMilliseconds(760))
+                var breathe = new DoubleAnimation(0.985, 1.0, TimeSpan.FromMilliseconds(1500))
                 {
                     AutoReverse = true,
                     RepeatBehavior = RepeatBehavior.Forever,
                     EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
                 };
-                PreviewEmptyIcon.BeginAnimation(OpacityProperty, pulse, HandoffBehavior.SnapshotAndReplace);
-            }
-            else
-            {
-                PreviewEmptyIcon.BeginAnimation(OpacityProperty, null);
-                PreviewEmptyIcon.Opacity = 1.0;
+                var scale = new System.Windows.Media.ScaleTransform(1.0, 1.0);
+                SkeletonShape.RenderTransformOrigin = new System.Windows.Point(0.5, 0.5);
+                SkeletonShape.RenderTransform = scale;
+                scale.BeginAnimation(System.Windows.Media.ScaleTransform.ScaleXProperty, breathe, HandoffBehavior.SnapshotAndReplace);
+                scale.BeginAnimation(System.Windows.Media.ScaleTransform.ScaleYProperty, breathe, HandoffBehavior.SnapshotAndReplace);
             }
         }
         else
         {
+            SkeletonShimmer.Stop();
+            PreviewSkeleton.Visibility = Visibility.Collapsed;
+            if (PreviewEmptyState.Visibility == Visibility.Collapsed && !HasAnyPreviewMounted())
+            {
+                PreviewEmptyState.Visibility = Visibility.Visible;
+            }
             PreviewEmptyIcon.BeginAnimation(OpacityProperty, null);
             PreviewEmptyIcon.Opacity = 1.0;
             PreviewEmptyIcon.IconName = "LayoutGrid";
             PreviewEmptyIcon.Foreground = Freeze(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF));
             PreviewEmptyText.Text = "实时交互预览";
+        }
+    }
+
+    private bool HasAnyPreviewMounted() =>
+        PreviewStageScroll.Visibility == Visibility.Visible
+        || PreviewTopBarStage.Visibility == Visibility.Visible
+        || PreviewDockStage.Visibility == Visibility.Visible;
+
+    /// <summary>
+    /// Pre-renders the skeleton in the exact shape of the generation target so the user sees
+    /// WHERE and HOW BIG the result will be before any content exists (Task: pre-rendered placement).
+    /// </summary>
+    private void ShapeSkeletonForTarget()
+    {
+        if (IsWallpaperMode || _pendingWallpaperImagePath != null)
+        {
+            SkeletonShape.Width = 320;
+            SkeletonShape.Height = 180;
+            SkeletonShape.CornerRadius = new CornerRadius(12);
+            return;
+        }
+        var surface = GetSelectedSurface() ?? MagicSurface.Widget;
+        double u = Math.Clamp(_services.Config.Current.DesktopZones.MicroGridUnitDip, 14.0, 22.0);
+        switch (surface)
+        {
+            case MagicSurface.TopBar:
+                SkeletonShape.Width = 300;
+                SkeletonShape.Height = 32;
+                SkeletonShape.CornerRadius = new CornerRadius(8);
+                break;
+            case MagicSurface.Dock:
+                SkeletonShape.Width = 56;
+                SkeletonShape.Height = 56;
+                SkeletonShape.CornerRadius = new CornerRadius(RadDockRaw.IsChecked == true ? 6 : 14);
+                break;
+            default:
+                var size = GetSelectedSize() ?? MagicSize.Wide17x8;
+                var (cols, rows) = size.ToGridSpan();
+                SkeletonShape.Width = Math.Round(cols * u);
+                SkeletonShape.Height = Math.Round(rows * u);
+                SkeletonShape.CornerRadius = new CornerRadius(20);
+                break;
         }
     }
 
@@ -549,8 +689,219 @@ public partial class MagicStudioWindow : Window
         await RunGenerationFlowAsync(allowReaDeepAnalysis: false, allowSmtcOnlyFallback: false);
     }
 
+    private void StudioDrop_DragOver(object sender, System.Windows.DragEventArgs e)
+    {
+        e.Effects = ExtractStudioImageDrop(e.Data) != null ? System.Windows.DragDropEffects.Copy : System.Windows.DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void StudioDrop_Drop(object sender, System.Windows.DragEventArgs e)
+    {
+        e.Handled = true;
+        string? img = ExtractStudioImageDrop(e.Data);
+        if (img == null) return;
+        _pendingWallpaperImagePath = img;
+        string auto = "生成3D视差壁纸";
+        TxtRequirement.Text = auto;
+        TxtRequirement.Focus();
+        TxtRequirement.CaretIndex = auto.Length;
+        RadSurfaceWallpaper.IsChecked = true;
+        SyncWallpaperDropZoneUi();
+        ShowProgressBanner("已接收图片，点击生成开始制作视差壁纸", isWarning: false);
+    }
+
+    private void WallpaperDropZone_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Filter = "图片文件|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff",
+            Title = "选择壁纸来源图片"
+        };
+        if (dlg.ShowDialog(this) == true && TaoView.Models.Wallpaper.ParallaxImageInput.IsSupportedImagePath(dlg.FileName))
+        {
+            _pendingWallpaperImagePath = dlg.FileName;
+            RadSurfaceWallpaper.IsChecked = true;
+            string auto = "生成3D视差壁纸";
+            if (string.IsNullOrWhiteSpace(TxtRequirement.Text)) TxtRequirement.Text = auto;
+            SyncWallpaperDropZoneUi();
+        }
+    }
+
+    private void WallpaperStagedClear_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        _pendingWallpaperImagePath = null;
+        SyncWallpaperDropZoneUi();
+    }
+
+    private void SyncWallpaperDropZoneUi()
+    {
+        if (WallpaperDropIdle == null || WallpaperDropStaged == null) return;
+        bool staged = _pendingWallpaperImagePath != null;
+        WallpaperDropIdle.Visibility = staged ? Visibility.Collapsed : Visibility.Visible;
+        WallpaperDropStaged.Visibility = staged ? Visibility.Visible : Visibility.Collapsed;
+        if (staged)
+        {
+            WallpaperStagedName.Text = System.IO.Path.GetFileName(_pendingWallpaperImagePath);
+            WallpaperStagedName.ToolTip = _pendingWallpaperImagePath;
+        }
+    }
+
+    private static string? ExtractStudioImageDrop(System.Windows.IDataObject data)
+    {
+        if (!data.GetDataPresent(System.Windows.DataFormats.FileDrop)) return null;
+        if (data.GetData(System.Windows.DataFormats.FileDrop) is not string[] files || files.Length == 0) return null;
+        return System.Linq.Enumerable.FirstOrDefault(files,
+            f => System.IO.File.Exists(f) && TaoView.Models.Wallpaper.ParallaxImageInput.IsSupportedImagePath(f));
+    }
+
+    private static bool IsWallpaperCraftPrompt(string prompt) =>
+        prompt.Contains("视差壁纸", StringComparison.OrdinalIgnoreCase)
+        || prompt.Contains("3d壁纸", StringComparison.OrdinalIgnoreCase)
+        || prompt.Contains("parallax", StringComparison.OrdinalIgnoreCase);
+
+    private async Task RunWallpaperCraftFlowAsync(string reqText)
+    {
+        _isGenerating = true;
+        UpdateGenerateEnabled();
+        BtnCancel.Visibility = Visibility.Visible;
+        BtnCommit.IsEnabled = false;
+        ClearPreview(discardDraft: true);
+        SetPreviewGeneratingState(true, "正在准备壁纸管线…");
+
+        // Wallpaper skeleton: 16:9 frame instead of the widget shape.
+        SkeletonShape.Width = 320;
+        SkeletonShape.Height = 180;
+        SkeletonShape.CornerRadius = new CornerRadius(12);
+        PrepareWallpaperPreviewVisual();
+
+        // Fire-and-forget: no window-owned CTS — the service owns the job lifecycle.
+        // Progress/terminal UI is driven by the service-wide JobStateChanged broadcast,
+        // so closing this window never interrupts or orphans the generation.
+        _genWatch.Restart();
+        _elapsedTimer.Start();
+        TxtProgressElapsed.Text = "0.0s";
+        ShowProgressBanner("正在启动壁纸管线…（生成期间可关闭窗口，完成后自动应用并通知）", isWarning: false);
+        ShowWallpaperGenerationProgress(0.0, null);
+
+        try
+        {
+            var result = await _services.WallpaperCraft.CraftAsync(
+                new TaoView.Models.Wallpaper.WallpaperCraftRequest(
+                    SourceImagePath: _pendingWallpaperImagePath,
+                    TextPrompt: reqText,
+                    Intensity: "medium",
+                    EnableUpscale: ChkWallpaperUpscale?.IsChecked == true,
+                    RequestedBy: "magic-studio"),
+                progress: null,
+                CancellationToken.None);
+
+            if (result.Ok)
+            {
+                _pendingWallpaperImagePath = null;
+            }
+            // Terminal UI states are handled by OnWallpaperJobState — nothing more here.
+        }
+        catch (Exception ex)
+        {
+            if (!_windowClosed)
+            {
+                FinishWallpaperUi();
+                ShowProgressBanner("壁纸生成出现异常", isWarning: true);
+                ProgressBanner.ToolTip = ex.Message;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Morphs the generate button into a determinate live progress bar driven by the craft
+    /// pipeline's real stage fractions. Text carries percent + current stage for at-a-glance truth.
+    /// </summary>
+    private void ShowWallpaperGenerationProgress(double fraction, string? stageMessage)
+    {
+        if (GenProgressBar == null) return;
+        GenProgressBar.Visibility = Visibility.Visible;
+        // The overlay is translucent by design, so the commit button beneath must be
+        // fully hidden rather than merely disabled — otherwise it bleeds through.
+        if (BtnCommit != null) BtnCommit.Visibility = Visibility.Collapsed;
+        double frac = Math.Clamp(fraction, 0.0, 1.0);
+        double track = GenProgressBar.ActualWidth;
+        if (track > 4)
+        {
+            GenProgressFill.Width = Math.Max(6, (track - 4) * frac);
+        }
+        int pct = (int)Math.Round(frac * 100);
+        GenProgressText.Text = string.IsNullOrWhiteSpace(stageMessage)
+            ? pct + "%"
+            : pct + "%  ·  " + stageMessage;
+    }
+
+    private void ResetWallpaperGenerationProgressVisual()
+    {
+        if (GenProgressBar == null) return;
+        GenProgressBar.Visibility = Visibility.Collapsed;
+        if (BtnCommit != null) BtnCommit.Visibility = Visibility.Visible;
+        GenProgressFill.Width = 0;
+    }
+
+    /// <summary>
+    /// Loads the dropped source image into the wallpaper skeleton so the user watches THEIR image
+    /// slowly materialize (subtle scale-breathe) beneath the shimmer — or pure shimmer when
+    /// generating from text only.
+    /// </summary>
+    private void PrepareWallpaperPreviewVisual()
+    {
+        if (SkeletonWallpaperImage == null) return;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(_pendingWallpaperImagePath) && System.IO.File.Exists(_pendingWallpaperImagePath))
+            {
+                var bmp = new System.Windows.Media.Imaging.BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                bmp.DecodePixelWidth = 640;
+                bmp.UriSource = new Uri(_pendingWallpaperImagePath, UriKind.Absolute);
+                bmp.EndInit();
+                bmp.Freeze();
+                SkeletonWallpaperImage.Source = bmp;
+                SkeletonWallpaperImage.Opacity = 0.55;
+                SkeletonIcon.Visibility = Visibility.Collapsed;
+
+                // Slow breathing zoom — the "materializing" feel while layers are dreamt up.
+                if (SkeletonWallpaperImage.RenderTransform is ScaleTransform st)
+                {
+                    var anim = new System.Windows.Media.Animation.DoubleAnimation(1.0, 1.09, new Duration(TimeSpan.FromSeconds(3.2)))
+                    {
+                        AutoReverse = true,
+                        RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
+                        EasingFunction = new System.Windows.Media.Animation.SineEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseInOut }
+                    };
+                    st.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
+                    st.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
+                }
+            }
+            else
+            {
+                SkeletonWallpaperImage.Source = null;
+                SkeletonWallpaperImage.Opacity = 0;
+            }
+        }
+        catch { }
+    }
+
     private async Task RunGenerationFlowAsync(bool allowReaDeepAnalysis, bool allowSmtcOnlyFallback)
     {
+        string reqEarly = (TxtRequirement.Text ?? string.Empty).Trim();
+        if (_pendingWallpaperImagePath != null || IsWallpaperMode || IsWallpaperCraftPrompt(reqEarly))
+        {
+            if (IsWallpaperMode && string.IsNullOrWhiteSpace(reqEarly))
+            {
+                reqEarly = "生成3D视差壁纸";
+            }
+            await RunWallpaperCraftFlowAsync(reqEarly);
+            return;
+        }
+
         if (_isGenerating) return;
         string reqText = TxtRequirement.Text.Trim();
         if (string.IsNullOrEmpty(reqText))
@@ -601,6 +952,7 @@ public partial class MagicStudioWindow : Window
             string msg = string.IsNullOrWhiteSpace(p.StatusMessage) ? FormatPhaseMessage(p.Phase) : p.StatusMessage;
             ShowProgressBanner(msg, isWarning: false);
             PreviewEmptyText.Text = msg;
+            SkeletonPhaseText.Text = msg;
         });
 
         MagicReaConsentRequest? pendingReaConsent = null;
@@ -612,6 +964,10 @@ public partial class MagicStudioWindow : Window
                 _activeDraft = result.Draft;
                 ShowProgressBanner($"生成完成（{result.Draft.GeneratedBy.ToString().ToLowerInvariant()}）", isWarning: false);
                 await MountPreviewAsync(result.Draft);
+
+                // Auto-commit: the materialized widget emerges on the desktop directly — no manual confirmation.
+                // On failure we fall back to the manual commit button so nothing is lost.
+                await TryAutoCommitActiveDraftAsync();
             }
             else if (result.Outcome == MagicOutcome.NeedsReaConsent && result.ReaConsent != null && !allowReaDeepAnalysis)
             {
@@ -668,6 +1024,7 @@ public partial class MagicStudioWindow : Window
 
     private void CancelBtn_Click(object sender, RoutedEventArgs e)
     {
+        try { _services.WallpaperCraft.CancelActive(); } catch { }
         try { _genCts?.Cancel(); } catch { }
     }
 
@@ -933,13 +1290,33 @@ public partial class MagicStudioWindow : Window
         if (_activeDraft == null) return;
         _pendingHostEnableSurface = null;
         BtnCommit.IsEnabled = false;
+        await CommitActiveDraftCoreAsync();
+    }
+
+    /// <summary>
+    /// Auto-commit after successful generation: the widget materializes on the desktop without
+    /// manual confirmation. Failures fall back to the manual commit button so no draft is lost.
+    /// </summary>
+    private async Task TryAutoCommitActiveDraftAsync()
+    {
+        if (_activeDraft == null) return;
+        await CommitActiveDraftCoreAsync();
+    }
+
+    private async Task CommitActiveDraftCoreAsync()
+    {
         var draft = _activeDraft;
+        if (draft == null) return;
         try
         {
             MagicTopBarSlot? overrideSlot = draft.Surface == MagicSurface.TopBar ? MagicTopBarSlot.Center : null;
             MagicDockFrameStyle? overrideDockStyle = draft.Surface == MagicSurface.Dock
                 ? (RadDockRaw.IsChecked == true ? MagicDockFrameStyle.Raw : MagicDockFrameStyle.Squircle)
                 : null;
+
+            // Notify BEFORE commit: InstalledChanged fires inside CommitAsync, and a queued entry
+            // is consumed only when the matching card actually renders — so ordering never drops the reveal.
+            try { WidgetsWindow.NotifyStudioCommitted(draft.WidgetId); } catch { }
 
             var res = await _services.MagicWidgets.CommitAsync(new MagicCommitRequest(
                 Ticket: draft.Ticket,

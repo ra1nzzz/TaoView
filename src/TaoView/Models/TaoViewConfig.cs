@@ -353,6 +353,8 @@ public sealed class WallpaperSettings
     public double Speed { get; set; } = 1.0;
     public double RenderScale { get; set; } = 1.0;
     public string Palette { get; set; } = "aurora";
+    /// <summary>Active crafted 2.5D parallax wallpaper id (library folder name) when PresetId == parallax.</summary>
+    public string? ParallaxWallpaperId { get; set; }
 }
 
 public sealed class HotkeysSettings

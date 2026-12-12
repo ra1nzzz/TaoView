@@ -34,6 +34,9 @@ public interface ITaoViewServices
     IIconPackService IconPacks { get; }
     IExtensionBridgeService ExtensionBridge { get; }
     IShellCoordinator Shell { get; }
+    Wallpaper.IParallaxWallpaperService ParallaxWallpapers { get; }
+    Wallpaper.IRealEsrganService RealEsrgan { get; }
+    Wallpaper.IWallpaperCraftService WallpaperCraft { get; }
 }
 
 public interface IUpdateService

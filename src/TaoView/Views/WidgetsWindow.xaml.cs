@@ -184,6 +184,8 @@ public partial class WidgetsWindow : Window
     private double _currentGridU = 16.0;
     private DispatcherTimer? _notesIconResetTimer;
     private DispatcherTimer? _creatorNoticeTimer;
+    private string? _pendingWallpaperImagePath;
+    private bool _isWallpaperCrafting;
     private readonly List<FileCardDropTarget> _fileCardTargets = new();
     private readonly List<MagicCardHost> _activeMagicHosts = new();
     private MagicStudioWindow? _magicStudioWindow;
@@ -212,6 +214,42 @@ public partial class WidgetsWindow : Window
     private DispatcherTimer? _magicCreatorElapsedTimer;
     private readonly System.Diagnostics.Stopwatch _magicCreatorWatch = new();
     private (Guid WidgetId, Point OriginCanvasPt, string AccentHex)? _pendingMagicReveal;
+
+    // Cross-window materialize reveals queued by MagicStudioWindow auto-commit. Entries are consumed
+    // only when the matching card actually renders, so commit/rebuild ordering never drops the reveal.
+    private static readonly object StudioRevealGate = new();
+    private static readonly List<(Guid WidgetId, DateTime ExpiresAtUtc)> StudioRevealQueue = new();
+
+    public static void NotifyStudioCommitted(Guid widgetId)
+    {
+        lock (StudioRevealGate)
+        {
+            StudioRevealQueue.RemoveAll(x => x.WidgetId == widgetId);
+            StudioRevealQueue.Add((widgetId, DateTime.UtcNow.AddSeconds(45)));
+        }
+    }
+
+    private static bool TryConsumeStudioReveal(Guid widgetId)
+    {
+        lock (StudioRevealGate)
+        {
+            var now = DateTime.UtcNow;
+            StudioRevealQueue.RemoveAll(x => x.ExpiresAtUtc < now);
+            int idx = StudioRevealQueue.FindIndex(x => x.WidgetId == widgetId);
+            if (idx < 0) return false;
+            StudioRevealQueue.RemoveAt(idx);
+            return true;
+        }
+    }
+
+    private static bool HasStudioRevealFor(Guid widgetId)
+    {
+        lock (StudioRevealGate)
+        {
+            var now = DateTime.UtcNow;
+            return StudioRevealQueue.Any(x => x.WidgetId == widgetId && x.ExpiresAtUtc >= now);
+        }
+    }
 
     private sealed class FileCardDropTarget
     {
@@ -319,6 +357,7 @@ public partial class WidgetsWindow : Window
         _services.Notes.SyncStateChanged += OnNotesSyncStateChanged;
         _services.AgentClis.Changed += OnMagicCreatorClisChanged;
         _services.MagicWidgets.InstalledChanged += OnMagicWidgetsInstalledChanged;
+        WireDesktopImageDropTarget();
         _services.Shell.PrimaryDisplayChanged += OnPrimaryDisplayChanged;
         _services.Shell.DesktopPageNavigationRequested += OnDesktopPageNavigationRequested;
         _services.Shell.DesktopSearchRequested += OnDesktopSearchRequested;
@@ -729,6 +768,19 @@ public partial class WidgetsWindow : Window
                     RenderPageIndicator();
                 }
             }
+            else
+            {
+                // Studio auto-commit reveals: switch to the page the freshly installed card landed on.
+                var studioCard = cfg.Widgets.Cards.FirstOrDefault(c =>
+                    c.Enabled && c.Type == WidgetCardType.MagicWidget &&
+                    Guid.TryParse(c.MagicWidgetId, out var rid) && HasStudioRevealFor(rid) &&
+                    c.PageId != _currentPage && c.PageId >= 0 && c.PageId < _totalPages);
+                if (studioCard != null)
+                {
+                    _currentPage = studioCard.PageId;
+                    RenderPageIndicator();
+                }
+            }
 
             foreach (var card in cfg.Widgets.Cards)
             {
@@ -754,6 +806,13 @@ public partial class WidgetsWindow : Window
                     var reveal = _pendingMagicReveal.Value;
                     _pendingMagicReveal = null;
                     PlayMagicMaterializeAnimation(visual, reveal.OriginCanvasPt, targetLeft, targetTop, cardW, cardH, reveal.AccentHex);
+                }
+                else if (card.Type == WidgetCardType.MagicWidget &&
+                         Guid.TryParse(card.MagicWidgetId, out var studioId) &&
+                         TryConsumeStudioReveal(studioId))
+                {
+                    var origin = new Point(Math.Max(200, DesktopCanvas.ActualWidth * 0.5), Math.Max(140, DesktopCanvas.ActualHeight * 0.42));
+                    PlayMagicMaterializeAnimation(visual, origin, targetLeft, targetTop, cardW, cardH, "#59A4FF");
                 }
             }
         }
@@ -2290,6 +2349,7 @@ public partial class WidgetsWindow : Window
         else if (card.Type == WidgetCardType.MagicCreator)
         {
             _magicCreatorCardFrame = frame;
+            WireMagicCreatorDropTarget(frame);
             if (frame.Child is Border innerBorder && innerBorder.Child is Grid innerGrid)
             {
                 _magicCreatorGlowBorder = new Border
@@ -4851,7 +4911,7 @@ public partial class WidgetsWindow : Window
         var inputHost = new Grid();
         _magicCreatorPlaceholder = new TextBlock
         {
-            Text = "输入指令，生成桌面/顶栏/Dock 组件…",
+            Text = "输入指令生成组件，或拖入图片生成3D视差壁纸…",
             FontSize = 12,
             Foreground = MutedText,
             IsHitTestVisible = false,
@@ -5399,6 +5459,176 @@ public partial class WidgetsWindow : Window
         _magicCreatorGlowBorder.Visibility = Visibility.Collapsed;
     }
 
+    /// <summary>
+    /// Desktop-wide image drop: dropping an image anywhere on the canvas (not just the creator card)
+    /// routes into the parallax wallpaper prompt flow. Non-image payloads are rejected so the shell
+    /// never sees a phantom drop target for ordinary file drags.
+    /// </summary>
+    private void WireDesktopImageDropTarget()
+    {
+        RootLayer.AllowDrop = true;
+        RootLayer.AddHandler(System.Windows.DragDrop.DragOverEvent, new System.Windows.DragEventHandler((_, e) =>
+        {
+            e.Effects = HasImageFileDrop(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        }), handledEventsToo: true);
+        RootLayer.AddHandler(System.Windows.DragDrop.DropEvent, new System.Windows.DragEventHandler((_, e) =>
+        {
+            string? img = ExtractImageFileDrop(e.Data);
+            if (img == null) { e.Handled = true; return; }
+            e.Handled = true;
+            _pendingWallpaperImagePath = img;
+            string auto = "生成3D视差壁纸";
+            _magicCreatorPromptDraft = auto;
+            if (_magicCreatorInputBox != null)
+            {
+                _magicCreatorInputBox.Text = auto;
+            }
+            ShowMagicCreatorBriefNotice("已接收图片，在魔法卡片按回车生成3D视差壁纸", isWarning: false);
+        }), handledEventsToo: true);
+    }
+
+    private void WireMagicCreatorDropTarget(Border frame)
+    {
+        frame.AllowDrop = true;
+        // handledEventsToo: the embedded TextBox marks drag events handled for its own text-drop
+        // logic — without this the card would never see file drags over its largest interactive area.
+        frame.AddHandler(System.Windows.DragDrop.DragEnterEvent, new System.Windows.DragEventHandler((_, e) =>
+        {
+            e.Effects = HasImageFileDrop(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+            // Immediate visual feedback on drag-enter: confirms the OLE drag reached the card.
+            if (_magicCreatorGlowBorder != null && HasImageFileDrop(e.Data))
+            {
+                _magicCreatorGlowBorder.Visibility = Visibility.Visible;
+                _magicCreatorGlowBorder.Opacity = 0.9;
+            }
+        }), handledEventsToo: true);
+        frame.AddHandler(System.Windows.DragDrop.DragLeaveEvent, new System.Windows.DragEventHandler((_, _) =>
+        {
+            if (_magicCreatorGlowBorder != null && _pendingWallpaperImagePath == null)
+            {
+                _magicCreatorGlowBorder.Visibility = Visibility.Collapsed;
+            }
+        }), handledEventsToo: true);
+        frame.AddHandler(System.Windows.DragDrop.DragOverEvent, new System.Windows.DragEventHandler((_, e) =>
+        {
+            e.Effects = HasImageFileDrop(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        }), handledEventsToo: true);
+        frame.AddHandler(System.Windows.DragDrop.DropEvent, new System.Windows.DragEventHandler((_, e) =>
+        {
+            e.Handled = true;
+            string? img = ExtractImageFileDrop(e.Data);
+            if (img == null) return;
+            _pendingWallpaperImagePath = img;
+            // Per spec: dropping an image auto-fills the parallax wallpaper prompt.
+            string auto = "生成3D视差壁纸";
+            _magicCreatorPromptDraft = auto;
+            if (_magicCreatorInputBox != null)
+            {
+                _magicCreatorInputBox.Text = auto;
+                _magicCreatorInputBox.Focus();
+                _magicCreatorInputBox.CaretIndex = auto.Length;
+            }
+            if (_magicCreatorGlowBorder != null && TaoMotion.IsMotionEnabled)
+            {
+                _magicCreatorGlowBorder.Visibility = Visibility.Visible;
+                var flash = new System.Windows.Media.Animation.DoubleAnimation(0.0, 0.85, TimeSpan.FromMilliseconds(180))
+                {
+                    AutoReverse = true,
+                    RepeatBehavior = new RepeatBehavior(2),
+                    EasingFunction = new System.Windows.Media.Animation.SineEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseInOut }
+                };
+                flash.Completed += (_, _) =>
+                {
+                    if (_magicCreatorGlowBorder != null) _magicCreatorGlowBorder.Visibility = Visibility.Collapsed;
+                };
+                _magicCreatorGlowBorder.BeginAnimation(OpacityProperty, flash);
+            }
+            ShowMagicCreatorBriefNotice("已接收图片，按回车生成3D视差壁纸", isWarning: false);
+        }), handledEventsToo: true);
+    }
+
+    private static bool HasImageFileDrop(IDataObject data) => ExtractImageFileDrop(data) != null;
+
+    private static string? ExtractImageFileDrop(IDataObject data)
+    {
+        if (!data.GetDataPresent(DataFormats.FileDrop)) return null;
+        if (data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return null;
+        return files.FirstOrDefault(f => File.Exists(f) && Models.Wallpaper.ParallaxImageInput.IsSupportedImagePath(f));
+    }
+
+    private static bool IsWallpaperCraftPrompt(string prompt) =>
+        prompt.Contains("视差壁纸", StringComparison.OrdinalIgnoreCase)
+        || prompt.Contains("3d壁纸", StringComparison.OrdinalIgnoreCase)
+        || prompt.Contains("parallax", StringComparison.OrdinalIgnoreCase);
+
+    private async Task CraftWallpaperFromDesktopCardAsync(string prompt)
+    {
+        _isMagicCreatorCasting = true;
+        _isWallpaperCrafting = true;
+        _magicCreatorCts?.Dispose();
+        _magicCreatorCts = new CancellationTokenSource();
+        _magicCreatorWatch.Restart();
+        _magicCreatorElapsedTimer ??= CreateMagicCreatorElapsedTimer();
+        _magicCreatorElapsedTimer.Start();
+        SyncMagicCreatorFooterState();
+
+        var progress = new Progress<Models.Wallpaper.WallpaperCraftProgress>(p =>
+        {
+            if (_magicCreatorStatusText != null) _magicCreatorStatusText.Text = p.Message;
+        });
+
+        try
+        {
+            string? srcImage = _pendingWallpaperImagePath;
+            var result = await _services.WallpaperCraft.CraftAsync(
+                new Models.Wallpaper.WallpaperCraftRequest(
+                    SourceImagePath: srcImage,
+                    TextPrompt: srcImage == null ? prompt : prompt,
+                    Intensity: "medium",
+                    EnableUpscale: true,
+                    RequestedBy: "desktop-creator"),
+                progress,
+                _magicCreatorCts.Token);
+
+            if (result.Ok && result.WallpaperId != null)
+            {
+                _services.ParallaxWallpapers.Apply(result.WallpaperId);
+                _pendingWallpaperImagePath = null;
+                _magicCreatorPromptDraft = string.Empty;
+                if (_magicCreatorInputBox != null) _magicCreatorInputBox.Text = string.Empty;
+                ShowMagicCreatorBriefNotice("视差壁纸已生成并应用", isWarning: false);
+                SyncMagicCreatorFooterState();
+            }
+            else if (result.Cancelled)
+            {
+                SyncMagicCreatorFooterState();
+            }
+            else
+            {
+                SyncMagicCreatorFooterState(string.IsNullOrWhiteSpace(result.ErrorMessage) ? "壁纸生成失败，请重试" : result.ErrorMessage);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            SyncMagicCreatorFooterState();
+        }
+        catch (Exception ex)
+        {
+            SyncMagicCreatorFooterState("壁纸生成出现异常");
+            if (_magicCreatorStatusText != null) _magicCreatorStatusText.ToolTip = ex.Message;
+        }
+        finally
+        {
+            _isMagicCreatorCasting = false;
+            _isWallpaperCrafting = false;
+            _magicCreatorElapsedTimer?.Stop();
+            _magicCreatorWatch.Stop();
+        }
+    }
+
     private Task CastMagicFromDesktopCardAsync() =>
         CastMagicFromDesktopCardCoreAsync(allowReaDeepAnalysis: false, allowSmtcOnlyFallback: false);
 
@@ -5420,6 +5650,13 @@ public partial class WidgetsWindow : Window
         {
             _services.MagicWidgets.DiscardDraft(_magicCreatorPendingNetDraft.Ticket);
             _magicCreatorPendingNetDraft = null;
+        }
+
+        // Wallpaper branch: a dropped image or an explicit parallax-wallpaper prompt routes to the craft pipeline.
+        if (_pendingWallpaperImagePath != null || IsWallpaperCraftPrompt(prompt))
+        {
+            await CraftWallpaperFromDesktopCardAsync(prompt);
+            return;
         }
 
         _isMagicCreatorCasting = true;

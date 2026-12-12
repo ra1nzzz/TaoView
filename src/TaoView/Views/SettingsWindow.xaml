@@ -900,6 +900,19 @@
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
+
+                                <!-- 3D Parallax Wallpaper Library: generated wallpapers management & switching -->
+                                <Border x:Name="PanelParallaxLibrary" Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,18,0,20" Visibility="Collapsed">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,10">
+                                            <TextBlock Text="3D 视差壁纸库" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="LblParallaxCount" DockPanel.Dock="Right" Text="" FontSize="11.5" Foreground="#80FFFFFF" VerticalAlignment="Center" Margin="12,0,0,0" />
+                                        </DockPanel>
+                                        <TextBlock Text="由魔法面板生成的分层视差壁纸。点击应用，悬停可删除。" FontSize="11.5" Foreground="#80FFFFFF" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                        <WrapPanel x:Name="ParallaxGalleryHost" />
+                                        <StackPanel x:Name="ParallaxAdjustHost" Margin="0,6,0,0" />
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
 
                             <!-- ==================== TAB 8: HOTKEYS ==================== -->

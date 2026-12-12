@@ -8,6 +8,7 @@ public static class WallpaperPresets
     public const string OrbitWave = "orbit-wave";
     public const string WebGlFluid = "webgl-fluid";
     public const string Custom = "custom";
+    public const string Parallax = "parallax";
 
     public static string Normalize(string? presetId)
     {
@@ -17,6 +18,7 @@ public static class WallpaperPresets
             OrbitWave => OrbitWave,
             WebGlFluid => WebGlFluid,
             Custom => Custom,
+            Parallax => Parallax,
             _ => OrbitWave
         };
     }

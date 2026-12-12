@@ -330,6 +330,55 @@ public sealed class TrayIconService : IDisposable
         return LoadIconW(0, new nint(32512)); // IDI_APPLICATION
     }
 
+    /// <summary>Low-disturbance balloon notification (goes to the notification center on Win10/11).</summary>
+    public void ShowBalloon(string title, string message)
+    {
+        DispatchUi(() =>
+        {
+            if (_disposed || !_iconAdded || _messageWindow == null) return;
+            try
+            {
+                var nid = new NOTIFYICONDATAW
+                {
+                    cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
+                    hWnd = _messageWindow.Handle,
+                    uID = 1,
+                    uFlags = NIF_INFO,
+                    szTip = string.Empty,
+                    szInfoTitle = title.Length > 63 ? title[..63] : title,
+                    szInfo = message.Length > 255 ? message[..255] : message,
+                    dwInfoFlags = NIIF_INFO
+                };
+                Shell_NotifyIconW(NIM_MODIFY, ref nid);
+            }
+            catch { }
+        });
+    }
+
+    /// <summary>Updates the tray hover tooltip (e.g. live job progress); pass null to restore default.</summary>
+    public void SetToolTip(string? text)
+    {
+        DispatchUi(() =>
+        {
+            if (_disposed || !_iconAdded || _messageWindow == null) return;
+            try
+            {
+                string tip = string.IsNullOrEmpty(text) ? "TaoView 桌面套件" : text;
+                if (tip.Length > 120) tip = tip[..120];
+                var nid = new NOTIFYICONDATAW
+                {
+                    cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
+                    hWnd = _messageWindow.Handle,
+                    uID = 1,
+                    uFlags = NIF_TIP,
+                    szTip = tip
+                };
+                Shell_NotifyIconW(NIM_MODIFY, ref nid);
+            }
+            catch { }
+        });
+    }
+
     private void OnUpdateStatusChanged(UpdateStatusSnapshot snap)
     {
         if (snap.State != UpdateCheckState.UpdateAvailable || snap.LatestRelease is null) return;

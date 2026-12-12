@@ -16,7 +16,7 @@ using Path = System.IO.Path;
 namespace TaoView.Views;
 
 /// <summary>
-/// Zero-WebView2 native dynamic wallpaper host attached behind desktop icons via WorkerWHelper:
+/// Zero-WebView2 native live wallpaper host attached behind desktop icons via WorkerWHelper:
 /// - Orbit Wave & static photos render directly into a pure Win32 child HWND (NativeWallpaperHost + StretchDIBits)
 ///   powered by SIMD AVX2/SSE2 OrbitWaveCpuRenderer so Win11 Build 26200 Progman (WS_EX_NOREDIRECTIONBITMAP) always displays cleanly.
 /// - Custom video media (.mp4/.mkv/.webm/etc.) falls back to the WPF MediaFoundation MediaElement window.
@@ -34,6 +34,7 @@ public partial class WallpaperWindow : Window
     private readonly OrbitWaveCpuRenderer _cpuRenderer = new();
     private readonly NativeWallpaperHost _nativeHost = new();
     private readonly DispatcherTimer _frameTimer;
+    private double _lastTuningCheckSec;
 
     private uint[]? _cpuPixels;
     private int _cpuSurfaceW;
@@ -54,6 +55,13 @@ public partial class WallpaperWindow : Window
     private double _lastTickSec;
     private float _pointerX = 0.5f;
     private float _pointerY = 0.5f;
+
+    // 2.5D parallax scene state (loaded lazily, reloaded when active wallpaper id changes)
+    private ParallaxSceneData? _parallaxScene;
+    private string? _parallaxLoadedId;
+    private bool _parallaxActive;
+    private float _smoothPointerX = 0.5f;
+    private float _smoothPointerY = 0.5f;
 
     public nint NativeHostHwnd => _nativeHost.Handle;
     public bool IsUsingVideoSurface => _isLoadedVideo;
@@ -102,7 +110,8 @@ public partial class WallpaperWindow : Window
             LifecycleCommand = "intro",
             LifecycleEpoch = 1,
             Palette = TaoThemeTokens.NormalizePaletteKey(cfg.General.FluidOrbPalette),
-            ThemeTokens = TaoThemeTokens.Resolve(cfg)
+            ThemeTokens = TaoThemeTokens.Resolve(cfg),
+            ParallaxWallpaperId = wp.ParallaxWallpaperId
         };
 
         ApplyDisplayBounds(_services.Shell.PrimaryDisplay);
@@ -272,7 +281,8 @@ public partial class WallpaperWindow : Window
             LifecycleCommand = _lastState.LifecycleCommand,
             LifecycleEpoch = _lastState.LifecycleEpoch,
             Palette = TaoThemeTokens.NormalizePaletteKey(cfg.General.FluidOrbPalette),
-            ThemeTokens = TaoThemeTokens.Resolve(cfg)
+            ThemeTokens = TaoThemeTokens.Resolve(cfg),
+            ParallaxWallpaperId = wp.ParallaxWallpaperId
         };
         ApplyWallpaperModeAndRender();
     });
@@ -296,6 +306,32 @@ public partial class WallpaperWindow : Window
         if (_isDisposed) return;
 
         bool wasVideo = _isLoadedVideo;
+
+        // ===== 2.5D Parallax preset takes precedence over every other surface when a valid scene exists =====
+        if (_lastState.PresetId == WallpaperPresets.Parallax && EnsureParallaxSceneLoaded())
+        {
+            _parallaxActive = true;
+            DetachRenderLoop();
+            StopCustomVideo();
+            _photoPixels = null;
+            _photoW = 0;
+            _photoH = 0;
+            _loadedMediaPath = null;
+            if (IsVisible) Hide();
+
+            _nativeHost.Create(_services.Shell.PrimaryDisplay);
+            _nativeHost.Show();
+            RenderParallaxFrame();
+            SyncRenderLoop();
+
+            if (wasVideo)
+            {
+                Dispatcher.BeginInvoke(() => _services.Shell.ReattachDesktopLayers());
+            }
+            return;
+        }
+        _parallaxActive = false;
+
         string? mediaPath = _lastState.CustomMediaPath;
         bool hasCustomMedia = !string.IsNullOrWhiteSpace(mediaPath) && File.Exists(mediaPath);
 
@@ -444,9 +480,10 @@ public partial class WallpaperWindow : Window
         int intervalMs = Math.Max(16, (int)Math.Round(1000.0 / fpsLimit));
         _frameTimer.Interval = TimeSpan.FromMilliseconds(intervalMs);
 
+        bool surfaceReady = _parallaxActive || string.IsNullOrWhiteSpace(_loadedMediaPath);
         bool needAnim = !_isDisposed &&
                         !_isLoadedVideo &&
-                        string.IsNullOrWhiteSpace(_loadedMediaPath) &&
+                        surfaceReady &&
                         _nativeHost.IsVisible &&
                         !_lastState.IsPaused &&
                         _lastState.Visibility > 0.005;
@@ -484,7 +521,22 @@ public partial class WallpaperWindow : Window
 
         double speed = Math.Clamp(_lastState.Speed, 0.1, 2.5);
         _simTime += dt * speed;
-        RenderCpuFrame();
+
+        if (_parallaxActive)
+        {
+            // Re-check scene.json tuning stamps ~2x/sec so settings sliders apply live
+            // even though EnsureParallaxSceneLoaded otherwise only runs on state changes.
+            if (now - _lastTuningCheckSec > 0.5)
+            {
+                _lastTuningCheckSec = now;
+                EnsureParallaxSceneLoaded();
+            }
+            RenderParallaxFrame();
+        }
+        else
+        {
+            RenderCpuFrame();
+        }
     }
 
     private void EnsureCpuPixelBuffer()
@@ -542,4 +594,103 @@ public partial class WallpaperWindow : Window
     }
 
     private static Vector3 ToVec3(Color c) => new(c.R / 255.0f, c.G / 255.0f, c.B / 255.0f);
+
+    // ==================== 2.5D Parallax Scene Loading & Rendering ====================
+
+    /// <summary>
+    /// Loads (or reloads) the active parallax scene lazily. Layers are decoded at the render-scale
+    /// surface resolution so per-frame cost stays flat regardless of source resolution.
+    /// </summary>
+    private bool EnsureParallaxSceneLoaded()
+    {
+        string? id = _lastState.ParallaxWallpaperId;
+        if (string.IsNullOrWhiteSpace(id)) return false;
+
+        // Cache key includes render scale bucket so resolution changes trigger a reload.
+        int scaleBucket = (int)Math.Round(Math.Clamp(_lastState.RenderScale, 0.5, 1.0) * 10.0);
+        // Include scene.json mtime so per-layer tuning edits live-reload within a frame tick.
+        long sceneStamp = 0;
+        try
+        {
+            string scenePath = System.IO.Path.Combine(_services.ParallaxWallpapers.GetWallpaperDirectory(id), "scene.json");
+            if (System.IO.File.Exists(scenePath)) sceneStamp = System.IO.File.GetLastWriteTimeUtc(scenePath).Ticks;
+        }
+        catch { }
+        string cacheKey = $"{id}|{scaleBucket}|{sceneStamp}";
+        if (_parallaxScene != null && string.Equals(_parallaxLoadedId, cacheKey, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // Hot tuning path: same wallpaper + same decode bucket, only scene.json changed.
+        // Re-read the spec and patch user-tuning fields in place — zero PNG re-decode,
+        // so slider drags apply within a single frame instead of stalling on full reload.
+        string baseKey = $"{id}|{scaleBucket}|";
+        if (_parallaxScene != null && _parallaxLoadedId.StartsWith(baseKey, StringComparison.Ordinal))
+        {
+            var hotScene = _services.ParallaxWallpapers.LoadScene(id);
+            if (hotScene != null && hotScene.Layers.Count == _parallaxScene.Layers.Length)
+            {
+                for (int i = 0; i < hotScene.Layers.Count; i++)
+                {
+                    _parallaxScene.Layers[i].UserScale = hotScene.Layers[i].UserScale;
+                    _parallaxScene.Layers[i].UserOffsetX = hotScene.Layers[i].UserOffsetX;
+                    _parallaxScene.Layers[i].UserOffsetY = hotScene.Layers[i].UserOffsetY;
+                }
+                _parallaxLoadedId = cacheKey;
+                return true;
+            }
+        }
+
+        try
+        {
+            var library = _services.ParallaxWallpapers;
+            var scene = library.LoadScene(id);
+            if (scene == null) return false;
+
+            // Decode layers near the actual render surface size: memory & per-frame cost stay bounded.
+            var disp = _services.Shell.PrimaryDisplay;
+            int physW = disp.BoundsPx.Width > 0 ? (int)Math.Round(disp.BoundsPx.Width) : 1920;
+            double scale = Math.Clamp(_lastState.RenderScale, 0.5, 1.0);
+            int targetW = Math.Max(640, (int)Math.Round(physW * scale));
+
+            string dir = library.GetWallpaperDirectory(id);
+            var data = ParallaxSceneData.Load(dir, scene, downscaleToWidth: targetW);
+            if (data == null) return false;
+
+            _parallaxScene = data;
+            _parallaxLoadedId = cacheKey;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            TaoLog.Warn("wallpaper", $"parallax scene load failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    private void RenderParallaxFrame()
+    {
+        var scene = _parallaxScene;
+        if (scene == null) return;
+
+        EnsureCpuPixelBuffer();
+        if (_cpuPixels == null || _cpuSurfaceW <= 0 || _cpuSurfaceH <= 0) return;
+
+        // Critically-damped exponential pointer smoothing: fast enough to feel responsive,
+        // slow enough that sensor jitter never reaches the compositor.
+        float k = 0.085f;
+        _smoothPointerX += (_pointerX - _smoothPointerX) * k;
+        _smoothPointerY += (_pointerY - _smoothPointerY) * k;
+
+        ParallaxCompositor.RenderFrame(
+            _cpuPixels, _cpuSurfaceW, _cpuSurfaceH,
+            scene,
+            _simTime,
+            _smoothPointerX, _smoothPointerY,
+            Math.Clamp(_lastState.Brightness, 0.15, 1.5),
+            Math.Clamp(_lastState.Visibility, 0.0, 1.0));
+
+        _nativeHost.PresentBgra32(_cpuPixels, _cpuSurfaceW, _cpuSurfaceH, highQualityStretch: true);
+    }
 }

@@ -675,6 +675,92 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
         return false;
     }
 
+    /// <summary>
+    /// Go/Rust CLI children (agy, codex) ignore the Windows WinINet system proxy stored in the
+    /// registry — they only honor HTTP(S)_PROCESS env vars, which desktop apps never carry.
+    /// Direct egress to model endpoints gets intermittently RST/EOF'd on censored networks while
+    /// the local proxy tunnel encapsulates TLS reliably, so we bridge the gap: when the user has
+    /// a system proxy enabled, inject it as standard proxy env vars (unless already set).
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> ProxyProbeCache = new();
+
+    private static void InjectSystemProxyEnv(SortedDictionary<string, string> env)
+    {
+        try
+        {
+            if (env.ContainsKey("HTTPS_PROXY") || env.ContainsKey("https_proxy")) return;
+            string? server = ReadRegistrySystemProxy();
+            if (string.IsNullOrEmpty(server))
+            {
+                server = ProbeLocalProxyPort();
+            }
+            if (string.IsNullOrEmpty(server)) return;
+            if (!server.Contains("://", StringComparison.Ordinal)) server = "http://" + server;
+
+            env["HTTPS_PROXY"] = server;
+            env["https_proxy"] = server;
+            env["HTTP_PROXY"] = server;
+            env["http_proxy"] = server;
+            env["NO_PROXY"] = "localhost,127.0.0.1,::1";
+        }
+        catch { }
+    }
+
+    private static string? ReadRegistrySystemProxy()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+            if (key == null) return null;
+            if (key.GetValue("ProxyEnable") is not int enabled || enabled == 0) return null;
+            if (key.GetValue("ProxyServer") is not string server || string.IsNullOrWhiteSpace(server)) return null;
+
+            // ProxyServer formats: "host:port" (flat) or "http=h:1;https=h:2;..." (per-protocol).
+            if (!server.Contains('=')) return server.Trim();
+            string? https = null;
+            foreach (var part in server.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                int eq = part.IndexOf('=');
+                if (eq <= 0) continue;
+                var proto = part[..eq].Trim();
+                var val = part[(eq + 1)..].Trim();
+                if (proto.Equals("https", StringComparison.OrdinalIgnoreCase)) https = val;
+                else if (proto.Equals("http", StringComparison.OrdinalIgnoreCase) && https == null) https = val;
+            }
+            return https;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// When the WinINet system proxy is disabled (typical for TUN-mode setups), probe well-known
+    /// localhost proxy ports (mihomo/clash/v2ray conventions). Probing is cached process-wide.
+    /// A live local CONNECT proxy tunnels TLS end-to-end, bypassing direct-egress fingerprint resets.
+    /// </summary>
+    private static readonly int[] WellKnownProxyPorts = { 7897, 7890, 10809, 10808, 2080, 8080 };
+
+    private static string? ProbeLocalProxyPort()
+    {
+        return ProxyProbeCache.GetOrAdd("probe", static _ =>
+        {
+            foreach (int port in WellKnownProxyPorts)
+            {
+                try
+                {
+                    using var client = new System.Net.Sockets.TcpClient();
+                    var connect = client.BeginConnect("127.0.0.1", port, null, null);
+                    if (connect.AsyncWaitHandle.WaitOne(180) && client.Connected)
+                    {
+                        return "127.0.0.1:" + port;
+                    }
+                }
+                catch { }
+            }
+            return null;
+        });
+    }
+
     private static byte[] BuildUnicodeEnvironmentBlock(string tmpSubDir)
     {
         var env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -695,6 +781,8 @@ internal sealed class MagicJobProcessRunner : IMagicProcessRunner
         env["TMP"] = tmpSubDir;
         env["CI"] = "1";
         env["NO_COLOR"] = "1";
+
+        InjectSystemProxyEnv(env);
 
         var sb = new StringBuilder(4096);
         foreach (var (k, v) in env)

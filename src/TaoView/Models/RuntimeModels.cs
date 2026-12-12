@@ -220,6 +220,8 @@ public sealed class WallpaperRuntimeState
     public int LifecycleEpoch { get; init; }
     public string Palette { get; init; } = "aurora";
     public TaoThemeTokens ThemeTokens { get; init; } = TaoThemeTokens.ResolveByPalette("aurora");
+    /// <summary>Active crafted parallax wallpaper id when PresetId == parallax.</summary>
+    public string? ParallaxWallpaperId { get; init; }
 }
 
 public sealed class CleanupResult

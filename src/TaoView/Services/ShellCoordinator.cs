@@ -1091,7 +1091,8 @@ public sealed class ShellCoordinator : IShellCoordinator, IDisposable
             LifecycleCommand = paused ? "exit" : "intro",
             LifecycleEpoch = Volatile.Read(ref _wallpaperLifecycleEpoch),
             Palette = TaoThemeTokens.NormalizePaletteKey(cfg.General.FluidOrbPalette),
-            ThemeTokens = TaoThemeTokens.Resolve(cfg)
+            ThemeTokens = TaoThemeTokens.Resolve(cfg),
+            ParallaxWallpaperId = w.ParallaxWallpaperId
         };
         DispatchUi(() => WallpaperStateChanged?.Invoke(state));
     }
