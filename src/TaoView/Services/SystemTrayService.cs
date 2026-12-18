@@ -6,15 +6,22 @@ namespace TaoView.Services;
 
 public sealed class SystemTrayService : ITrayService, IDisposable
 {
+    private const string KeyBadgePoll = "tray.badge.poll";
+    private const string KeyOverflowWatch = "tray.overflow.watch";
+
     private readonly ITrayBridge _bridge;
     private readonly Func<DisplayInfo> _primaryDisplayProvider;
-    private readonly System.Threading.Timer _badgeTimer;
+    private readonly IConfigService? _config;
+    private readonly RuntimeScheduler _scheduler;
+    private readonly bool _ownsScheduler;
+    private readonly RuntimeActivityState? _activityState;
 
     private IReadOnlyList<SystemTrayItem> _cachedItems = Array.Empty<SystemTrayItem>();
     private ulong _lastPromotedHash;
     private bool _hasActivityBadge;
     private bool _isNativeOverflowVisible;
     private int _polling;
+    private bool _disposed;
 
     public IReadOnlyList<SystemTrayItem> CachedItems => _cachedItems;
     public bool HasActivityBadge => _hasActivityBadge;
@@ -25,11 +32,27 @@ public sealed class SystemTrayService : ITrayService, IDisposable
     public event Action<bool>? NativeOverflowVisibleChanged;
 
     public SystemTrayService(ITrayBridge bridge, Func<DisplayInfo> primaryDisplayProvider)
+        : this(bridge, primaryDisplayProvider, null, null, null)
+    {
+    }
+
+    internal SystemTrayService(
+        ITrayBridge bridge,
+        Func<DisplayInfo> primaryDisplayProvider,
+        IConfigService? config,
+        RuntimeScheduler? scheduler,
+        RuntimeActivityState? activityState)
     {
         _bridge = bridge;
         _primaryDisplayProvider = primaryDisplayProvider;
-        // Very light promoted-tray hash poll every 8 seconds (zero UIA spam, never opens overflow)
-        _badgeTimer = new System.Threading.Timer(_ => CheckPromotedBadgeSafe(), null, 5000, 8000);
+        _config = config;
+        _ownsScheduler = scheduler is null;
+        _scheduler = scheduler ?? new RuntimeScheduler();
+        _activityState = activityState;
+
+        if (_config is not null) _config.ConfigChanged += OnConfigChanged;
+        if (_activityState is not null) _activityState.StateChanged += OnActivityStateChanged;
+        SyncBadgeSchedule(initialDelayMs: 5000);
     }
 
     public Task<IReadOnlyList<SystemTrayItem>> RefreshTrayItemsAsync(bool includeOverflow = true)
@@ -43,15 +66,11 @@ public sealed class SystemTrayService : ITrayService, IDisposable
         });
     }
 
-    public Task<bool> LeftClickTrayItemAsync(string itemId)
-    {
-        return Task.Run(() => _bridge.LeftClickTrayItem(itemId, _primaryDisplayProvider()));
-    }
+    public Task<bool> LeftClickTrayItemAsync(string itemId) =>
+        Task.Run(() => _bridge.LeftClickTrayItem(itemId, _primaryDisplayProvider()));
 
-    public Task<bool> RightClickTrayItemAsync(string itemId, System.Windows.Point screenDip)
-    {
-        return Task.Run(() => _bridge.RightClickTrayItem(itemId, screenDip, _primaryDisplayProvider()));
-    }
+    public Task<bool> RightClickTrayItemAsync(string itemId, System.Windows.Point screenDip) =>
+        Task.Run(() => _bridge.RightClickTrayItem(itemId, screenDip, _primaryDisplayProvider()));
 
     public Task<bool> ToggleNativeOverflowFlyoutAsync(Rect anchorButtonScreenDip)
     {
@@ -65,25 +84,35 @@ public sealed class SystemTrayService : ITrayService, IDisposable
                 ClearActivityBadge();
                 StartOverflowDismissWatcher();
             }
+            else
+            {
+                _scheduler.Cancel(KeyOverflowWatch);
+            }
             return ok;
         });
     }
 
     private void StartOverflowDismissWatcher()
     {
-        Task.Run(() =>
-        {
-            // Lightweight watcher active ONLY while native TopLevelWindowForOverflowXamlIsland is open (0% idle CPU)
-            while (true)
+        if (_disposed) return;
+        _scheduler.SchedulePeriodic(
+            KeyOverflowWatch,
+            TimeSpan.FromMilliseconds(120),
+            TimeSpan.FromMilliseconds(120),
+            ct =>
             {
-                Thread.Sleep(120);
+                if (_disposed || ct.IsCancellationRequested)
+                {
+                    _scheduler.Cancel(KeyOverflowWatch);
+                    return;
+                }
                 if (!_bridge.IsNativeOverflowVisible())
                 {
+                    _scheduler.Cancel(KeyOverflowWatch);
                     SetNativeOverflowVisible(false);
-                    break;
                 }
-            }
-        });
+            },
+            RuntimeWorkClass.Interactive);
     }
 
     private void SetNativeOverflowVisible(bool visible)
@@ -93,10 +122,7 @@ public sealed class SystemTrayService : ITrayService, IDisposable
         DispatchUi(() => NativeOverflowVisibleChanged?.Invoke(visible));
     }
 
-    public void ToggleStartMenu()
-    {
-        Task.Run(() => _bridge.ToggleStartMenu());
-    }
+    public void ToggleStartMenu() => Task.Run(() => _bridge.ToggleStartMenu());
 
     public void ClearActivityBadge()
     {
@@ -105,8 +131,35 @@ public sealed class SystemTrayService : ITrayService, IDisposable
         DispatchUi(() => ActivityBadgeChanged?.Invoke(false));
     }
 
+    private void OnConfigChanged(TaoViewConfig _) => SyncBadgeSchedule();
+    private void OnActivityStateChanged(RuntimeActivitySnapshot _) => SyncBadgeSchedule();
+
+    private void SyncBadgeSchedule(int initialDelayMs = -1)
+    {
+        if (_disposed) return;
+
+        bool visibleDemand = _config is null || _config.Current.Dock.Enabled || _config.Current.TopBar.Enabled;
+        var act = _activityState?.Current;
+        bool suspended = act is not null && (act.IsSystemSuspended || act.IsSessionLocked || (act.IsFullscreenForeground && act.PauseOnFullscreen));
+
+        if (!visibleDemand || suspended)
+        {
+            _scheduler.Cancel(KeyBadgePoll);
+            return;
+        }
+
+        int dueMs = initialDelayMs >= 0 ? initialDelayMs : 8000;
+        _scheduler.SchedulePeriodic(
+            KeyBadgePoll,
+            TimeSpan.FromMilliseconds(dueMs),
+            TimeSpan.FromMilliseconds(8000),
+            _ => CheckPromotedBadgeSafe(),
+            RuntimeWorkClass.BackgroundTelemetry);
+    }
+
     private void CheckPromotedBadgeSafe()
     {
+        if (_disposed) return;
         if (Interlocked.Exchange(ref _polling, 1) == 1) return;
         try
         {
@@ -133,5 +186,14 @@ public sealed class SystemTrayService : ITrayService, IDisposable
         else d.BeginInvoke(action);
     }
 
-    public void Dispose() => _badgeTimer.Dispose();
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_config is not null) _config.ConfigChanged -= OnConfigChanged;
+        if (_activityState is not null) _activityState.StateChanged -= OnActivityStateChanged;
+        _scheduler.Cancel(KeyBadgePoll);
+        _scheduler.Cancel(KeyOverflowWatch);
+        if (_ownsScheduler) _scheduler.Dispose();
+    }
 }

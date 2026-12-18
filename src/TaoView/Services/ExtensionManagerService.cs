@@ -102,6 +102,33 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
             Capabilities = new List<string> { ExtensionCapabilities.TaskManager },
             AssetName = "Argus_0.7.0_x64.exe",
             SizeBytes = 32_303_104
+        },
+        new ExtensionCatalogItem
+        {
+            Id = "velofiles-explorer",
+            Kind = ExtensionKinds.NativeTool,
+            Name = "VeloFiles 现代文件管理器",
+            Version = "0.4.3",
+            Author = "shixiaozhong",
+            RepositoryUrl = "https://github.com/shixiaozhong/VeloFiles",
+            License = "MIT",
+            SourceRepository = "shixiaozhong/VeloFiles",
+            AssetPattern = "VeloFiles-*-windows-x86_64.zip",
+            InstallFormat = "portable-zip",
+            TargetExecutableName = "VeloFiles.exe",
+            ActivationMode = ExtensionActivationModes.FocusOrLaunch,
+            ArgsTemplates = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                [ExtensionActions.Open] = new() { "{path}" },
+                [ExtensionActions.Reveal] = new() { "--select", "{path}" }
+            },
+            IconPath = "nsh/assets/assets/icon.png",
+            Description = "由 shixiaozhong 开源的 Rust + NSH 原生现代 Windows 文件管理器（MIT），支持多标签、双栏、文件暂存架、Git 状态角标、空格快速预览（3D/PDF/代码）、虚拟压缩包与磁盘分析。启用后桌面文件夹、定位文件及文件资源管理器入口将优先路由至 VeloFiles，停用或卸载后自动回退系统资源管理器。",
+            MinAppVersion = "2.5.0",
+            Arch = "win-x64",
+            Capabilities = new List<string> { ExtensionCapabilities.FileManager },
+            AssetName = "VeloFiles-0.4.3-windows-x86_64.zip",
+            SizeBytes = 38_508_996
         }
     };
 
@@ -380,9 +407,12 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
             }
 
             PublishStatus(new ExtensionStatusSnapshot(ExtensionOperationState.Installing, $"正在安装 {item.Name}…", 0.97, item.Id, dl.RouteDisplayName, DateTimeOffset.UtcNow));
-            var installRes = string.Equals(item.InstallFormat, "portable-exe", StringComparison.OrdinalIgnoreCase)
-                ? InstallFromPortableExeInternal(dlPartPath, item, enableAfterInstall)
-                : InstallFromZipInternal(dlPartPath, enableAfterInstall);
+            var installRes = (item.InstallFormat ?? string.Empty).Trim().ToLowerInvariant() switch
+            {
+                "portable-exe" => InstallFromPortableExeInternal(dlPartPath, item, enableAfterInstall),
+                "portable-zip" => InstallFromPortableZipInternal(dlPartPath, item, enableAfterInstall),
+                _ => InstallFromZipInternal(dlPartPath, enableAfterInstall)
+            };
             PublishStatus(new ExtensionStatusSnapshot(
                 installRes.Succeeded ? ExtensionOperationState.Ready : ExtensionOperationState.Error,
                 installRes.Message,
@@ -511,6 +541,94 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
         }
     }
 
+    internal ExtensionOperationResult InstallFromPortableZipInternal(
+        string downloadedZipPath,
+        ExtensionCatalogItem item,
+        bool enableAfterInstall)
+    {
+        string rawExe = (item.TargetExecutableName ?? string.Empty).Trim();
+        string exeRelPath = rawExe.Replace('\\', '/');
+        if (string.IsNullOrWhiteSpace(rawExe) ||
+            Path.IsPathRooted(rawExe) ||
+            rawExe.StartsWith('\\') ||
+            rawExe.StartsWith('/') ||
+            exeRelPath.Split('/').Any(seg => seg == "..") ||
+            !exeRelPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ExtensionOperationResult(false, "扩展目标可执行文件路径无效");
+        }
+
+        string stageDir = Path.Combine(ExtensionsDirectory, "_staging", "pzip-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(stageDir);
+            ExtractArchiveSafely(downloadedZipPath, stageDir, maxEntries: 1024, maxTotalBytes: 256L * 1024 * 1024);
+
+            string extJsonPath = Path.Combine(stageDir, "extension.json");
+            if (!File.Exists(extJsonPath) &&
+                (!TryResolveContainedPath(stageDir, exeRelPath, out string directExe) || !File.Exists(directExe)))
+            {
+                var topFiles = Directory.GetFiles(stageDir);
+                var subDirs = Directory.GetDirectories(stageDir);
+                if (topFiles.Length == 0 &&
+                    subDirs.Length == 1 &&
+                    TryResolveContainedPath(subDirs[0], exeRelPath, out string nestedExe) &&
+                    File.Exists(nestedExe))
+                {
+                    string nested = subDirs[0];
+                    foreach (string file in Directory.GetFiles(nested))
+                        File.Move(file, Path.Combine(stageDir, Path.GetFileName(file)), overwrite: true);
+                    foreach (string dir in Directory.GetDirectories(nested))
+                        Directory.Move(dir, Path.Combine(stageDir, Path.GetFileName(dir)));
+                    Directory.Delete(nested, recursive: true);
+                }
+            }
+
+            if (!TryResolveContainedPath(stageDir, exeRelPath, out string resolvedExe) || !File.Exists(resolvedExe))
+                return new ExtensionOperationResult(false, $"扩展包中未找到目标可执行文件：{exeRelPath}");
+
+            if (!File.Exists(extJsonPath))
+            {
+                string? resolvedIconPath = !string.IsNullOrWhiteSpace(item.IconPath) &&
+                                           TryResolveContainedPath(stageDir, item.IconPath, out string resolvedIcon) &&
+                                           File.Exists(resolvedIcon)
+                    ? item.IconPath
+                    : null;
+
+                var manifest = new ExtensionManifest
+                {
+                    SchemaVersion = 1,
+                    Id = item.Id,
+                    Kind = string.IsNullOrWhiteSpace(item.Kind) ? ExtensionKinds.NativeTool : item.Kind,
+                    Name = string.IsNullOrWhiteSpace(item.Name) ? item.Id : item.Name,
+                    Version = string.IsNullOrWhiteSpace(item.Version) ? "1.0.0" : item.Version,
+                    Author = item.Author ?? string.Empty,
+                    RepositoryUrl = item.RepositoryUrl ?? string.Empty,
+                    License = item.License ?? string.Empty,
+                    Description = item.Description ?? string.Empty,
+                    MinAppVersion = string.IsNullOrWhiteSpace(item.MinAppVersion) ? "2.4.14" : item.MinAppVersion,
+                    Arch = string.IsNullOrWhiteSpace(item.Arch) ? "win-x64" : item.Arch,
+                    Capabilities = item.Capabilities?.ToList() ?? new List<string>(),
+                    EntryPoint = exeRelPath,
+                    ActivationMode = ExtensionActivationModes.Normalize(item.ActivationMode),
+                    ArgsTemplates = item.ArgsTemplates is { Count: > 0 }
+                        ? item.ArgsTemplates.ToDictionary(kv => kv.Key, kv => kv.Value.ToList(), StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase),
+                    IconPath = resolvedIconPath,
+                    Permissions = item.Permissions?.ToList() ?? new List<string>()
+                };
+
+                File.WriteAllText(extJsonPath, JsonSerializer.Serialize(manifest, JsonOptions));
+            }
+
+            return CommitStagedDirectory(stageDir, enableAfterInstall);
+        }
+        finally
+        {
+            TryDeleteDirectorySafe(stageDir);
+        }
+    }
+
     private ExtensionOperationResult InstallFromManifestFileInternal(string manifestFilePath, bool enableAfterInstall)
     {
         string? srcDir = Path.GetDirectoryName(Path.GetFullPath(manifestFilePath));
@@ -596,6 +714,7 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
         string targetDir = Path.Combine(targetParent, manifest.Id);
         string backupDir = Path.Combine(ExtensionsDirectory, "_staging", $"bak-{manifest.Id}-{Guid.NewGuid():N}");
 
+        bool hadBackup = false;
         try
         {
             if (string.Equals(manifest.Kind, ExtensionKinds.NativeTool, StringComparison.OrdinalIgnoreCase) && _bridge is not null)
@@ -603,26 +722,46 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
                 try { _bridge.RequestExtensionShutdownAsync(manifest.Id, 1200).GetAwaiter().GetResult(); } catch { }
             }
             if (Directory.Exists(targetDir))
+            {
                 Directory.Move(targetDir, backupDir);
+                hadBackup = true;
+            }
             Directory.Move(stagedDir, targetDir);
-            TryDeleteDirectorySafe(backupDir);
         }
         catch (Exception ex)
         {
-            if (!Directory.Exists(targetDir) && Directory.Exists(backupDir))
+            if (!Directory.Exists(targetDir) && hadBackup && Directory.Exists(backupDir))
             {
                 try { Directory.Move(backupDir, targetDir); } catch { }
             }
             return new ExtensionOperationResult(false, $"写入扩展目录失败：{ex.Message}");
         }
 
-        if (enableAfterInstall)
+        try
         {
-            ApplyEnabledStateInConfig(manifest.Id, manifest.Kind, enabled: true);
+            if (enableAfterInstall)
+            {
+                ApplyEnabledStateInConfig(manifest.Id, manifest.Kind, enabled: true);
+            }
+            else
+            {
+                ReloadInstalled();
+            }
         }
-        else
+        catch (Exception ex)
         {
+            TryDeleteDirectorySafe(targetDir);
+            if (hadBackup && Directory.Exists(backupDir))
+            {
+                try { Directory.Move(backupDir, targetDir); } catch { }
+            }
             ReloadInstalled();
+            return new ExtensionOperationResult(false, $"提交扩展配置失败，已恢复旧版本：{ex.Message}");
+        }
+
+        if (hadBackup)
+        {
+            TryDeleteDirectorySafe(backupDir);
         }
 
         var installed = _installed.FirstOrDefault(e => e.Manifest.Id.Equals(manifest.Id, StringComparison.OrdinalIgnoreCase));
@@ -652,6 +791,26 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
             try { _bridge.RequestExtensionShutdownAsync(ext.Manifest.Id, 1200).GetAwaiter().GetResult(); } catch { }
         }
 
+        if (!TryDeleteDirectoryVerified(ext.InstallDirectory, Path.Combine(ExtensionsDirectory, "_staging"), out string? delErr))
+        {
+            // Keep extension disabled so it cannot auto-start while files remain locked; allow retry
+            _config.Update(cfg =>
+            {
+                cfg.Extensions ??= new ExtensionsSettings();
+                if (string.Equals(cfg.Extensions.ActiveIconPackId, extensionId, StringComparison.OrdinalIgnoreCase))
+                {
+                    cfg.Extensions.IconPackEnabled = false;
+                }
+                cfg.Extensions.EnabledExtensionIds.RemoveAll(id => id.Equals(extensionId, StringComparison.OrdinalIgnoreCase));
+            });
+            ReloadInstalled();
+            PublishStatus(new ExtensionStatusSnapshot(
+                ExtensionOperationState.Error,
+                $"未能完全删除扩展目录（可能被占用），已停用，请关闭占用后重试：{delErr}",
+                ActiveExtensionId: extensionId));
+            return false;
+        }
+
         _config.Update(cfg =>
         {
             cfg.Extensions ??= new ExtensionsSettings();
@@ -663,7 +822,6 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
             cfg.Extensions.EnabledExtensionIds.RemoveAll(id => id.Equals(extensionId, StringComparison.OrdinalIgnoreCase));
         });
 
-        TryDeleteDirectorySafe(ext.InstallDirectory);
         ReloadInstalled();
         return true;
     }
@@ -1117,6 +1275,12 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
             AssetPattern = template.AssetPattern,
             InstallFormat = template.InstallFormat,
             TargetExecutableName = template.TargetExecutableName,
+            ActivationMode = template.ActivationMode,
+            ArgsTemplates = template.ArgsTemplates is { Count: > 0 }
+                ? template.ArgsTemplates.ToDictionary(kv => kv.Key, kv => kv.Value.ToList(), StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase),
+            IconPath = template.IconPath,
+            Permissions = template.Permissions?.ToList() ?? new List<string>(),
             Description = template.Description,
             MinAppVersion = template.MinAppVersion,
             Arch = template.Arch,
@@ -1305,6 +1469,27 @@ public sealed class ExtensionManagerService : IExtensionManagerService, IDisposa
             File.Copy(file, Path.Combine(dstDir, Path.GetFileName(file)), overwrite: true);
         foreach (string sub in Directory.GetDirectories(srcDir))
             CopyDirectoryRecursive(sub, Path.Combine(dstDir, Path.GetFileName(sub)));
+    }
+
+    private static bool TryDeleteDirectoryVerified(string? path, string stagingDir, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path)) return true;
+        string trashDir = Path.Combine(stagingDir, $".trash-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(stagingDir);
+            // Atomic move fails immediately on Windows if any handle inside is locked,
+            // preserving extension.json so the user can retry uninstall after closing the app.
+            Directory.Move(path, trashDir);
+            TryDeleteDirectorySafe(trashDir);
+            return !Directory.Exists(path);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
     }
 
     private static void TryDeleteDirectorySafe(string? path)

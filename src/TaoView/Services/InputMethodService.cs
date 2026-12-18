@@ -13,7 +13,12 @@ namespace TaoView.Services;
 /// </summary>
 public sealed class InputMethodService : IInputMethodService, IDisposable
 {
+    private const string KeyForegroundRefresh = "ime.fg-refresh";
+    private const string KeyPostSwitchRefresh = "ime.post-switch";
+
     private readonly IWinEventMonitor _winEvents;
+    private readonly RuntimeScheduler _scheduler;
+    private readonly bool _ownsScheduler;
     private readonly int _ownPid = Environment.ProcessId;
     private nint _lastNonTaoViewHwnd;
     private InputMethodSnapshot _latest;
@@ -33,8 +38,15 @@ public sealed class InputMethodService : IInputMethodService, IDisposable
     public event Action<InputMethodSnapshot>? Changed;
 
     public InputMethodService(IWinEventMonitor winEvents)
+        : this(winEvents, null)
+    {
+    }
+
+    internal InputMethodService(IWinEventMonitor winEvents, RuntimeScheduler? scheduler)
     {
         _winEvents = winEvents;
+        _ownsScheduler = scheduler is null;
+        _scheduler = scheduler ?? new RuntimeScheduler();
         CaptureCurrentNonTaoViewForeground();
         _latest = InputMethodHelper.QuerySnapshot(_lastNonTaoViewHwnd);
         _winEvents.ForegroundChanged += OnForegroundChanged;
@@ -103,22 +115,27 @@ public sealed class InputMethodService : IInputMethodService, IDisposable
 
     private void OnForegroundChanged(nint hwnd)
     {
-        if (hwnd == 0 || !IsWindow(hwnd)) return;
+        if (_disposed || hwnd == 0 || !IsWindow(hwnd)) return;
         _ = GetWindowThreadProcessId(hwnd, out uint pid);
         if ((int)pid == _ownPid) return;
 
         _lastNonTaoViewHwnd = hwnd;
-        _ = Task.Run(() =>
-        {
-            if (_disposed) return;
-            try
+        _scheduler.ScheduleDebounce(
+            KeyForegroundRefresh,
+            TimeSpan.FromMilliseconds(40),
+            ct =>
             {
-                var snap = InputMethodHelper.QuerySnapshot(hwnd);
-                _latest = snap;
-                NotifyChanged(snap);
-            }
-            catch { }
-        });
+                if (_disposed || ct.IsCancellationRequested) return;
+                try
+                {
+                    var snap = InputMethodHelper.QuerySnapshot(_lastNonTaoViewHwnd);
+                    _latest = snap;
+                    NotifyChanged(snap);
+                }
+                catch { }
+            },
+            RuntimeWorkClass.Interactive,
+            maxWait: TimeSpan.FromMilliseconds(120));
     }
 
     private void CaptureCurrentNonTaoViewForeground()
@@ -134,17 +151,22 @@ public sealed class InputMethodService : IInputMethodService, IDisposable
 
     private void SchedulePostSwitchRefresh()
     {
-        _ = Task.Delay(90).ContinueWith(_ =>
-        {
-            if (_disposed) return;
-            try
+        if (_disposed) return;
+        _scheduler.ScheduleDebounce(
+            KeyPostSwitchRefresh,
+            TimeSpan.FromMilliseconds(90),
+            ct =>
             {
-                var snap = InputMethodHelper.QuerySnapshot(_lastNonTaoViewHwnd);
-                _latest = snap;
-                NotifyChanged(snap);
-            }
-            catch { }
-        });
+                if (_disposed || ct.IsCancellationRequested) return;
+                try
+                {
+                    var snap = InputMethodHelper.QuerySnapshot(_lastNonTaoViewHwnd);
+                    _latest = snap;
+                    NotifyChanged(snap);
+                }
+                catch { }
+            },
+            RuntimeWorkClass.Interactive);
     }
 
     private void NotifyChanged(InputMethodSnapshot snap)
@@ -159,5 +181,8 @@ public sealed class InputMethodService : IInputMethodService, IDisposable
         if (_disposed) return;
         _disposed = true;
         _winEvents.ForegroundChanged -= OnForegroundChanged;
+        _scheduler.Cancel(KeyForegroundRefresh);
+        _scheduler.Cancel(KeyPostSwitchRefresh);
+        if (_ownsScheduler) _scheduler.Dispose();
     }
 }

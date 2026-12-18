@@ -1,8 +1,10 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
+using System.Windows.Threading;
 using TaoView.Controls.Motion;
 using TaoView.Models;
 using TaoView.Native;
@@ -45,6 +47,9 @@ public partial class GenieOverlayWindow : Window
     private bool _hasStartRenderTime;
     private TimeSpan _startRenderTime;
     private bool _completionCallbackFired;
+    private bool _reducedFadeActive;
+    private DispatcherTimer? _trimTimer;
+    private double _warpProgress;
 
     public GenieOverlayWindow(ITaoViewServices services)
     {
@@ -167,14 +172,19 @@ public partial class GenieOverlayWindow : Window
 
     private void StartGenieAnimation(GenieAnimationRequest req)
     {
+        if (TryReverseInFlight(req))
+            return;
+
         // If a prior restore animation was interrupted, complete its pending real-window reveal cleanly
         StopAndCleanup(firePendingCompletion: true);
-        if (!TaoMotion.IsMotionEnabled)
+        if (TaoMotion.EffectiveMotionTier == 0)
         {
             req.OnStarted?.Invoke();
             req.OnCompleted?.Invoke();
             return;
         }
+        if (TaoMotion.EffectiveMotionTier <= 1)
+            _reducedFadeActive = true;
 
         var primary = _services.Shell.PrimaryDisplay.BoundsDip;
         if (primary.Width <= 0 || primary.Height <= 0)
@@ -246,6 +256,24 @@ public partial class GenieOverlayWindow : Window
         _fallbackClock.Restart();
         _isRendering = true;
         CompositionTarget.Rendering += OnFrameRendering;
+        TaoMotion.StaticPropertyChanged += OnMotionPropertyChanged;
+    }
+
+    private void OnMotionPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (nameof(TaoMotion.IsMotionEnabled) or nameof(TaoMotion.IsClientAreaAnimationEnabled)))
+            return;
+        if (TaoMotion.IsMotionEnabled && TaoMotion.EffectiveMotionTier > 0)
+            return;
+
+        void SnapOff()
+        {
+            if (_isRendering)
+                StopAndCleanup(firePendingCompletion: true);
+        }
+
+        if (Dispatcher.CheckAccess()) SnapOff();
+        else Dispatcher.BeginInvoke(SnapOff);
     }
 
     private void EnsureMeshTopology(int cols, int rows)
@@ -312,14 +340,27 @@ public partial class GenieOverlayWindow : Window
             StopAndCleanup(firePendingCompletion: false);
             return;
         }
+        if (!TaoMotion.IsMotionEnabled || TaoMotion.EffectiveMotionTier == 0)
+        {
+            StopAndCleanup(firePendingCompletion: true);
+            return;
+        }
 
-        double durationMs = Math.Clamp(_activeRequest.DurationMs, 160, 700);
+        double durationMs = _reducedFadeActive
+            ? TaoMotion.ReduceMotionFadeMs
+            : Math.Clamp(_activeRequest.DurationMs, 160, 700);
         double elapsedMs;
 
         // Use DWM VBlank-aligned RenderingTime for jitter-free 60/120/144/240Hz frame pacing
         if (e is RenderingEventArgs re)
         {
-            if (!_hasStartRenderTime)
+            if (_reverseArmed)
+            {
+                _startRenderTime = re.RenderingTime - (_fallbackClock.Elapsed - _reverseOrigin);
+                _hasStartRenderTime = true;
+                _reverseArmed = false;
+            }
+            else if (!_hasStartRenderTime)
             {
                 _startRenderTime = re.RenderingTime;
                 _hasStartRenderTime = true;
@@ -336,7 +377,7 @@ public partial class GenieOverlayWindow : Window
 
         // On restore, reveal the real live window at ~92% progress right as the mesh reaches full bounds
         // so there is zero blank flash between Genie fade-out and the real HWND appearing!
-        if (!_activeRequest.IsMinimize && !_completionCallbackFired && rawT >= 0.92)
+        if (!_activeRequest.IsMinimize && !_completionCallbackFired && rawT >= 0.92 && !_reverseArmed)
         {
             _completionCallbackFired = true;
             try { _activeRequest.OnCompleted?.Invoke(); } catch { }
@@ -349,7 +390,8 @@ public partial class GenieOverlayWindow : Window
         }
 
         double genieProgress = _activeRequest.IsMinimize ? rawT : (1.0 - rawT);
-        UpdateMeshForProgress(genieProgress, _activeRequest.IsMinimize);
+        _warpProgress = Math.Clamp(genieProgress, 0.0, 1.0);
+        UpdateMeshForProgress(_warpProgress, _activeRequest.IsMinimize);
     }
 
     private void UpdateMeshForProgress(double p, bool isMinimize)
@@ -375,14 +417,14 @@ public partial class GenieOverlayWindow : Window
         // Asymmetric macOS / Honor MagicView liquid curves:
         // - Minimize: gentle gather then brisk liquid suction into Dock icon
         // - Restore: fast buoyant emergence out of Dock icon with velvety deceleration into place
-        double pinchT = isMinimize
+        double pinchT = _reducedFadeActive ? 0.0 : isMinimize
             ? SmoothStep(0.0, 0.54, p)
             : SmoothStep(0.0, 0.48, p);
-        double slideT = isMinimize
+        double slideT = _reducedFadeActive ? p : isMinimize
             ? EaseInOutQuart(Clamp01((p - 0.14) / 0.86))
             : EaseOutQuint(Clamp01((p - 0.10) / 0.90));
-        double bottomSlideT = EaseOutCubic(Clamp01(p * 1.24));
-        double endCollapseT = SmoothStep(0.78, 1.0, p);
+        double bottomSlideT = _reducedFadeActive ? p : EaseOutCubic(Clamp01(p * 1.24));
+        double endCollapseT = _reducedFadeActive ? 0.0 : SmoothStep(0.78, 1.0, p);
 
         double curTopY = Lerp(winT, iconT, slideT);
         double curBotY = Lerp(winB, iconB, bottomSlideT);
@@ -430,16 +472,63 @@ public partial class GenieOverlayWindow : Window
         // Soft opacity melt only at the very tip inside the Dock icon
         if (_activeBrush != null)
         {
-            double opacity = p > 0.85 ? 1.0 - ((p - 0.85) / 0.15) : 1.0;
+            double opacity = _reducedFadeActive
+                ? 1.0 - p
+                : p > 0.85 ? 1.0 - ((p - 0.85) / 0.15) : 1.0;
             _activeBrush.Opacity = Math.Clamp(opacity, 0.0, 1.0);
         }
     }
 
+    private bool TryReverseInFlight(GenieAnimationRequest req)
+    {
+        if (!_isRendering || _activeRequest is null || !TaoMotion.IsMotionEnabled || TaoMotion.EffectiveMotionTier == 0)
+            return false;
+        if (_activeRequest.IsMinimize == req.IsMinimize)
+            return false;
+        if (!SameBounds(_activeRequest.WindowBoundsDip, req.WindowBoundsDip))
+            return false;
+        if (!SameBounds(_activeRequest.TargetIconBoundsDip, req.TargetIconBoundsDip))
+            return false;
+
+        double progress = Math.Clamp(_warpProgress, 0.0, 1.0);
+        Action? interrupted = _completionCallbackFired ? null : _activeRequest.OnCompleted;
+        _activeRequest = req;
+        _completionCallbackFired = false;
+        _interruptedCompletion = interrupted;
+        double durationMs = _reducedFadeActive
+            ? TaoMotion.ReduceMotionFadeMs
+            : Math.Clamp(req.DurationMs, 160, 700);
+        double elapsed = req.IsMinimize ? progress * durationMs : (1.0 - progress) * durationMs;
+        _hasStartRenderTime = false;
+        _fallbackClock.Restart();
+        _startRenderTime = TimeSpan.Zero;
+        _reverseOrigin = _fallbackClock.Elapsed - TimeSpan.FromMilliseconds(elapsed);
+        _reverseArmed = true;
+        req.OnStarted?.Invoke();
+        return true;
+    }
+
+    private bool _reverseArmed;
+    private TimeSpan _reverseOrigin;
+    private Action? _interruptedCompletion;
+
+    private static bool SameBounds(Rect a, Rect b) =>
+        Math.Abs(a.Left - b.Left) < 1.0 &&
+        Math.Abs(a.Top - b.Top) < 1.0 &&
+        Math.Abs(a.Width - b.Width) < 1.0 &&
+        Math.Abs(a.Height - b.Height) < 1.0;
+
     private void StopAndCleanup(bool firePendingCompletion)
     {
+        _reducedFadeActive = false;
+        _reverseArmed = false;
+        _warpProgress = 0.0;
+        Action? interrupted = _interruptedCompletion;
+        _interruptedCompletion = null;
         if (_isRendering)
         {
             CompositionTarget.Rendering -= OnFrameRendering;
+            TaoMotion.StaticPropertyChanged -= OnMotionPropertyChanged;
             _isRendering = false;
         }
 
@@ -467,6 +556,10 @@ public partial class GenieOverlayWindow : Window
         {
             try { completedCb(); } catch { }
         }
+        if (interrupted is not null)
+        {
+            try { interrupted(); } catch { }
+        }
 
         // Debounced post-animation working-set trim so transientGenie bitmaps don't linger in RAM
         ScheduleWorkingSetTrim();
@@ -479,11 +572,17 @@ public partial class GenieOverlayWindow : Window
         long now = Environment.TickCount64;
         if (now - _lastTrimTickMs < 2500) return;
         _lastTrimTickMs = now;
-        _ = Task.Run(async () =>
-        {
-            await Task.Delay(2000).ConfigureAwait(false);
-            MemoryCleaner.TrimCurrentProcessWorkingSetSafe();
-        });
+        _trimTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2000) };
+        _trimTimer.Stop();
+        _trimTimer.Tick -= OnTrimTick;
+        _trimTimer.Tick += OnTrimTick;
+        _trimTimer.Start();
+    }
+
+    private void OnTrimTick(object? sender, EventArgs e)
+    {
+        _trimTimer?.Stop();
+        MemoryCleaner.TrimCurrentProcessWorkingSetSafe();
     }
 
     private static double Lerp(double a, double b, double t) => a + (b - a) * t;

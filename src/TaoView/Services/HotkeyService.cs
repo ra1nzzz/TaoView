@@ -46,7 +46,7 @@ public sealed class HotkeyService : IHotkeyService, IDisposable
             "打开设置中心",
             "呼出设置",
             "快捷操作",
-            string.Empty,
+            "Ctrl+Alt+T",
             h => h.OpenSettings,
             (h, v) => h.OpenSettings = v),
         new(
@@ -55,7 +55,7 @@ public sealed class HotkeyService : IHotkeyService, IDisposable
             "桌面搜索",
             "聚焦检索",
             "快捷操作",
-            string.Empty,
+            "Ctrl+Alt+F",
             h => h.ToggleDesktopSearch,
             (h, v) => h.ToggleDesktopSearch = v),
         new(

@@ -1,0 +1,102 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="Tokens.xaml" />
+    </ResourceDictionary.MergedDictionaries>
+
+    <!-- ==================== Optical Typography Families (Segoe UI Variable + Fallbacks) ==================== -->
+    <FontFamily x:Key="TaoFontFamily">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI</FontFamily>
+    <FontFamily x:Key="TaoDisplayFontFamily">Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI</FontFamily>
+    <FontFamily x:Key="TaoSmallFontFamily">Segoe UI Variable Small, Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI</FontFamily>
+    <FontFamily x:Key="TaoMonoFontFamily">Cascadia Mono, Consolas, Segoe UI</FontFamily>
+
+    <!-- ==================== TextBlock Role Styles (Weights: Regular / SemiBold / Bold) ==================== -->
+    <Style x:Key="TaoTextDisplayStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource TaoDisplayFontFamily}" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeDisplay}" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
+        <Setter Property="LineHeight" Value="{StaticResource TaoLeadingDisplay}" />
+        <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
+    </Style>
+
+    <Style x:Key="TaoTextHeadlineStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource TaoDisplayFontFamily}" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeHeadline}" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
+        <Setter Property="LineHeight" Value="{StaticResource TaoLeadingHeadline}" />
+        <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
+    </Style>
+
+    <Style x:Key="TaoTextTitleLStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource TaoDisplayFontFamily}" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeTitleL}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
+        <Setter Property="LineHeight" Value="{StaticResource TaoLeadingTitleL}" />
+        <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
+    </Style>
+
+    <Style x:Key="TaoTextTitleStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeTitle}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
+        <Setter Property="LineHeight" Value="{StaticResource TaoLeadingTitle}" />
+        <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
+    </Style>
+
+    <Style x:Key="TaoTextBodyLStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeBodyL}" />
+        <Setter Property="FontWeight" Value="Regular" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
+        <Setter Property="LineHeight" Value="{StaticResource TaoLeadingBodyL}" />
+        <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
+    </Style>
+
+    <Style x:Key="TaoTextBodyStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeBody}" />
+        <Setter Property="FontWeight" Value="Regular" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
+        <Setter Property="LineHeight" Value="{StaticResource TaoLeadingBody}" />
+        <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
+    </Style>
+
+    <Style x:Key="TaoTextCaptionStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource TaoSmallFontFamily}" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeCaption}" />
+        <Setter Property="FontWeight" Value="Regular" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextSecondaryBrush}" />
+        <Setter Property="LineHeight" Value="{StaticResource TaoLeadingCaption}" />
+        <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
+    </Style>
+
+    <Style x:Key="TaoTextLabelStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource TaoSmallFontFamily}" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeMicro}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextSecondaryBrush}" />
+        <Setter Property="LineHeight" Value="{StaticResource TaoLeadingMicro}" />
+        <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
+    </Style>
+
+    <Style x:Key="TaoTextNumericStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeCaption}" />
+        <Setter Property="FontWeight" Value="Regular" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextSecondaryBrush}" />
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+        <Setter Property="Typography.NumeralStyle" Value="Lining" />
+    </Style>
+
+    <Style x:Key="TaoTextNumericPrimaryStyle" TargetType="TextBlock" BasedOn="{StaticResource TaoTextNumericStyle}">
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeBody}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
+    </Style>
+
+</ResourceDictionary>

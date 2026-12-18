@@ -185,13 +185,14 @@ public partial class WidgetsWindow : Window
     private DispatcherTimer? _notesIconResetTimer;
     private DispatcherTimer? _creatorNoticeTimer;
     private string? _pendingWallpaperImagePath;
-    private bool _isWallpaperCrafting;
     private readonly List<FileCardDropTarget> _fileCardTargets = new();
     private readonly List<MagicCardHost> _activeMagicHosts = new();
     private MagicStudioWindow? _magicStudioWindow;
+    private bool _windowClosed;
     private bool _isFullscreenPaused;
     private string _lastAppliedTheme = ThemeManager.MagicThemeId;
     private double _lastAppliedGlassOpacity = 0.72;
+    private TaoViewConfig? _lastWidgetsConfig;
 
     // Desktop Magic Creator Card live state & materialization reveal
     private Border? _magicCreatorCardFrame;
@@ -266,10 +267,10 @@ public partial class WidgetsWindow : Window
     // Static frozen v2 Neutral Smoked Charcoal tokens
     private static readonly Brush L1RimBrush = FreezeBrush(Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF));
     private static readonly Brush L1OuterDepthBrush = FreezeBrush(Color.FromArgb(0x40, 0x00, 0x00, 0x00));
-    private static readonly Brush PrimaryText = FreezeBrush(Color.FromRgb(0xFF, 0xFF, 0xFF));
-    private static readonly Brush CardPrimaryText = FreezeBrush(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF));
-    private static readonly Brush SecondaryText = FreezeBrush(Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF));
-    private static readonly Brush MutedText = FreezeBrush(Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush PrimaryText = TaoBrushes.TextPrimary;
+    private static readonly Brush CardPrimaryText = TaoBrushes.TextStrong;
+    private static readonly Brush SecondaryText = TaoBrushes.TextSecondary;
+    private static readonly Brush MutedText = TaoBrushes.TextMuted;
     private static readonly Brush SubtleDivider = FreezeBrush(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
     private static readonly Brush ShadowTextBrush = FreezeBrush(Color.FromArgb(0x8C, 0x00, 0x00, 0x00));
     private static readonly Brush TileHoverBg = FreezeBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
@@ -355,6 +356,7 @@ public partial class WidgetsWindow : Window
         _services.Notes.ActiveNoteChanged += OnNotesActiveChanged;
         _services.Notes.HistoryChanged += OnNotesHistoryChanged;
         _services.Notes.SyncStateChanged += OnNotesSyncStateChanged;
+        SubscribeNotesSyncEvents();
         _services.AgentClis.Changed += OnMagicCreatorClisChanged;
         _services.MagicWidgets.InstalledChanged += OnMagicWidgetsInstalledChanged;
         WireDesktopImageDropTarget();
@@ -404,17 +406,7 @@ public partial class WidgetsWindow : Window
     }
 
     private void NavigateToDesktopPage(int targetPage, int directionHint = 0)
-    {
-        if (_totalPages <= 1) return;
-        int clamped = ((targetPage % _totalPages) + _totalPages) % _totalPages;
-        if (clamped == _currentPage) return;
-
-        int dir = directionHint != 0 ? Math.Sign(directionHint) : (clamped > _currentPage ? 1 : -1);
-        TaoMotion.ClosePopup(FileCardPopup, FileCardPopupSurface, offsetY: 0.0);
-        _currentPage = clamped;
-        RebuildCanvas();
-        TaoMotion.CrossFadeSlide(DesktopCanvas, fromOffsetX: dir * 28.0, fromOffsetY: 0.0, duration: TaoDuration.Fluid);
-    }
+        => NavigateToDesktopPageCore(targetPage, directionHint);
 
     protected override void OnSourceInitialized(EventArgs e)
     {
@@ -426,6 +418,7 @@ public partial class WidgetsWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _windowClosed = true;
         _clockTimer.Stop();
         _weatherTimer.Stop();
         _albumTimer.Stop();
@@ -442,10 +435,11 @@ public partial class WidgetsWindow : Window
         if (_notesSaveTimer.IsEnabled || _hasUnsavedNoteEdits)
         {
             _notesSaveTimer.Stop();
-            _hasUnsavedNoteEdits = false;
-            _services.Notes.UpdateActiveNoteContent(_pendingNotesContent);
+            SaveDesktopNoteCore(flushImmediately: true, showCheckIcon: false);
         }
 
+        DisposeDragLift();
+        DisposePageTransition();
         DetachAllMagicHosts();
         _magicCreatorElapsedTimer?.Stop();
         try { _magicCreatorCts?.Cancel(); } catch { }
@@ -469,6 +463,7 @@ public partial class WidgetsWindow : Window
         _services.Notes.ActiveNoteChanged -= OnNotesActiveChanged;
         _services.Notes.HistoryChanged -= OnNotesHistoryChanged;
         _services.Notes.SyncStateChanged -= OnNotesSyncStateChanged;
+        UnsubscribeNotesSyncEvents();
         _services.AgentClis.Changed -= OnMagicCreatorClisChanged;
         _services.MagicWidgets.InstalledChanged -= OnMagicWidgetsInstalledChanged;
         _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
@@ -529,9 +524,10 @@ public partial class WidgetsWindow : Window
     private void OnConfigChanged(TaoViewConfig _) => Dispatcher.BeginInvoke(() =>
     {
         var cfg = _services.Config.Current;
-        string themeKey = ThemeManager.NormalizeThemeKey(cfg.General.Theme);
-        bool themeOrGlassChanged = !string.Equals(themeKey, _lastAppliedTheme, StringComparison.Ordinal)
-            || Math.Abs(cfg.General.GlassOpacity - _lastAppliedGlassOpacity) > 0.005;
+        var domains = ConfigChangeClassifier.Classify(_lastWidgetsConfig, cfg);
+        _lastWidgetsConfig = ConfigChangeClassifier.Snapshot(cfg);
+
+        bool themeOrGlassChanged = (domains & ConfigChangeDomains.Theme) != 0;
         if (themeOrGlassChanged)
         {
             ApplyPopupThemeVisuals(cfg);
@@ -542,15 +538,16 @@ public partial class WidgetsWindow : Window
             return;
         }
 
-        if (_skipRebuildForCreatorProvider)
+        if (_skipRebuildForCreatorProvider || domains == ConfigChangeDomains.MagicCreator)
         {
             _skipRebuildForCreatorProvider = false;
             UpdateMagicCreatorAgentPill();
             return;
         }
-        if (_skipRebuildForOrbPalette != null &&
+        if ((_skipRebuildForOrbPalette != null &&
             (string.Equals(cfg.General.FluidOrbPalette, _skipRebuildForOrbPalette, StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(cfg.General.CustomPaletteSpec, _skipRebuildForOrbPalette, StringComparison.OrdinalIgnoreCase)))
+             string.Equals(cfg.General.CustomPaletteSpec, _skipRebuildForOrbPalette, StringComparison.OrdinalIgnoreCase))) ||
+            domains == ConfigChangeDomains.OrbPalette)
         {
             _skipRebuildForOrbPalette = null;
             if (_desktopFluidOrb != null)
@@ -564,6 +561,13 @@ public partial class WidgetsWindow : Window
             return;
         }
         _skipRebuildForOrbPalette = null;
+
+        if ((domains & (ConfigChangeDomains.Theme | ConfigChangeDomains.WidgetsLayout |
+                        ConfigChangeDomains.DesktopZones | ConfigChangeDomains.TopBar)) == 0)
+        {
+            return;
+        }
+
         if (_skipSelfSnapConfigCount > 0)
         {
             if (Environment.TickCount64 <= _skipSelfSnapUntilTick)
@@ -736,11 +740,19 @@ public partial class WidgetsWindow : Window
         var (u, totalCols, totalRows) = ComputeGridMetrics();
         _currentGridU = u;
 
-        // ===== 1. LEFT AREA: OPEN BARE-ICON GRID + OVERFLOW 8x8 FILECARD =====
+        // ===== 1. RESOLVE FINAL PAGE BEFORE RENDERING EITHER ICONS OR CARDS (M04) =====
         int maxMagicPage = cfg.Widgets.Enabled
             ? cfg.Widgets.Cards.Where(c => c.Enabled && c.Type == WidgetCardType.MagicWidget).Select(c => Math.Max(0, c.PageId)).DefaultIfEmpty(0).Max()
             : 0;
         int minTotalPages = maxMagicPage + 1;
+        int precomputedTotalPages = ComputeTotalDesktopPages(cfg, totalCols, totalRows, minTotalPages);
+        _totalPages = precomputedTotalPages;
+        _currentPage = ResolveTargetDesktopPage(
+            _currentPage,
+            precomputedTotalPages,
+            _pendingMagicReveal?.WidgetId,
+            cfg.Widgets.Cards,
+            HasStudioRevealFor);
 
         if (cfg.DesktopZones.EnableDesktopZones)
         {
@@ -748,39 +760,12 @@ public partial class WidgetsWindow : Window
         }
         else
         {
-            _totalPages = minTotalPages;
-            if (_currentPage >= _totalPages) _currentPage = 0;
             RenderPageIndicator();
         }
 
         // ===== 2. RIGHT AREA: 1:1 ORIGINAL MAGIC 视界 RIGHT-COLUMN CARDS (col = TotalCols - 17) =====
         if (cfg.Widgets.Enabled)
         {
-            // If a newly materialized MagicWidget landed on another page, switch straight to its page so the user watches it fly in!
-            if (_pendingMagicReveal.HasValue)
-            {
-                var revealCard = cfg.Widgets.Cards.FirstOrDefault(c =>
-                    c.Enabled && c.Type == WidgetCardType.MagicWidget &&
-                    Guid.TryParse(c.MagicWidgetId, out var rid) && rid == _pendingMagicReveal.Value.WidgetId);
-                if (revealCard != null && revealCard.PageId != _currentPage && revealCard.PageId >= 0 && revealCard.PageId < _totalPages)
-                {
-                    _currentPage = revealCard.PageId;
-                    RenderPageIndicator();
-                }
-            }
-            else
-            {
-                // Studio auto-commit reveals: switch to the page the freshly installed card landed on.
-                var studioCard = cfg.Widgets.Cards.FirstOrDefault(c =>
-                    c.Enabled && c.Type == WidgetCardType.MagicWidget &&
-                    Guid.TryParse(c.MagicWidgetId, out var rid) && HasStudioRevealFor(rid) &&
-                    c.PageId != _currentPage && c.PageId >= 0 && c.PageId < _totalPages);
-                if (studioCard != null)
-                {
-                    _currentPage = studioCard.PageId;
-                    RenderPageIndicator();
-                }
-            }
 
             foreach (var card in cfg.Widgets.Cards)
             {
@@ -930,13 +915,8 @@ public partial class WidgetsWindow : Window
         }
         var explicitOverflowPaths = new HashSet<string>(dz.OverflowStoredPaths ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
 
-        // Priority sort: user-positioned > apps/folders > recently modified
-        var looseItems = allItems
-            .Where(i => !customCardPaths.Contains(i.FullPath) && !explicitOverflowPaths.Contains(i.FullPath))
-            .OrderByDescending(i => dz.IconGridPositions.ContainsKey(i.FullPath))
-            .ThenBy(i => i.Category == DesktopItemCategory.App ? 0 : i.Category == DesktopItemCategory.Folder ? 1 : 2)
-            .ThenByDescending(i => i.LastModified)
-            .ToList();
+        // Respect DesktopSortMode (M05): preserve service-level SortMode ordering unless Default
+        var looseItems = DesktopItemsService.OrderLooseDesktopItems(allItems, dz, customCardPaths, explicitOverflowPaths);
 
         // Explicit overflow files placed at front so newly dropped items appear immediately in the 2x2 preview!
         var explicitOverflowItems = allItems
@@ -1130,7 +1110,7 @@ public partial class WidgetsWindow : Window
         {
             Width = slotW,
             Height = slotH,
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
             Background = isSelected ? TileSelectedBg : Brushes.Transparent,
             BorderBrush = isSelected ? TileSelectedBorder : Brushes.Transparent,
             BorderThickness = new Thickness(1),
@@ -1211,7 +1191,7 @@ public partial class WidgetsWindow : Window
         var shadowTb = new TextBlock
         {
             Text = singleLineLabel,
-            FontSize = 12,
+            FontSize = TaoTokens.TypeBody,
             Foreground = ShadowTextBrush,
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.NoWrap,
@@ -1225,7 +1205,7 @@ public partial class WidgetsWindow : Window
         var mainTb = new TextBlock
         {
             Text = singleLineLabel,
-            FontSize = 12,
+            FontSize = TaoTokens.TypeBody,
             Foreground = PrimaryText,
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.NoWrap,
@@ -1369,7 +1349,7 @@ public partial class WidgetsWindow : Window
 
             if (!_services.Config.Current.DesktopZones.Locked)
             {
-                TaoMotion.CancelSnap(tile);
+                CancelDragSnap(tile);
                 dragging = true;
                 moved = false;
                 hoveredTarget = null;
@@ -1389,13 +1369,12 @@ public partial class WidgetsWindow : Window
                 if (Math.Abs(cur.X - dragOrigin.X) < 6 && Math.Abs(cur.Y - dragOrigin.Y) < 6) return;
                 moved = true;
                 CollapseLabelToSingleLine(resetZIndex: false);
-                // Elevate dragged icon above ALL FileCards and right-side widgets (zero occlusion!)
-                System.Windows.Controls.Panel.SetZIndex(tile, 10000);
-                AnimateScale(tileScale, 1.10, 140);
+                BeginDragLift(tile, startLeft, startTop, 10000, onCancel: () => { dragging = false; moved = false; if (hoveredTarget != null) { SetFileCardDropHover(hoveredTarget, false); hoveredTarget = null; } AnimateScale(tileScale, 1.0, 120); CollapseLabelToSingleLine(resetZIndex: true); });
             }
 
             Canvas.SetLeft(tile, Math.Clamp(startLeft + (cur.X - dragOrigin.X), MarginLeft, ColToX(Math.Max(0, totalCols - 5), u)));
             Canvas.SetTop(tile, Math.Clamp(startTop + (cur.Y - dragOrigin.Y), MarginTop, RowToY(Math.Max(0, totalRows - 6), u)));
+            TrackDragLift(Canvas.GetLeft(tile), Canvas.GetTop(tile));
 
             // Hit-test cursor against all FileCards (with 8px magnetic capture halo)
             FileCardDropTarget? hit = FindHoveredFileCard(cur);
@@ -1411,7 +1390,7 @@ public partial class WidgetsWindow : Window
                 }
                 else
                 {
-                    AnimateScale(tileScale, 1.10, 130);
+                    AnimateScale(tileScale, 1.0, 130);
                 }
             }
         };
@@ -1426,6 +1405,7 @@ public partial class WidgetsWindow : Window
             {
                 var target = hoveredTarget;
                 hoveredTarget = null;
+                EndDragLiftImmediate(tile);
                 PlaySuctionIntoFileCard(tile, tileScale, target, item.FullPath);
                 return;
             }
@@ -1438,8 +1418,6 @@ public partial class WidgetsWindow : Window
 
             if (moved)
             {
-                AnimateScale(tileScale, 1.0, 140);
-                System.Windows.Controls.Panel.SetZIndex(tile, 0);
                 double fromX = Canvas.GetLeft(tile);
                 double fromY = Canvas.GetTop(tile);
                 if (_currentPage == 0)
@@ -1447,7 +1425,7 @@ public partial class WidgetsWindow : Window
                     // Snap smoothly to micro-grid slot on Page 0 via TranslateTransform residual -> 0 (zero Canvas reflow)
                     int snapCol = Math.Clamp((int)Math.Round((fromX - MarginLeft) / u), 0, Math.Max(0, totalCols - 5));
                     int snapRow = Math.Clamp((int)Math.Round((fromY - MarginTop) / u), 0, Math.Max(0, totalRows - 6));
-                    TaoMotion.SnapCanvasElement(tile, fromX, fromY, ColToX(snapCol, u), RowToY(snapRow, u));
+                    EndDragLiftSnap(tile, fromX, fromY, ColToX(snapCol, u), RowToY(snapRow, u));
                     _skipSelfSnapUntilTick = Environment.TickCount64 + 500;
                     _skipSelfSnapConfigCount++;
                     _skipSelfSnapItemsCount++;
@@ -1467,7 +1445,7 @@ public partial class WidgetsWindow : Window
                 else
                 {
                     // Smooth snap back on overflow pages when released outside a FileCard
-                    TaoMotion.SnapCanvasElement(tile, fromX, fromY, startLeft, startTop);
+                    EndDragLiftSnap(tile, fromX, fromY, startLeft, startTop);
                 }
             }
         };
@@ -1475,6 +1453,7 @@ public partial class WidgetsWindow : Window
         tile.LostMouseCapture += (_, _) =>
         {
             if (!dragging) return;
+            CancelDragLiftIfActive(tile, animate: false);
             dragging = false;
             moved = false;
             if (hoveredTarget != null)
@@ -1657,7 +1636,7 @@ public partial class WidgetsWindow : Window
         var footer = new TextBlock
         {
             Text = displayFooter,
-            FontSize = 11.5,
+            FontSize = TaoTokens.TypeCaption,
             FontWeight = FontWeights.Medium,
             Foreground = CardPrimaryText,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -1711,7 +1690,7 @@ public partial class WidgetsWindow : Window
                 return;
             }
             suppressOpenOnUp = _activeFileCardId == cardId && TaoMotion.ShouldSuppressPopupReopen(FileCardPopup);
-            TaoMotion.CancelSnap(card);
+            CancelDragSnap(card);
             pointerDown = true;
             dragging = false;
             dragOrigin = e.GetPosition(DesktopCanvas);
@@ -1728,8 +1707,6 @@ public partial class WidgetsWindow : Window
             {
                 if (Math.Abs(cur.X - dragOrigin.X) <= 6 && Math.Abs(cur.Y - dragOrigin.Y) <= 6) return;
                 dragging = true;
-                System.Windows.Controls.Panel.SetZIndex(card, 50);
-
                 snapPreview = new Border
                 {
                     Width = cardW,
@@ -1742,12 +1719,14 @@ public partial class WidgetsWindow : Window
                 };
                 System.Windows.Controls.Panel.SetZIndex(snapPreview, 40);
                 DesktopCanvas.Children.Add(snapPreview);
+                BeginDragLift(card, startLeft, startTop, 50, snapPreview, () => { pointerDown = false; dragging = false; snapPreview = null; });
             }
 
             double nextLeft = Math.Clamp(startLeft + (cur.X - dragOrigin.X), MarginLeft, ColToX(maxCol, u));
             double nextTop = Math.Clamp(startTop + (cur.Y - dragOrigin.Y), MarginTop, RowToY(maxRow, u));
             Canvas.SetLeft(card, nextLeft);
             Canvas.SetTop(card, nextTop);
+            TrackDragLift(nextLeft, nextTop);
 
             if (snapPreview != null)
             {
@@ -1773,15 +1752,13 @@ public partial class WidgetsWindow : Window
                 DesktopCanvas.Children.Remove(snapPreview);
                 snapPreview = null;
             }
-            System.Windows.Controls.Panel.SetZIndex(card, 0);
-
             if (wasDragging)
             {
                 double fromX = Canvas.GetLeft(card);
                 double fromY = Canvas.GetTop(card);
                 int snapCol = Math.Clamp((int)Math.Round((fromX - MarginLeft) / u), 0, maxCol);
                 int snapRow = Math.Clamp((int)Math.Round((fromY - MarginTop) / u), 0, maxRow);
-                TaoMotion.SnapCanvasElement(card, fromX, fromY, ColToX(snapCol, u), RowToY(snapRow, u), fromScale: 1.02);
+                EndDragLiftSnap(card, fromX, fromY, ColToX(snapCol, u), RowToY(snapRow, u));
                 // Persistent FileCards stay pinned across all pages at their unified micro-grid coordinates
                 _skipSelfSnapUntilTick = Environment.TickCount64 + 500;
                 _skipSelfSnapConfigCount++;
@@ -1808,6 +1785,7 @@ public partial class WidgetsWindow : Window
         card.LostMouseCapture += (_, _) =>
         {
             if (!pointerDown && !dragging) return;
+            CancelDragLiftIfActive(card, animate: false);
             pointerDown = false;
             if (snapPreview != null)
             {
@@ -1966,7 +1944,7 @@ public partial class WidgetsWindow : Window
                 Style = (Style)FindResource(active ? "TaoPrimaryButtonStyle" : "TaoGlassButtonStyle"),
                 Padding = new Thickness(9, 2, 9, 2),
                 Margin = new Thickness(0, 0, 5, 0),
-                FontSize = 11
+                FontSize = TaoTokens.TypeCaption
             };
             btn.Click += (_, _) =>
             {
@@ -2001,7 +1979,7 @@ public partial class WidgetsWindow : Window
                 Width = 62,
                 Padding = new Thickness(4, 6, 4, 4),
                 Margin = new Thickness(2),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Background = Brushes.Transparent,
                 Cursor = Cursors.Hand
             };
@@ -2018,7 +1996,7 @@ public partial class WidgetsWindow : Window
             sp.Children.Add(new TextBlock
             {
                 Text = formatted.DisplayText,
-                FontSize = 10.5,
+                FontSize = TaoTokens.TypeMicro,
                 Foreground = PrimaryText,
                 TextAlignment = TextAlignment.Center,
                 TextWrapping = TextWrapping.NoWrap,
@@ -2096,80 +2074,6 @@ public partial class WidgetsWindow : Window
     }
     private void FileCardPopup_Closed(object? sender, EventArgs e) => FileCardHoverLabelPopup.IsOpen = false;
 
-    private void RenderPageIndicator()
-    {
-        if (_totalPages <= 1)
-        {
-            PageIndicatorHost.Visibility = Visibility.Collapsed;
-            PageIndicatorPanel.Children.Clear();
-            _lastRenderedPageCount = 0;
-            _hasPageIndicatorPillPos = false;
-            return;
-        }
-
-        PageIndicatorHost.Visibility = Visibility.Visible;
-        if (_lastRenderedPageCount != _totalPages || PageIndicatorPanel.Children.Count != _totalPages)
-        {
-            PageIndicatorPanel.Children.Clear();
-            for (int p = 0; p < _totalPages; p++)
-            {
-                int pageIndex = p;
-                var slot = new Border
-                {
-                    Width = 18,
-                    Height = 14,
-                    Background = Brushes.Transparent,
-                    Margin = new Thickness(2, 0, 2, 0),
-                    Cursor = Cursors.Hand,
-                    ToolTip = $"第 {pageIndex + 1} 页",
-                    Child = new Border
-                    {
-                        Width = 6,
-                        Height = 6,
-                        CornerRadius = new CornerRadius(3),
-                        Background = PageInactiveDot,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center
-                    }
-                };
-                slot.MouseLeftButtonUp += (_, e) =>
-                {
-                    e.Handled = true;
-                    if (_currentPage != pageIndex)
-                    {
-                        NavigateToDesktopPage(pageIndex);
-                    }
-                };
-                PageIndicatorPanel.Children.Add(slot);
-            }
-            _lastRenderedPageCount = _totalPages;
-            _hasPageIndicatorPillPos = false;
-        }
-
-        double targetX = 2.0 + _currentPage * 22.0;
-        int pillToken = ++_pagePillToken;
-        if (!_hasPageIndicatorPillPos || !TaoMotion.IsMotionEnabled)
-        {
-            PageIndicatorPillTx.BeginAnimation(TranslateTransform.XProperty, null);
-            PageIndicatorPillTx.X = targetX;
-            _hasPageIndicatorPillPos = true;
-        }
-        else
-        {
-            var slide = new DoubleAnimation(targetX, TaoMotion.Duration(TaoDuration.Fluid))
-            {
-                EasingFunction = TaoMotion.SpringSoft
-            };
-            slide.Completed += (_, _) =>
-            {
-                if (_pagePillToken != pillToken) return;
-                PageIndicatorPillTx.BeginAnimation(TranslateTransform.XProperty, null);
-                PageIndicatorPillTx.X = targetX;
-            };
-            PageIndicatorPillTx.BeginAnimation(TranslateTransform.XProperty, slide, HandoffBehavior.SnapshotAndReplace);
-        }
-    }
-
     // ==================== RIGHT AREA: 1:1 ORIGINAL MAGIC 视界 WIDGET CARDS ====================
 
     private Border CreateL1GlassCardFrame(double width, double height, Thickness padding, UIElement child)
@@ -2186,6 +2090,7 @@ public partial class WidgetsWindow : Window
             // Glissé Liquid Glass: optical diagonal specular rim + chromatic bevel dispersion + crystal dome sheen
             var glisseOverlay = new GlisseRimOverlay
             {
+                GlassLayer = GlassDepthLayer.L1,
                 CornerRadius = 24,
                 Exponent = 2.8,
                 Shine = 0.48,
@@ -2212,7 +2117,7 @@ public partial class WidgetsWindow : Window
 
         var inner = new Border
         {
-            CornerRadius = new CornerRadius(24),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusCard),
             Background = FrostedNoiseHelper.GetL1CardSurfaceBrush(isLiquid, cfg.General.GlassOpacity),
             BorderBrush = FrostedNoiseHelper.GetL1RimBrush(isLiquid),
             BorderThickness = new Thickness(1),
@@ -2320,7 +2225,7 @@ public partial class WidgetsWindow : Window
                 }
                 else
                 {
-                    content = new TextBlock { Text = "无效魔法组件", FontSize = 11.5, Foreground = MutedText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                    content = new TextBlock { Text = "无效魔法组件", FontSize = TaoTokens.TypeCaption, Foreground = MutedText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
                 }
                 break;
 
@@ -2396,9 +2301,9 @@ public partial class WidgetsWindow : Window
         _weatherCityText = new TextBlock
         {
             Text = "定位中...",
-            FontSize = 12,
+            FontSize = TaoTokens.TypeBody,
             FontWeight = FontWeights.Medium,
-            Foreground = FreezeBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF)),
+            Foreground = TaoBrushes.TextStrong,
             MaxWidth = 175,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
@@ -2417,7 +2322,7 @@ public partial class WidgetsWindow : Window
         _clockTimeText = new TextBlock
         {
             Text = DateTime.Now.ToString("HH:mm"),
-            FontSize = 34,
+            FontSize = TaoTokens.TypeDisplay,
             FontWeight = FontWeights.SemiBold,
             Foreground = CardPrimaryText,
             LineHeight = 36
@@ -2428,17 +2333,17 @@ public partial class WidgetsWindow : Window
         _clockDateText = new TextBlock
         {
             Text = DateTime.Now.ToString("MM/dd"),
-            FontSize = 16,
+            FontSize = TaoTokens.TypeTitle,
             FontWeight = FontWeights.Medium,
-            Foreground = FreezeBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF)),
+            Foreground = TaoBrushes.TextStrong,
             VerticalAlignment = VerticalAlignment.Bottom
         };
         Typography.SetNumeralAlignment(_clockDateText, FontNumeralAlignment.Tabular);
         _clockWeekText = new TextBlock
         {
             Text = LunarCalendarHelper.GetWeekdayChinese(DateTime.Now),
-            FontSize = 14,
-            Foreground = FreezeBrush(Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF)),
+            FontSize = TaoTokens.TypeBodyL,
+            Foreground = TaoBrushes.TextSecondary,
             Margin = new Thickness(7, 0, 0, 1),
             VerticalAlignment = VerticalAlignment.Bottom
         };
@@ -2470,7 +2375,7 @@ public partial class WidgetsWindow : Window
         _weatherTempText = new TextBlock
         {
             Text = "--°",
-            FontSize = 19,
+            FontSize = TaoTokens.TypeTitleL,
             FontWeight = FontWeights.SemiBold,
             Foreground = PrimaryText,
             HorizontalAlignment = HorizontalAlignment.Right,
@@ -2497,7 +2402,7 @@ public partial class WidgetsWindow : Window
             Width = 108,
             Height = 24,
             Padding = new Thickness(6, 1, 6, 1),
-            FontSize = 11.5,
+            FontSize = TaoTokens.TypeCaption,
             ToolTip = "留空回车自动定位"
         };
 
@@ -2639,28 +2544,28 @@ public partial class WidgetsWindow : Window
         };
         DockPanel.SetDock(taskMgrLaunch, Dock.Right);
         cpuHeader.Children.Add(taskMgrLaunch);
-        cpuHeader.Children.Add(new TextBlock { Text = "CPU", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
+        cpuHeader.Children.Add(new TextBlock { Text = "CPU", FontSize = TaoTokens.TypeBody, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
         cpuStack.Children.Add(cpuHeader);
 
         var cpuRow1 = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
-        _cpuPctText = new TextBlock { Text = "0%", FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
+        _cpuPctText = new TextBlock { Text = "0%", FontSize = TaoTokens.TypeBodyL, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
         Typography.SetNumeralAlignment(_cpuPctText, FontNumeralAlignment.Tabular);
         DockPanel.SetDock(_cpuPctText, Dock.Right);
         cpuRow1.Children.Add(_cpuPctText);
         var cpuLbl1 = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         cpuLbl1.Children.Add(new MorphIcon { IconName = "Gauge", IconSize = 12, Foreground = MutedText, Margin = new Thickness(0, 0, 4, 0) });
-        cpuLbl1.Children.Add(new TextBlock { Text = "使用率", FontSize = 11, Foreground = SecondaryText });
+        cpuLbl1.Children.Add(new TextBlock { Text = "使用率", FontSize = TaoTokens.TypeCaption, Foreground = SecondaryText });
         cpuRow1.Children.Add(cpuLbl1);
         cpuStack.Children.Add(cpuRow1);
 
         var cpuRow2 = new DockPanel { Margin = new Thickness(0, 2, 0, 0) };
-        _cpuSubText = new TextBlock { Text = "0 进程", FontSize = 11, Foreground = MutedText };
+        _cpuSubText = new TextBlock { Text = "0 进程", FontSize = TaoTokens.TypeCaption, Foreground = MutedText };
         Typography.SetNumeralAlignment(_cpuSubText, FontNumeralAlignment.Tabular);
         DockPanel.SetDock(_cpuSubText, Dock.Right);
         cpuRow2.Children.Add(_cpuSubText);
         var cpuLbl2 = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         cpuLbl2.Children.Add(new MorphIcon { IconName = "Cpu", IconSize = 12, Foreground = MutedText, Margin = new Thickness(0, 0, 4, 0) });
-        cpuLbl2.Children.Add(new TextBlock { Text = "活跃", FontSize = 10.5, Foreground = MutedText });
+        cpuLbl2.Children.Add(new TextBlock { Text = "活跃", FontSize = TaoTokens.TypeMicro, Foreground = MutedText });
         cpuRow2.Children.Add(cpuLbl2);
         cpuStack.Children.Add(cpuRow2);
 
@@ -2673,25 +2578,25 @@ public partial class WidgetsWindow : Window
 
         // Lower: GPU
         var gpuStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        gpuStack.Children.Add(new TextBlock { Text = "GPU", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
+        gpuStack.Children.Add(new TextBlock { Text = "GPU", FontSize = TaoTokens.TypeBody, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
 
         var gpuRow1 = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
-        _gpuPctText = new TextBlock { Text = "0%", FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
+        _gpuPctText = new TextBlock { Text = "0%", FontSize = TaoTokens.TypeBodyL, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
         Typography.SetNumeralAlignment(_gpuPctText, FontNumeralAlignment.Tabular);
         DockPanel.SetDock(_gpuPctText, Dock.Right);
         gpuRow1.Children.Add(_gpuPctText);
         var gpuLbl1 = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         gpuLbl1.Children.Add(new MorphIcon { IconName = "Gauge", IconSize = 12, Foreground = MutedText, Margin = new Thickness(0, 0, 4, 0) });
-        gpuLbl1.Children.Add(new TextBlock { Text = "使用率", FontSize = 11, Foreground = SecondaryText });
+        gpuLbl1.Children.Add(new TextBlock { Text = "使用率", FontSize = TaoTokens.TypeCaption, Foreground = SecondaryText });
         gpuRow1.Children.Add(gpuLbl1);
         gpuStack.Children.Add(gpuRow1);
 
         var gpuRow2 = new DockPanel { Margin = new Thickness(0, 2, 0, 0) };
-        _gpuSubText = new TextBlock { Text = "0 线程", FontSize = 11, Foreground = MutedText };
+        _gpuSubText = new TextBlock { Text = "0 线程", FontSize = TaoTokens.TypeCaption, Foreground = MutedText };
         Typography.SetNumeralAlignment(_gpuSubText, FontNumeralAlignment.Tabular);
         DockPanel.SetDock(_gpuSubText, Dock.Right);
         gpuRow2.Children.Add(_gpuSubText);
-        gpuRow2.Children.Add(new TextBlock { Text = "系统线程", FontSize = 10.5, Foreground = MutedText });
+        gpuRow2.Children.Add(new TextBlock { Text = "系统线程", FontSize = TaoTokens.TypeMicro, Foreground = MutedText });
         gpuStack.Children.Add(gpuRow2);
 
         Grid.SetRow(gpuStack, 2);
@@ -2714,11 +2619,11 @@ public partial class WidgetsWindow : Window
         ramGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var ramLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        ramLeft.Children.Add(new TextBlock { Text = "RAM", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
+        ramLeft.Children.Add(new TextBlock { Text = "RAM", FontSize = TaoTokens.TypeBody, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
         var ramCap = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 2) };
-        _ramUsedText = new TextBlock { Text = "0G", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
+        _ramUsedText = new TextBlock { Text = "0G", FontSize = TaoTokens.TypeCaption, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
         Typography.SetNumeralAlignment(_ramUsedText, FontNumeralAlignment.Tabular);
-        _ramTotalText = new TextBlock { Text = "/0G", FontSize = 10.5, Foreground = MutedText };
+        _ramTotalText = new TextBlock { Text = "/0G", FontSize = TaoTokens.TypeMicro, Foreground = MutedText };
         Typography.SetNumeralAlignment(_ramTotalText, FontNumeralAlignment.Tabular);
         ramCap.Children.Add(_ramUsedText);
         ramCap.Children.Add(_ramTotalText);
@@ -2727,7 +2632,7 @@ public partial class WidgetsWindow : Window
         _ramActionText = new TextBlock
         {
             Text = _isOptimizingRam ? "加速中…" : "右键加速",
-            FontSize = 11,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = SecondaryText,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
@@ -2735,7 +2640,7 @@ public partial class WidgetsWindow : Window
 
         var ramRingBox = new Grid { Width = 42, Height = 42, VerticalAlignment = VerticalAlignment.Center };
         _ramRing = new RingProgressControl { Width = 42, Height = 42, StrokeThickness = 4.2, AccentBrush = AccentBlue };
-        _ramRingText = new TextBlock { Text = "0%", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        _ramRingText = new TextBlock { Text = "0%", FontSize = TaoTokens.TypeMicro, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         Typography.SetNumeralAlignment(_ramRingText, FontNumeralAlignment.Tabular);
         ramRingBox.Children.Add(_ramRing);
         ramRingBox.Children.Add(_ramRingText);
@@ -2757,11 +2662,11 @@ public partial class WidgetsWindow : Window
         ssdGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var ssdLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        ssdLeft.Children.Add(new TextBlock { Text = "SSD", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
+        ssdLeft.Children.Add(new TextBlock { Text = "SSD", FontSize = TaoTokens.TypeBody, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
         var ssdCap = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 2) };
-        _ssdUsedText = new TextBlock { Text = "0G", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
+        _ssdUsedText = new TextBlock { Text = "0G", FontSize = TaoTokens.TypeCaption, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
         Typography.SetNumeralAlignment(_ssdUsedText, FontNumeralAlignment.Tabular);
-        _ssdTotalText = new TextBlock { Text = "/0G", FontSize = 10.5, Foreground = MutedText };
+        _ssdTotalText = new TextBlock { Text = "/0G", FontSize = TaoTokens.TypeMicro, Foreground = MutedText };
         Typography.SetNumeralAlignment(_ssdTotalText, FontNumeralAlignment.Tabular);
         ssdCap.Children.Add(_ssdUsedText);
         ssdCap.Children.Add(_ssdTotalText);
@@ -2770,7 +2675,7 @@ public partial class WidgetsWindow : Window
         _ssdActionText = new TextBlock
         {
             Text = _isCleaningDisk ? "清理中…" : "右键清理",
-            FontSize = 11,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = SecondaryText,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
@@ -2778,7 +2683,7 @@ public partial class WidgetsWindow : Window
 
         var ssdRingBox = new Grid { Width = 42, Height = 42, VerticalAlignment = VerticalAlignment.Center };
         _ssdRing = new RingProgressControl { Width = 42, Height = 42, StrokeThickness = 4.2, AccentBrush = AccentBlue };
-        _ssdRingText = new TextBlock { Text = "0%", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        _ssdRingText = new TextBlock { Text = "0%", FontSize = TaoTokens.TypeMicro, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         Typography.SetNumeralAlignment(_ssdRingText, FontNumeralAlignment.Tabular);
         ssdRingBox.Children.Add(_ssdRing);
         ssdRingBox.Children.Add(_ssdRingText);
@@ -2928,8 +2833,8 @@ public partial class WidgetsWindow : Window
         var lunarTb = new TextBlock
         {
             Text = LunarCalendarHelper.GetShortLunarDay(today),
-            FontSize = 10,
-            Foreground = FreezeBrush(Color.FromArgb(0x8C, 0xFF, 0xFF, 0xFF)),
+            FontSize = TaoTokens.TypeMicro,
+            Foreground = TaoBrushes.TextMuted,
             VerticalAlignment = VerticalAlignment.Center
         };
         DockPanel.SetDock(lunarTb, Dock.Right);
@@ -2937,7 +2842,7 @@ public partial class WidgetsWindow : Window
         header.Children.Add(new TextBlock
         {
             Text = $"{today.Month}月",
-            FontSize = 12,
+            FontSize = TaoTokens.TypeBody,
             FontWeight = FontWeights.Medium,
             Foreground = PrimaryText
         });
@@ -2952,7 +2857,7 @@ public partial class WidgetsWindow : Window
             wkGrid.Children.Add(new TextBlock
             {
                 Text = wks[i],
-                FontSize = 9,
+                FontSize = TaoTokens.TypeNano,
                 Foreground = i >= 5 ? MutedText : SecondaryText,
                 HorizontalAlignment = HorizontalAlignment.Center
             });
@@ -3052,17 +2957,9 @@ public partial class WidgetsWindow : Window
             {
                 FluidOrbClickAction.ApplyDirectly => true,
                 FluidOrbClickAction.PromptEnableWallpaper =>
-                    System.Windows.MessageBox.Show(
-                        "当前未启用动态壁纸，是否立即启用 Orbit Wave 动态壁纸并应用该配色？",
-                        "TaoView 动态壁纸",
-                        MessageBoxButton.YesNo,
-                        MessageBoxImage.Question) == MessageBoxResult.Yes,
+                    TaoMessageDialog.Confirm(this, "启用动态壁纸", "当前未启用动态壁纸，是否立即启用 Orbit Wave 动态壁纸并应用该配色？", "启用"),
                 FluidOrbClickAction.PromptReplaceCustomMedia =>
-                    System.Windows.MessageBox.Show(
-                        "当前正在使用自定义壁纸，是否切换为 Orbit Wave 动态壁纸并应用该配色？",
-                        "TaoView 动态壁纸",
-                        MessageBoxButton.YesNo,
-                        MessageBoxImage.Question) == MessageBoxResult.Yes,
+                    TaoMessageDialog.Confirm(this, "切换动态壁纸", "当前正在使用自定义壁纸，是否切换为 Orbit Wave 动态壁纸并应用该配色？", "切换"),
                 _ => false
             };
 
@@ -3118,7 +3015,7 @@ public partial class WidgetsWindow : Window
         {
             var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             empty.Children.Add(new MorphIcon { IconName = "Image", IconSize = 26, Foreground = SecondaryText, Margin = new Thickness(0, 0, 0, 6) });
-            empty.Children.Add(new TextBlock { Text = "点击放置照片", FontSize = 11.5, Foreground = FreezeBrush(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)) });
+            empty.Children.Add(new TextBlock { Text = "点击放置照片", FontSize = TaoTokens.TypeCaption, Foreground = TaoBrushes.TextMuted });
             clipGrid.Children.Add(empty);
         }
 
@@ -3270,11 +3167,11 @@ public partial class WidgetsWindow : Window
         };
         _notesSaveIcon = new MorphIcon { IconName = "PenLine", IconSize = 13, Foreground = SecondaryText, Spring = MorphSpring.Snappy, Margin = new Thickness(0, 0, 6, 0) };
         titleStack.Children.Add(_notesSaveIcon);
-        titleStack.Children.Add(new TextBlock { Text = "随手便签", FontSize = 12, FontWeight = FontWeights.Medium, Foreground = SecondaryText, VerticalAlignment = VerticalAlignment.Center });
+        titleStack.Children.Add(new TextBlock { Text = "随手便签", FontSize = TaoTokens.TypeBody, FontWeight = FontWeights.Medium, Foreground = SecondaryText, VerticalAlignment = VerticalAlignment.Center });
         _notesSyncBadgeText = new TextBlock
         {
             Text = string.Empty,
-            FontSize = 10,
+            FontSize = TaoTokens.TypeMicro,
             Foreground = MutedText,
             Margin = new Thickness(7, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
@@ -3288,12 +3185,13 @@ public partial class WidgetsWindow : Window
 
         var bodyHost = new Grid();
         var activeNote = _services.Notes.GetActiveNote();
+        TrackDesktopActiveNote(activeNote);
         _pendingNotesContent = activeNote.Content;
 
         _notesPlaceholder = new TextBlock
         {
             Text = "点击记录待办或灵感片段...",
-            FontSize = 12,
+            FontSize = TaoTokens.TypeBody,
             Foreground = MutedText,
             IsHitTestVisible = false,
             Margin = new Thickness(2, 2, 0, 0),
@@ -3309,7 +3207,7 @@ public partial class WidgetsWindow : Window
             BorderThickness = new Thickness(0),
             Foreground = PrimaryText,
             CaretBrush = AccentBlue,
-            FontSize = 12,
+            FontSize = TaoTokens.TypeBody,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         };
         _notesTextBox.TextChanged += (_, _) =>
@@ -3353,40 +3251,18 @@ public partial class WidgetsWindow : Window
     {
         if (!_hasUnsavedNoteEdits && !_notesSaveTimer.IsEnabled) return;
         _notesSaveTimer.Stop();
-        _hasUnsavedNoteEdits = false;
-        _services.Notes.UpdateActiveNoteContent(_pendingNotesContent);
+        SaveDesktopNoteCore(flushImmediately: true, showCheckIcon: false);
     }
 
     private void CommitQuickNotesSave()
     {
         _notesSaveTimer.Stop();
-        _hasUnsavedNoteEdits = false;
-        _services.Notes.UpdateActiveNoteContent(_pendingNotesContent);
-        if (_notesSaveIcon != null)
-        {
-            // Highlight morph #5: PenLine -> Check for 800ms then return (reusable timer, P2-4)
-            _notesSaveIcon.IconName = "Check";
-            _notesSaveIcon.Foreground = AccentBlue;
-            if (_notesIconResetTimer == null)
-            {
-                _notesIconResetTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
-                _notesIconResetTimer.Tick += (_, _) =>
-                {
-                    _notesIconResetTimer.Stop();
-                    if (_notesSaveIcon != null)
-                    {
-                        _notesSaveIcon.IconName = "PenLine";
-                        _notesSaveIcon.Foreground = SecondaryText;
-                    }
-                };
-            }
-            _notesIconResetTimer.Stop();
-            _notesIconResetTimer.Start();
-        }
+        SaveDesktopNoteCore(flushImmediately: false, showCheckIcon: true);
     }
 
     private void ApplyActiveNoteToUi(QuickNoteEntry entry, bool focusEditor)
     {
+        TrackDesktopActiveNote(entry);
         _pendingNotesContent = entry.Content;
         _hasUnsavedNoteEdits = false;
         if (_notesTextBox != null)
@@ -3477,7 +3353,7 @@ public partial class WidgetsWindow : Window
             NotesHistoryListPanel.Children.Add(new TextBlock
             {
                 Text = "暂无历史便签，点击右上角 + 新建一条",
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = MutedText,
                 Margin = new Thickness(6, 12, 6, 12),
                 HorizontalAlignment = HorizontalAlignment.Center
@@ -3492,7 +3368,7 @@ public partial class WidgetsWindow : Window
 
             var row = new Border
             {
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Padding = new Thickness(10, 8, 8, 8),
                 Margin = new Thickness(0, 0, 0, 5),
                 Background = isActive ? NotesRowActiveBg : NotesRowIdleBg,
@@ -3509,7 +3385,7 @@ public partial class WidgetsWindow : Window
                 MinWidth = 22,
                 Height = 22,
                 Padding = new Thickness(4, 0, 4, 0),
-                FontSize = 10.5,
+                FontSize = TaoTokens.TypeMicro,
                 VerticalAlignment = VerticalAlignment.Center,
                 ToolTip = "删除这条便签",
                 Opacity = 0.0,
@@ -3520,6 +3396,7 @@ public partial class WidgetsWindow : Window
                 e.Handled = true;
                 if (string.IsNullOrWhiteSpace(note.Content))
                 {
+                    FlushPendingNotesBeforeSwitch();
                     _services.Notes.DeleteNote(note.Id);
                     RenderNotesHistoryList();
                 }
@@ -3527,6 +3404,7 @@ public partial class WidgetsWindow : Window
                 {
                     TaoMotion.ArmOrExecute(delBtn, "确认", () =>
                     {
+                        FlushPendingNotesBeforeSwitch();
                         _services.Notes.DeleteNote(note.Id);
                         RenderNotesHistoryList();
                     });
@@ -3540,7 +3418,7 @@ public partial class WidgetsWindow : Window
             info.Children.Add(new TextBlock
             {
                 Text = title,
-                FontSize = 12.5,
+                FontSize = TaoTokens.TypeBody,
                 FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Normal,
                 Foreground = PrimaryText,
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -3554,7 +3432,7 @@ public partial class WidgetsWindow : Window
             info.Children.Add(new TextBlock
             {
                 Text = isActive ? $"当前编辑 · {timeText} · {snippet}" : $"{timeText} · {snippet}",
-                FontSize = 10.5,
+                FontSize = TaoTokens.TypeMicro,
                 Foreground = isActive ? DropTargetLabelBrush : MutedText,
                 Margin = new Thickness(0, 2, 0, 0)
             });
@@ -3639,7 +3517,7 @@ public partial class WidgetsWindow : Window
     private void NotesHistorySettingsBtn_Click(object sender, RoutedEventArgs e)
     {
         TaoMotion.ClosePopup(NotesHistoryPopup, NotesHistorySurface, offsetY: 0.0);
-        _services.Shell.OpenSettings(SettingsTab.Widgets);
+        _services.Shell.OpenSettings(SettingsTab.Connections);
     }
 
     private async void NotesHistorySyncBtn_Click(object sender, RoutedEventArgs e)
@@ -3648,7 +3526,7 @@ public partial class WidgetsWindow : Window
         if (!_services.Config.Current.NotesSync.Enabled)
         {
             TaoMotion.ClosePopup(NotesHistoryPopup, NotesHistorySurface, offsetY: 0.0);
-            _services.Shell.OpenSettings(SettingsTab.Widgets);
+            _services.Shell.OpenSettings(SettingsTab.Connections);
             return;
         }
         TaoMotion.SpinOnce(NotesHistorySyncIcon);
@@ -3685,7 +3563,7 @@ public partial class WidgetsWindow : Window
             Background = Brushes.Transparent,
             Padding = new Thickness(4, 1, 4, 1),
             Cursor = Cursors.Hand,
-            Child = new TextBlock { Text = "Herdr ↗", FontSize = 10.5, Foreground = AccentBlue }
+            Child = new TextBlock { Text = "Herdr ↗", FontSize = TaoTokens.TypeMicro, Foreground = AccentBlue }
         };
         openHerdrHit.MouseLeftButtonUp += (_, e) =>
         {
@@ -3709,8 +3587,8 @@ public partial class WidgetsWindow : Window
         header.Children.Add(rightActions);
 
         var leftTitle = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        leftTitle.Children.Add(new TextBlock { Text = "AI 订阅额度", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText });
-        _herdrQuotaStatusText = new TextBlock { Text = "", FontSize = 10, Foreground = MutedText, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        leftTitle.Children.Add(new TextBlock { Text = "AI 订阅额度", FontSize = TaoTokens.TypeBody, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText });
+        _herdrQuotaStatusText = new TextBlock { Text = "", FontSize = TaoTokens.TypeMicro, Foreground = MutedText, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         leftTitle.Children.Add(_herdrQuotaStatusText);
         header.Children.Add(leftTitle);
 
@@ -3738,9 +3616,9 @@ public partial class WidgetsWindow : Window
             Background = Brushes.Transparent,
             Padding = new Thickness(4, 1, 4, 1),
             Cursor = Cursors.Hand,
-            Child = new TextBlock { Text = "配置 ↗", FontSize = 10.5, Foreground = AccentBlue }
+            Child = new TextBlock { Text = "配置 ↗", FontSize = TaoTokens.TypeMicro, Foreground = AccentBlue }
         };
-        cfgHit.MouseLeftButtonUp += (_, e) => { e.Handled = true; _services.Shell.OpenSettings(SettingsTab.Widgets); };
+        cfgHit.MouseLeftButtonUp += (_, e) => { e.Handled = true; _services.Shell.OpenSettings(SettingsTab.Connections); };
 
         var refreshBtn = new Button
         {
@@ -3757,8 +3635,8 @@ public partial class WidgetsWindow : Window
         header.Children.Add(rightActions);
 
         var leftTitle = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        leftTitle.Children.Add(new TextBlock { Text = "原生 AI 订阅额度", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText });
-        _nativeAiQuotaStatusText = new TextBlock { Text = "", FontSize = 10, Foreground = MutedText, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        leftTitle.Children.Add(new TextBlock { Text = "原生 AI 订阅额度", FontSize = TaoTokens.TypeBody, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText });
+        _nativeAiQuotaStatusText = new TextBlock { Text = "", FontSize = TaoTokens.TypeMicro, Foreground = MutedText, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         leftTitle.Children.Add(_nativeAiQuotaStatusText);
         header.Children.Add(leftTitle);
 
@@ -3786,9 +3664,9 @@ public partial class WidgetsWindow : Window
                 Cursor = Cursors.Hand,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = "点击“配置 ↗”勾选本机 CLI 或填入 API Key", FontSize = 11.5, Foreground = AccentBlue }
+                Child = new TextBlock { Text = "点击“配置 ↗”勾选本机 CLI 或填入 API Key", FontSize = TaoTokens.TypeCaption, Foreground = AccentBlue }
             };
-            hint.MouseLeftButtonUp += (_, e) => { e.Handled = true; _services.Shell.OpenSettings(SettingsTab.Widgets); };
+            hint.MouseLeftButtonUp += (_, e) => { e.Handled = true; _services.Shell.OpenSettings(SettingsTab.Connections); };
             _nativeAiQuotaGrid.Children.Add(hint);
             return;
         }
@@ -3821,7 +3699,7 @@ public partial class WidgetsWindow : Window
                 double outerPct = usedMode ? wOuter.UsedPercent : wOuter.RemainingPercent;
                 ringBox.Children.Add(new RingProgressControl { Width = 38, Height = 38, StrokeThickness = 3.0, Percentage = outerPct, AccentBrush = GetQuotaBrush(wOuter.UsedPercent) });
                 ringBox.Children.Add(new RingProgressControl { Width = 28, Height = 28, StrokeThickness = 2.6, Percentage = innerPct, AccentBrush = GetQuotaBrush(wInner.UsedPercent, isInner: true) });
-                var tb = new TextBlock { Text = $"{innerPct:0}", FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                var tb = new TextBlock { Text = $"{innerPct:0}", FontSize = TaoTokens.TypeNano, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
                 Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
                 ringBox.Children.Add(tb);
             }
@@ -3830,7 +3708,7 @@ public partial class WidgetsWindow : Window
                 var w0 = p.Windows[0];
                 double pct = usedMode ? w0.UsedPercent : w0.RemainingPercent;
                 ringBox.Children.Add(new RingProgressControl { Width = 38, Height = 38, StrokeThickness = 3.4, Percentage = pct, AccentBrush = GetQuotaBrush(w0.UsedPercent) });
-                var tb = new TextBlock { Text = $"{pct:0}", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                var tb = new TextBlock { Text = $"{pct:0}", FontSize = TaoTokens.TypeMicro, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
                 Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
                 ringBox.Children.Add(tb);
             }
@@ -3838,21 +3716,21 @@ public partial class WidgetsWindow : Window
             {
                 double pct = p.CreditRatio.HasValue ? p.CreditRatio.Value * 100.0 : 100.0;
                 ringBox.Children.Add(new RingProgressControl { Width = 38, Height = 38, StrokeThickness = 3.4, Percentage = pct, AccentBrush = SuccessMint });
-                var tb = new TextBlock { Text = p.BalanceText.Length > 5 ? "余额" : p.BalanceText, FontSize = 8.5, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                var tb = new TextBlock { Text = p.BalanceText.Length > 5 ? "余额" : p.BalanceText, FontSize = TaoTokens.TypeNano, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
                 Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
                 ringBox.Children.Add(tb);
             }
             else
             {
                 ringBox.Children.Add(new RingProgressControl { Width = 38, Height = 38, StrokeThickness = 3.2, Percentage = 0, AccentBrush = MutedText });
-                ringBox.Children.Add(new TextBlock { Text = p.HasCredential ? "…" : "--", FontSize = 9.5, Foreground = MutedText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+                ringBox.Children.Add(new TextBlock { Text = p.HasCredential ? "…" : "--", FontSize = TaoTokens.TypeNano, Foreground = MutedText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
             }
 
             col.Children.Add(ringBox);
             col.Children.Add(new TextBlock
             {
                 Text = p.ShortName,
-                FontSize = 10,
+                FontSize = TaoTokens.TypeMicro,
                 FontWeight = FontWeights.Medium,
                 Foreground = p.HasReadings ? SecondaryText : MutedText,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -3883,7 +3761,7 @@ public partial class WidgetsWindow : Window
                 Cursor = Cursors.Hand,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = "未检测到 Herdr · 点击前往 herdr.dev ↗", FontSize = 11.5, Foreground = AccentBlue }
+                Child = new TextBlock { Text = "未检测到 Herdr · 点击前往 herdr.dev ↗", FontSize = TaoTokens.TypeCaption, Foreground = AccentBlue }
             };
             installHit.MouseLeftButtonUp += (_, e) => { e.Handled = true; _services.Herdr.OpenHerdrWebsite(); };
             _herdrQuotaGrid.Children.Add(installHit);
@@ -3897,7 +3775,7 @@ public partial class WidgetsWindow : Window
             _herdrQuotaGrid.Children.Add(new TextBlock
             {
                 Text = "正在等待 Herdr 写入额度数据...",
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = MutedText,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
@@ -3925,7 +3803,7 @@ public partial class WidgetsWindow : Window
                 ringBox.Children.Add(new TextBlock
                 {
                     Text = "--",
-                    FontSize = 9.5,
+                    FontSize = TaoTokens.TypeNano,
                     Foreground = MutedText,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
@@ -3952,7 +3830,7 @@ public partial class WidgetsWindow : Window
                 var pctTb = new TextBlock
                 {
                     Text = $"{w5h.RemainingPercent:0}",
-                    FontSize = 9.5,
+                    FontSize = TaoTokens.TypeNano,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = PrimaryText,
                     HorizontalAlignment = HorizontalAlignment.Center,
@@ -3973,7 +3851,7 @@ public partial class WidgetsWindow : Window
                 var pctTb = new TextBlock
                 {
                     Text = $"{w0.RemainingPercent:0}",
-                    FontSize = 10,
+                    FontSize = TaoTokens.TypeMicro,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = PrimaryText,
                     HorizontalAlignment = HorizontalAlignment.Center,
@@ -4000,7 +3878,7 @@ public partial class WidgetsWindow : Window
             col.Children.Add(new TextBlock
             {
                 Text = shortName,
-                FontSize = 10,
+                FontSize = TaoTokens.TypeMicro,
                 FontWeight = FontWeights.Medium,
                 Foreground = p.HasValidWindows ? SecondaryText : MutedText,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -4009,7 +3887,7 @@ public partial class WidgetsWindow : Window
             col.Children.Add(new TextBlock
             {
                 Text = string.IsNullOrEmpty(resetHint) ? " " : resetHint,
-                FontSize = 8.5,
+                FontSize = TaoTokens.TypeNano,
                 Foreground = MutedText,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 1, 0, 0)
@@ -4065,14 +3943,14 @@ public partial class WidgetsWindow : Window
             Background = FreezeBrush(Color.FromArgb(0x18, 0x3D, 0x7F, 0xFF)),
             BorderBrush = FreezeBrush(Color.FromArgb(0x36, 0x3D, 0x7F, 0xFF)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
             Padding = new Thickness(6, 1, 6, 1),
             Margin = new Thickness(0, 0, 4, 0)
         };
         _herdrTokRateText = new TextBlock
         {
             Text = "0.0 t/s",
-            FontSize = 10,
+            FontSize = TaoTokens.TypeMicro,
             FontWeight = FontWeights.SemiBold,
             Foreground = MutedText
         };
@@ -4119,9 +3997,9 @@ public partial class WidgetsWindow : Window
 
         var leftStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         _herdrAgentsDot = new Ellipse { Width = 6.5, Height = 6.5, Fill = MutedText, Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
-        _herdrAgentsWorkingText = new TextBlock { Text = "全部待命", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
+        _herdrAgentsWorkingText = new TextBlock { Text = "全部待命", FontSize = TaoTokens.TypeBody, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText };
         Typography.SetNumeralAlignment(_herdrAgentsWorkingText, FontNumeralAlignment.Tabular);
-        _herdrAgentsTotalText = new TextBlock { Text = "", FontSize = 10, Foreground = MutedText, Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        _herdrAgentsTotalText = new TextBlock { Text = "", FontSize = TaoTokens.TypeMicro, Foreground = MutedText, Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         Typography.SetNumeralAlignment(_herdrAgentsTotalText, FontNumeralAlignment.Tabular);
         leftStack.Children.Add(_herdrAgentsDot);
         leftStack.Children.Add(_herdrAgentsWorkingText);
@@ -4202,7 +4080,7 @@ public partial class WidgetsWindow : Window
                 Background = Brushes.Transparent,
                 BorderBrush = Brushes.Transparent,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(5),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
                 Padding = new Thickness(isLargeWorkshop ? 5 : 4, isLargeWorkshop ? 1 : 0.5, isLargeWorkshop ? 5 : 4, isLargeWorkshop ? 1 : 0.5),
                 Margin = new Thickness(1, isLargeWorkshop ? 4 : 1, 1, 0),
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -4223,7 +4101,7 @@ public partial class WidgetsWindow : Window
                 separateNameText = new TextBlock
                 {
                     Text = shortLabel,
-                    FontSize = 10.5,
+                    FontSize = TaoTokens.TypeMicro,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = MutedText,
                     HorizontalAlignment = HorizontalAlignment.Center,
@@ -4293,12 +4171,12 @@ public partial class WidgetsWindow : Window
             Background = FreezeBrush(Color.FromArgb(0xD8, 0x16, 0x18, 0x20)),
             BorderBrush = FreezeBrush(Color.FromArgb(0x48, 0x3D, 0x7F, 0xFF)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(7),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
             Padding = new Thickness(9, 3, 9, 3),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             Cursor = Cursors.Hand,
-            Child = new TextBlock { Text = "安装 Herdr 开启实时协作 ↗", FontSize = 10.5, Foreground = DropTargetLabelBrush }
+            Child = new TextBlock { Text = "安装 Herdr 开启实时协作 ↗", FontSize = TaoTokens.TypeMicro, Foreground = DropTargetLabelBrush }
         };
         _stageInstallHintPill.MouseLeftButtonUp += (_, e) =>
         {
@@ -4714,8 +4592,8 @@ public partial class WidgetsWindow : Window
         header.Children.Add(refreshBtn);
 
         var titleStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        titleStack.Children.Add(new TextBlock { Text = "Token 消耗", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText });
-        _tokensScanHintText = new TextBlock { Text = "", FontSize = 10, Foreground = MutedText, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        titleStack.Children.Add(new TextBlock { Text = "Token 消耗", FontSize = TaoTokens.TypeBody, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText });
+        _tokensScanHintText = new TextBlock { Text = "", FontSize = TaoTokens.TypeMicro, Foreground = MutedText, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         titleStack.Children.Add(_tokensScanHintText);
         header.Children.Add(titleStack);
         Grid.SetRow(header, 0);
@@ -4758,13 +4636,13 @@ public partial class WidgetsWindow : Window
         var val = new TextBlock
         {
             Text = "0",
-            FontSize = 17,
+            FontSize = TaoTokens.TypeTitleL,
             FontWeight = FontWeights.SemiBold,
             Foreground = valueBrush
         };
         Typography.SetNumeralAlignment(val, FontNumeralAlignment.Tabular);
         sp.Children.Add(val);
-        sp.Children.Add(new TextBlock { Text = label, FontSize = 10, Foreground = MutedText, Margin = new Thickness(0, 1, 0, 0) });
+        sp.Children.Add(new TextBlock { Text = label, FontSize = TaoTokens.TypeMicro, Foreground = MutedText, Margin = new Thickness(0, 1, 0, 0) });
         parent.Children.Add(sp);
         return val;
     }
@@ -4805,7 +4683,7 @@ public partial class WidgetsWindow : Window
         var agents = snap.ByAgent.Where(a => a.TotalTokens > 0).Take(4).ToList();
         if (agents.Count == 0)
         {
-            _tokensLegendPanel.Children.Add(new TextBlock { Text = "暂无本地 AI 编程用量记录", FontSize = 10, Foreground = MutedText });
+            _tokensLegendPanel.Children.Add(new TextBlock { Text = "暂无本地 AI 编程用量记录", FontSize = TaoTokens.TypeMicro, Foreground = MutedText });
             return;
         }
 
@@ -4834,7 +4712,7 @@ public partial class WidgetsWindow : Window
             chip.Children.Add(new TextBlock
             {
                 Text = $"{ag.AgentName} {shareLabel}",
-                FontSize = 9.5,
+                FontSize = TaoTokens.TypeNano,
                 Foreground = SecondaryText
             });
             _tokensLegendPanel.Children.Add(chip);
@@ -4865,7 +4743,7 @@ public partial class WidgetsWindow : Window
 
         var pillContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         _magicCreatorAgentIcon = new AgentBrandIcon { Provider = MagicProvider.Agy, IconSize = 14, Margin = new Thickness(0, 0, 5, 0) };
-        _magicCreatorAgentLabel = new TextBlock { Text = "自动", FontSize = 11, FontWeight = FontWeights.Medium, Foreground = CardPrimaryText, VerticalAlignment = VerticalAlignment.Center };
+        _magicCreatorAgentLabel = new TextBlock { Text = "自动", FontSize = TaoTokens.TypeCaption, FontWeight = FontWeights.Medium, Foreground = CardPrimaryText, VerticalAlignment = VerticalAlignment.Center };
         var chevron = new MorphIcon { IconName = "ChevronDown", IconSize = 10, Foreground = MutedText, Margin = new Thickness(4, 0, 0, 0) };
         pillContent.Children.Add(_magicCreatorAgentIcon);
         pillContent.Children.Add(_magicCreatorAgentLabel);
@@ -4891,7 +4769,7 @@ public partial class WidgetsWindow : Window
 
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         titleRow.Children.Add(new MorphIcon { IconName = "Sparkles", IconSize = 13.5, Foreground = AccentBlue, Margin = new Thickness(0, 0, 6, 0) });
-        titleRow.Children.Add(new TextBlock { Text = "魔法面板", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText, VerticalAlignment = VerticalAlignment.Center });
+        titleRow.Children.Add(new TextBlock { Text = "魔法面板", FontSize = TaoTokens.TypeBody, FontWeight = FontWeights.SemiBold, Foreground = CardPrimaryText, VerticalAlignment = VerticalAlignment.Center });
         header.Children.Add(titleRow);
 
         Grid.SetRow(header, 0);
@@ -4903,7 +4781,7 @@ public partial class WidgetsWindow : Window
             Background = FreezeBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)),
             BorderBrush = FreezeBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
             Padding = new Thickness(9, 6, 9, 6),
             Margin = new Thickness(0, 0, 0, 7)
         };
@@ -4912,7 +4790,7 @@ public partial class WidgetsWindow : Window
         _magicCreatorPlaceholder = new TextBlock
         {
             Text = "输入指令生成组件，或拖入图片生成3D视差壁纸…",
-            FontSize = 12,
+            FontSize = TaoTokens.TypeBody,
             Foreground = MutedText,
             IsHitTestVisible = false,
             VerticalAlignment = VerticalAlignment.Top,
@@ -4930,7 +4808,7 @@ public partial class WidgetsWindow : Window
             BorderThickness = new Thickness(0),
             Foreground = PrimaryText,
             CaretBrush = AccentBlue,
-            FontSize = 12,
+            FontSize = TaoTokens.TypeBody,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             IsEnabled = !_isMagicCreatorCasting
         };
@@ -4982,7 +4860,7 @@ public partial class WidgetsWindow : Window
             {
                 Content = chipLabel,
                 Style = (Style)FindResource("MagicSubtleButtonStyle"),
-                FontSize = 10.5,
+                FontSize = TaoTokens.TypeMicro,
                 Padding = new Thickness(8, 3, 8, 3),
                 Margin = new Thickness(0, 0, 6, 0)
             };
@@ -5004,7 +4882,7 @@ public partial class WidgetsWindow : Window
 
         var castContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         castContent.Children.Add(new MorphIcon { IconName = "Sparkles", IconSize = 11.5, Foreground = PrimaryText, Margin = new Thickness(0, 0, 5, 0) });
-        castContent.Children.Add(new TextBlock { Text = "生成", FontSize = 11.5, FontWeight = FontWeights.SemiBold });
+        castContent.Children.Add(new TextBlock { Text = "生成", FontSize = TaoTokens.TypeCaption, FontWeight = FontWeights.SemiBold });
 
         _magicCreatorCastBtn = new Button
         {
@@ -5028,7 +4906,7 @@ public partial class WidgetsWindow : Window
             Style = (Style)FindResource("TaoDangerButtonStyle"),
             Padding = new Thickness(10, 3, 10, 3),
             Margin = new Thickness(8, 0, 0, 0),
-            FontSize = 11,
+            FontSize = TaoTokens.TypeCaption,
             Content = "取消"
         };
         cancelCastBtn.Click += (_, e) =>
@@ -5042,7 +4920,7 @@ public partial class WidgetsWindow : Window
         _magicCreatorElapsedText = new TextBlock
         {
             Text = "0.0s",
-            FontSize = 11,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = MutedText,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(8, 0, 0, 0)
@@ -5054,7 +4932,7 @@ public partial class WidgetsWindow : Window
         _magicCreatorStatusText = new TextBlock
         {
             Text = "正在生成…",
-            FontSize = 11.5,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = DropTargetLabelBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
@@ -5069,7 +4947,7 @@ public partial class WidgetsWindow : Window
         _magicCreatorNetAuthText = new TextBlock
         {
             Text = "需要联网权限",
-            FontSize = 11,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = WarnAmber,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
@@ -5083,7 +4961,7 @@ public partial class WidgetsWindow : Window
         {
             Content = "放弃",
             Style = (Style)FindResource("MagicSubtleButtonStyle"),
-            FontSize = 11,
+            FontSize = TaoTokens.TypeCaption,
             Padding = new Thickness(9, 3, 9, 3),
             Margin = new Thickness(0, 0, 8, 0)
         };
@@ -5101,7 +4979,7 @@ public partial class WidgetsWindow : Window
         {
             Content = "允许并上屏",
             Style = (Style)FindResource("TaoPrimaryButtonStyle"),
-            FontSize = 11,
+            FontSize = TaoTokens.TypeCaption,
             Padding = new Thickness(10, 3, 10, 3)
         };
         approveNetBtn.Click += async (_, e) =>
@@ -5220,7 +5098,7 @@ public partial class WidgetsWindow : Window
             MagicCreatorAgentListPanel.Children.Add(new TextBlock
             {
                 Text = "正在检测本机 AI 引擎…",
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = MenuIconNeutralBrush,
                 Margin = new Thickness(6, 6, 6, 6)
             });
@@ -5233,7 +5111,7 @@ public partial class WidgetsWindow : Window
             var warn = new TextBlock
             {
                 Text = "未检测到可用的 AI 工具，请先安装任一引擎",
-                FontSize = 11,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = WarnAmber,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(6, 4, 6, 8)
@@ -5245,7 +5123,7 @@ public partial class WidgetsWindow : Window
                 Content = "前往安装指引",
                 Style = (Style)FindResource("TaoPrimaryButtonStyle"),
                 Padding = new Thickness(10, 4, 10, 4),
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 HorizontalAlignment = HorizontalAlignment.Stretch
             };
             openSetBtn.Click += (_, _) =>
@@ -5276,7 +5154,7 @@ public partial class WidgetsWindow : Window
     {
         var row = new Border
         {
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
             Padding = new Thickness(8, 6, 8, 6),
             Margin = new Thickness(0, 1, 0, 1),
             Background = isSelected ? FreezeBrush(Color.FromArgb(0x28, 0x3D, 0x7F, 0xFF)) : Brushes.Transparent,
@@ -5299,7 +5177,7 @@ public partial class WidgetsWindow : Window
         var subTb = new TextBlock
         {
             Text = sub,
-            FontSize = 10.5,
+            FontSize = TaoTokens.TypeMicro,
             Foreground = MutedText,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(6, 0, 0, 0)
@@ -5317,7 +5195,7 @@ public partial class WidgetsWindow : Window
         left.Children.Add(new TextBlock
         {
             Text = title,
-            FontSize = 12,
+            FontSize = TaoTokens.TypeBody,
             FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal,
             Foreground = PrimaryText,
             TextTrimming = TextTrimming.CharacterEllipsis
@@ -5567,7 +5445,6 @@ public partial class WidgetsWindow : Window
     private async Task CraftWallpaperFromDesktopCardAsync(string prompt)
     {
         _isMagicCreatorCasting = true;
-        _isWallpaperCrafting = true;
         _magicCreatorCts?.Dispose();
         _magicCreatorCts = new CancellationTokenSource();
         _magicCreatorWatch.Restart();
@@ -5579,6 +5456,10 @@ public partial class WidgetsWindow : Window
         {
             if (_magicCreatorStatusText != null) _magicCreatorStatusText.Text = p.Message;
         });
+
+        string? errorMsg = null;
+        string? successNotice = null;
+        bool successWarning = false;
 
         try
         {
@@ -5595,37 +5476,42 @@ public partial class WidgetsWindow : Window
 
             if (result.Ok && result.WallpaperId != null)
             {
-                _services.ParallaxWallpapers.Apply(result.WallpaperId);
                 _pendingWallpaperImagePath = null;
                 _magicCreatorPromptDraft = string.Empty;
                 if (_magicCreatorInputBox != null) _magicCreatorInputBox.Text = string.Empty;
-                ShowMagicCreatorBriefNotice("视差壁纸已生成并应用", isWarning: false);
-                SyncMagicCreatorFooterState();
+                if (result.Applied)
+                {
+                    successNotice = "视差壁纸已生成并应用";
+                }
+                else
+                {
+                    successNotice = "壁纸已生成并入库，但自动应用失败，请在壁纸中心手动应用";
+                    successWarning = true;
+                }
             }
-            else if (result.Cancelled)
+            else if (!result.Cancelled)
             {
-                SyncMagicCreatorFooterState();
-            }
-            else
-            {
-                SyncMagicCreatorFooterState(string.IsNullOrWhiteSpace(result.ErrorMessage) ? "壁纸生成失败，请重试" : result.ErrorMessage);
+                errorMsg = string.IsNullOrWhiteSpace(result.ErrorMessage) ? "壁纸生成失败，请重试" : result.ErrorMessage;
             }
         }
         catch (OperationCanceledException)
         {
-            SyncMagicCreatorFooterState();
         }
         catch (Exception ex)
         {
-            SyncMagicCreatorFooterState("壁纸生成出现异常");
+            errorMsg = TaoErrorText.Compose("壁纸生成出现异常", ex);
             if (_magicCreatorStatusText != null) _magicCreatorStatusText.ToolTip = ex.Message;
         }
         finally
         {
             _isMagicCreatorCasting = false;
-            _isWallpaperCrafting = false;
             _magicCreatorElapsedTimer?.Stop();
             _magicCreatorWatch.Stop();
+            SyncMagicCreatorFooterState(errorMsg);
+            if (!string.IsNullOrWhiteSpace(successNotice))
+            {
+                ShowMagicCreatorBriefNotice(successNotice, isWarning: successWarning);
+            }
         }
     }
 
@@ -5684,7 +5570,7 @@ public partial class WidgetsWindow : Window
 
         var progress = new Progress<MagicGenerationProgress>(p =>
         {
-            if (!_isMagicCreatorCasting || _magicCreatorStatusText == null) return;
+            if (!_isMagicCreatorCasting || _windowClosed || _magicCreatorStatusText == null) return;
             _magicCreatorStatusText.Text = p.Phase switch
             {
                 MagicPhase.DiscoveringApp => "检索本机应用…",
@@ -5704,6 +5590,12 @@ public partial class WidgetsWindow : Window
             _isMagicCreatorCasting = false;
             _magicCreatorElapsedTimer?.Stop();
             _magicCreatorWatch.Stop();
+            if (_windowClosed)
+            {
+                if (res.Outcome == MagicOutcome.Ok && res.Draft != null)
+                    _services.MagicWidgets.DiscardDraft(res.Draft.Ticket);
+                return;
+            }
 
             if (res.Outcome == MagicOutcome.Ok && res.Draft != null)
             {
@@ -5717,6 +5609,7 @@ public partial class WidgetsWindow : Window
                 else
                 {
                     await CommitAndRevealMagicDraftAsync(res.Draft);
+                    if (_windowClosed) return;
                 }
             }
             else if (res.Outcome == MagicOutcome.NeedsReaConsent && res.ReaConsent != null && !allowReaDeepAnalysis)
@@ -5738,20 +5631,24 @@ public partial class WidgetsWindow : Window
             _isMagicCreatorCasting = false;
             _magicCreatorElapsedTimer?.Stop();
             _magicCreatorWatch.Stop();
-            SyncMagicCreatorFooterState();
+            if (!_windowClosed) SyncMagicCreatorFooterState();
         }
         catch (Exception ex)
         {
             _isMagicCreatorCasting = false;
             _magicCreatorElapsedTimer?.Stop();
             _magicCreatorWatch.Stop();
-            SyncMagicCreatorFooterState("生成过程出现异常，请重试");
-            if (_magicCreatorStatusText != null) _magicCreatorStatusText.ToolTip = ex.Message;
+            if (!_windowClosed)
+            {
+                SyncMagicCreatorFooterState(TaoErrorText.Compose("生成过程出现异常，请重试", ex));
+                if (_magicCreatorStatusText != null) _magicCreatorStatusText.ToolTip = ex.Message;
+            }
         }
 
-        if (pendingReaConsent != null)
+        if (pendingReaConsent != null && !_windowClosed)
         {
             var choice = Magic.MagicReaConsentDialog.ShowPrompt(this, pendingReaConsent);
+            if (_windowClosed) return;
             if (choice == Magic.ReaConsentChoice.ProceedWithRea)
             {
                 await CastMagicFromDesktopCardCoreAsync(allowReaDeepAnalysis: true, allowSmtcOnlyFallback: false);
@@ -5805,6 +5702,7 @@ public partial class WidgetsWindow : Window
             draft.Ticket,
             EnableWidgetsIfDisabled: true,
             ApproveLoopbackGrants: true));
+        if (_windowClosed) return;
         if (commitRes.Outcome != MagicOutcome.Ok)
         {
             _pendingMagicReveal = null;
@@ -5844,6 +5742,7 @@ public partial class WidgetsWindow : Window
             }
             ShowMagicCreatorBriefNotice("已添加到 Dock", isWarning: false);
         }
+        if (commitRes.Outcome == MagicOutcome.Ok) OfferMagicPlacementUndo(draft.WidgetId);
     }
 
     /// <summary>
@@ -5930,7 +5829,6 @@ public partial class WidgetsWindow : Window
         System.Windows.Controls.Panel.SetZIndex(targetCard, 9000);
 
         var flightDur = TaoMotion.Duration(TaoDuration.Expressive);
-        var backEase = TaoMotion.SpringSoft;
 
         var animX = new DoubleAnimation(dx, 0.0, flightDur) { EasingFunction = easeOut };
         var animY = new DoubleAnimationUsingKeyFrames();
@@ -5938,11 +5836,9 @@ public partial class WidgetsWindow : Window
         animY.KeyFrames.Add(new EasingDoubleKeyFrame(dy * 0.35 - 24.0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(185)), easeOut));
         animY.KeyFrames.Add(new EasingDoubleKeyFrame(0.0, KeyTime.FromTimeSpan(flightDur), easeOut));
 
-        var animSx = new DoubleAnimation(0.22, 1.0, flightDur) { EasingFunction = backEase };
-        var animSy = new DoubleAnimation(0.22, 1.0, flightDur) { EasingFunction = backEase };
         var animOp = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = easeOut };
 
-        animSx.Completed += (_, _) =>
+        animX.Completed += (_, _) =>
         {
             // Release all temporary animation clocks so idle CPU/GPU = 0.00%
             targetCard.RenderTransform = null;
@@ -5976,8 +5872,7 @@ public partial class WidgetsWindow : Window
 
         transTf.BeginAnimation(TranslateTransform.XProperty, animX);
         transTf.BeginAnimation(TranslateTransform.YProperty, animY);
-        scaleTf.BeginAnimation(ScaleTransform.ScaleXProperty, animSx);
-        scaleTf.BeginAnimation(ScaleTransform.ScaleYProperty, animSy);
+        TaoMotion.SpringTo(targetCard, "magic-flight-scale", TaoMotion.SpringPanelPop, 0.22, 1.0, s => { scaleTf.ScaleX = s; scaleTf.ScaleY = s; });
         targetCard.BeginAnimation(OpacityProperty, animOp);
     }
 
@@ -6127,7 +6022,7 @@ public partial class WidgetsWindow : Window
         {
             if (_services.Config.Current.Widgets.Locked) return;
             if (e.OriginalSource is DependencyObject dep && IsInteractiveChild(dep)) return;
-            TaoMotion.CancelSnap(cardFrame);
+            CancelDragSnap(cardFrame);
             pointerDown = true;
             dragging = false;
             startMouse = e.GetPosition(DesktopCanvas);
@@ -6143,10 +6038,10 @@ public partial class WidgetsWindow : Window
                 pointerDown = false;
                 if (dragging)
                 {
+                    CancelDragLiftIfActive(cardFrame, animate: false);
                     dragging = false;
                     cardFrame.ReleaseMouseCapture();
                     if (snapPreview != null) { DesktopCanvas.Children.Remove(snapPreview); snapPreview = null; }
-                    System.Windows.Controls.Panel.SetZIndex(cardFrame, 0);
                 }
                 return;
             }
@@ -6157,8 +6052,6 @@ public partial class WidgetsWindow : Window
                 if (Math.Abs(cur.X - startMouse.X) <= 6 && Math.Abs(cur.Y - startMouse.Y) <= 6) return;
                 dragging = true;
                 cardFrame.CaptureMouse();
-                System.Windows.Controls.Panel.SetZIndex(cardFrame, 50);
-
                 snapPreview = new Border
                 {
                     Width = cardFrame.Width > 0 ? cardFrame.Width : cardW,
@@ -6171,12 +6064,14 @@ public partial class WidgetsWindow : Window
                 };
                 System.Windows.Controls.Panel.SetZIndex(snapPreview, 40);
                 DesktopCanvas.Children.Add(snapPreview);
+                BeginDragLift(cardFrame, startX, startY, 50, snapPreview, () => { pointerDown = false; dragging = false; snapPreview = null; });
             }
 
             double nextLeft = Math.Clamp(startX + (cur.X - startMouse.X), MarginLeft, ColToX(Math.Max(0, totalCols - card.SpanCols), u));
             double nextTop = Math.Clamp(startY + (cur.Y - startMouse.Y), MarginTop, RowToY(Math.Max(0, totalRows - card.SpanRows), u));
             Canvas.SetLeft(cardFrame, nextLeft);
             Canvas.SetTop(cardFrame, nextTop);
+            TrackDragLift(nextLeft, nextTop);
 
             if (snapPreview != null)
             {
@@ -6194,13 +6089,12 @@ public partial class WidgetsWindow : Window
             dragging = false;
             cardFrame.ReleaseMouseCapture();
             if (snapPreview != null) { DesktopCanvas.Children.Remove(snapPreview); snapPreview = null; }
-            System.Windows.Controls.Panel.SetZIndex(cardFrame, 0);
 
             double fromX = Canvas.GetLeft(cardFrame);
             double fromY = Canvas.GetTop(cardFrame);
             int snapCol = Math.Clamp((int)Math.Round((fromX - MarginLeft) / u), 0, Math.Max(0, totalCols - card.SpanCols));
             int snapRow = Math.Clamp((int)Math.Round((fromY - MarginTop) / u), 0, Math.Max(0, totalRows - card.SpanRows));
-            TaoMotion.SnapCanvasElement(cardFrame, fromX, fromY, ColToX(snapCol, u), RowToY(snapRow, u), fromScale: 1.02);
+            EndDragLiftSnap(cardFrame, fromX, fromY, ColToX(snapCol, u), RowToY(snapRow, u));
             // Keep right-aligned negative col if snapped near right edge!
             int persistedCol = snapCol >= totalCols - 20 ? (snapCol - totalCols) : snapCol;
             // Preserve live 240ms SnapCanvasElement node without full canvas teardown (R10)
@@ -6229,6 +6123,7 @@ public partial class WidgetsWindow : Window
         cardFrame.LostMouseCapture += (_, _) =>
         {
             if (!pointerDown && !dragging) return;
+            CancelDragLiftIfActive(cardFrame, animate: false);
             pointerDown = false;
             if (snapPreview != null)
             {
@@ -6245,7 +6140,7 @@ public partial class WidgetsWindow : Window
         };
     }
 
-    private static readonly Brush MenuIconNeutralBrush = FreezeBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush MenuIconNeutralBrush = TaoBrushes.TextStrong;
     private static readonly Brush MenuIconAccentBrush = FreezeBrush(Color.FromRgb(0x59, 0xA4, 0xFF));
     private static readonly Brush MenuIconDangerBrush = FreezeBrush(Color.FromRgb(0xFF, 0x85, 0x89));
 
@@ -6713,7 +6608,15 @@ public partial class WidgetsWindow : Window
         {
             Text = item.Name,
             Style = (Style)FindResource("TaoGlassTextBoxStyle"),
-            Margin = new Thickness(0, 10, 0, 14)
+            Margin = new Thickness(0, 10, 0, 6)
+        };
+        var errText = new TextBlock
+        {
+            FontSize = TaoTokens.TypeCaption,
+            Foreground = WarnAmber,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 10),
+            Visibility = Visibility.Collapsed
         };
 
         var okBtn = new Button { Content = "确定", Style = (Style)FindResource("TaoPrimaryButtonStyle"), Width = 78, Margin = new Thickness(8, 0, 0, 0) };
@@ -6722,8 +6625,20 @@ public partial class WidgetsWindow : Window
         okBtn.Click += (_, _) =>
         {
             string next = input.Text.Trim();
-            if (!string.IsNullOrEmpty(next) && next != item.Name)
-                _services.DesktopItems.RenameItem(item.FullPath, next);
+            if (string.IsNullOrEmpty(next))
+            {
+                errText.Text = "名称不能为空";
+                errText.Visibility = Visibility.Visible;
+                TaoMotion.ShakeHorizontal(input);
+                return;
+            }
+            if (next != item.Name && !_services.DesktopItems.TryRenameItem(item.FullPath, next, out string? err))
+            {
+                errText.Text = string.IsNullOrWhiteSpace(err) ? "重命名失败，请检查名称或文件占用" : err;
+                errText.Visibility = Visibility.Visible;
+                TaoMotion.ShakeHorizontal(input);
+                return;
+            }
             dlg.Close();
         };
         cancelBtn.Click += (_, _) => dlg.Close();
@@ -6738,8 +6653,9 @@ public partial class WidgetsWindow : Window
         btns.Children.Add(okBtn);
 
         var sp = new StackPanel();
-        sp.Children.Add(new TextBlock { Text = "重命名桌面项目", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
+        sp.Children.Add(new TextBlock { Text = "重命名桌面项目", FontSize = TaoTokens.TypeBodyL, FontWeight = FontWeights.SemiBold, Foreground = PrimaryText });
         sp.Children.Add(input);
+        sp.Children.Add(errText);
         sp.Children.Add(btns);
 
         var cfg = _services.Config.Current;
@@ -6779,6 +6695,7 @@ public partial class WidgetsWindow : Window
         };
         TaoMotion.ApplyHighContrastFallback(rootBorder);
         dlg.Content = rootBorder;
+        TaoMotion.EnableWindowExit(dlg, rootBorder);
 
         dlg.Loaded += (_, _) =>
         {
@@ -6802,6 +6719,7 @@ public partial class WidgetsWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && TryCancelActiveDrag()) { e.Handled = true; return; }
         if (e.Key == Key.F5 && !_isSearchOpen)
         {
             e.Handled = true;
@@ -6888,10 +6806,10 @@ public partial class WidgetsWindow : Window
         if (e.Key == Key.Enter && _searchMatches.Count > 0)
         {
             e.Handled = true;
-            string path = _searchMatches[0].FullPath;
-            CloseDesktopSearch();
-            _services.DesktopItems.OpenItem(path);
+            OpenSelectedSearchMatch();
         }
+        else if (e.Key == Key.Down) { e.Handled = true; MoveSearchSelection(1); }
+        else if (e.Key == Key.Up) { e.Handled = true; MoveSearchSelection(-1); }
         else if (e.Key == Key.Escape)
         {
             e.Handled = true;
@@ -6916,7 +6834,7 @@ public partial class WidgetsWindow : Window
             DesktopSearchResultsPanel.Children.Add(new TextBlock
             {
                 Text = "未找到匹配的桌面文件",
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 Foreground = MutedText,
                 Margin = new Thickness(8, 8, 8, 8)
             });
@@ -6928,7 +6846,7 @@ public partial class WidgetsWindow : Window
             var f = item;
             var row = new Border
             {
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Padding = new Thickness(8, 6, 8, 6),
                 Background = Brushes.Transparent,
                 Cursor = Cursors.Hand
@@ -6944,13 +6862,12 @@ public partial class WidgetsWindow : Window
             sp.Children.Add(new TextBlock
             {
                 Text = string.IsNullOrWhiteSpace(f.DisplayName) ? f.Name : f.DisplayName,
-                FontSize = 13,
+                FontSize = TaoTokens.TypeBodyL,
                 Foreground = PrimaryText,
                 VerticalAlignment = VerticalAlignment.Center
             });
             row.Child = sp;
-            row.MouseEnter += (_, _) => row.Background = TileHoverBg;
-            row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+            row.MouseEnter += (_, _) => SelectSearchIndex(DesktopSearchResultsPanel.Children.IndexOf(row));
             row.MouseLeftButtonUp += (_, e) =>
             {
                 e.Handled = true;
@@ -6959,6 +6876,8 @@ public partial class WidgetsWindow : Window
             };
             DesktopSearchResultsPanel.Children.Add(row);
         }
+        _searchSelectedIndex = 0;
+        ApplySearchRowHighlight();
     }
 
     // ==================== UTILITIES ====================

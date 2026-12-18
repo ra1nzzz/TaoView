@@ -6,9 +6,14 @@ namespace TaoView.Services;
 
 /// <summary>
 /// Concrete production composition root for TaoView v2 services.
+/// Uses a shared monotonic RuntimeScheduler and RuntimeActivityState to coalesce
+/// background timers and defer optional service creation off the startup critical path.
 /// </summary>
 public sealed class TaoViewServices : ITaoViewServices, IDisposable
 {
+    private readonly RuntimeScheduler _runtimeScheduler;
+    private readonly RuntimeActivityState _activityState;
+
     private readonly AppBarHelper _appBar;
     private readonly TaskbarHelper _taskbar;
     private readonly DesktopIconsToggle _desktopIcons;
@@ -30,7 +35,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     private readonly SystemMonitorService _systemMonitorService;
     private readonly TopBarStatusService _topBarStatusService;
     private readonly InputMethodService _inputMethodService;
-    private readonly WeatherService _weatherService;
+    private readonly Lazy<WeatherService> _weatherService;
     private readonly HerdrService _herdrService;
     private readonly CodingTokenUsageService _codingTokenUsageService;
     private readonly NativeAiQuotaService _nativeAiQuotaService;
@@ -47,10 +52,11 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     private readonly IconPackService _iconPackService;
     private readonly ExtensionBridgeService _extensionBridgeService;
     private readonly ShellCoordinator _shellCoordinator;
-    private readonly TrayIconService _trayIconService;
-    private readonly ParallaxWallpaperService _parallaxWallpaperService;
-    private readonly RealEsrganService _realEsrganService;
-    private readonly WallpaperCraftService _wallpaperCraftService;
+    private TrayIconService? _trayIconService;
+    private bool _started;
+    private readonly Lazy<ParallaxWallpaperService> _parallaxWallpaperService;
+    private readonly Lazy<RealEsrganService> _realEsrganService;
+    private readonly Lazy<WallpaperCraftService> _wallpaperCraftService;
 
     public IConfigService Config => _configService;
     public IWindowTrackerService Windows => _windowTrackerService;
@@ -60,7 +66,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     public ITopBarStatusService TopBarStatus => _topBarStatusService;
     public IInputMethodService InputMethods => _inputMethodService;
     public IGenieService Genie => _genieService;
-    public IWeatherService Weather => _weatherService;
+    public IWeatherService Weather => _weatherService.Value;
     public IHerdrService Herdr => _herdrService;
     public ICodingTokenUsageService CodingTokens => _codingTokenUsageService;
     public INativeAiQuotaService AiQuota => _nativeAiQuotaService;
@@ -76,13 +82,19 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
     public IIconPackService IconPacks => _iconPackService;
     public IExtensionBridgeService ExtensionBridge => _extensionBridgeService;
     public IShellCoordinator Shell => _shellCoordinator;
-    public IParallaxWallpaperService ParallaxWallpapers => _parallaxWallpaperService;
-    public IRealEsrganService RealEsrgan => _realEsrganService;
-    public IWallpaperCraftService WallpaperCraft => _wallpaperCraftService;
+    public IParallaxWallpaperService ParallaxWallpapers => _parallaxWallpaperService.Value;
+    public IRealEsrganService RealEsrgan => _realEsrganService.Value;
+    public IWallpaperCraftService WallpaperCraft => _wallpaperCraftService.Value;
 
     public TaoViewServices()
     {
+        _runtimeScheduler = new RuntimeScheduler();
+        _activityState = new RuntimeActivityState();
+
         _configService = new ConfigService();
+        _activityState.UpdateFromConfig(_configService.Current);
+        _configService.ConfigChanged += cfg => _activityState.UpdateFromConfig(cfg);
+
         _appBar = new AppBarHelper();
         _taskbar = new TaskbarHelper();
         _desktopIcons = new DesktopIconsToggle();
@@ -110,7 +122,8 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
             _capture,
             _winEvents,
             _windowEnumerator,
-            primaryProvider);
+            primaryProvider,
+            autoStart: false);
 
         _shellCoordinator = new ShellCoordinator(
             _configService,
@@ -122,10 +135,17 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
             _windowEnumerator,
             _genieService,
             _trayBridge,
-            _winEvents);
+            _winEvents,
+            _runtimeScheduler,
+            _activityState);
         shellRef = _shellCoordinator;
 
-        _systemTrayService = new SystemTrayService(_trayBridge, primaryProvider);
+        _systemTrayService = new SystemTrayService(
+            _trayBridge,
+            primaryProvider,
+            _configService,
+            _runtimeScheduler,
+            _activityState);
 
         _gitHubNotesSyncService = new GitHubNotesSyncService();
         _extensionManagerService = new ExtensionManagerService(_configService, _gitHubNotesSyncService);
@@ -163,7 +183,7 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
 
         _extensionBridgeService = new ExtensionBridgeService(
             _configService,
-            () => _shellCoordinator.GetStatus().IsFullscreenDetected,
+            () => _activityState.IsFullscreenForeground,
             extId =>
             {
                 var found = _extensionManagerService.Installed.FirstOrDefault(e =>
@@ -176,26 +196,38 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _configService.ConfigChanged += _ => _extensionBridgeService.BroadcastContextChanged();
         _iconPackService.ActivePackChanged += () => _extensionBridgeService.BroadcastContextChanged();
         _shellCoordinator.StatusChanged += _ => _extensionBridgeService.BroadcastContextChanged();
+
         _systemMonitorService = new SystemMonitorService(
             _configService,
             _metricsCollector,
             _windowEnumerator,
             capabilityLauncher,
-            () => _shellCoordinator.GetStatus().IsFullscreenDetected);
-        _topBarStatusService = new TopBarStatusService(_taskbar);
-        _inputMethodService = new InputMethodService(_winEvents);
-        _weatherService = new WeatherService();
-        _herdrService = new HerdrService(_configService);
-        _codingTokenUsageService = new CodingTokenUsageService(_configService);
-        _nativeAiQuotaService = new NativeAiQuotaService(_configService);
-        _agentStageService = new AgentStageService(_configService, _herdrService, _codingTokenUsageService);
+            () => _activityState.IsFullscreenForeground,
+            _runtimeScheduler,
+            _activityState);
+        _topBarStatusService = new TopBarStatusService(_taskbar, _configService, _runtimeScheduler, _activityState);
+        _inputMethodService = new InputMethodService(_winEvents, _runtimeScheduler);
+        _weatherService = new Lazy<WeatherService>(() => new WeatherService(), LazyThreadSafetyMode.ExecutionAndPublication);
+        _herdrService = new HerdrService(_configService, _runtimeScheduler, _activityState);
+        _codingTokenUsageService = new CodingTokenUsageService(_configService, _runtimeScheduler, _activityState);
+        _nativeAiQuotaService = new NativeAiQuotaService(_configService, _runtimeScheduler, _activityState);
+        _agentStageService = new AgentStageService(_configService, _herdrService, _codingTokenUsageService, _runtimeScheduler, _activityState);
         _hotkeyService = new HotkeyService(_configService, _shellCoordinator, _systemMonitorService);
         _notesService = new NotesService(_configService, _gitHubNotesSyncService);
         _agentCliService = new AgentCliService(_configService);
         _magicWidgetService = new MagicWidgetService(_configService, _shellCoordinator, _desktopItemsService, _agentCliService);
-        _parallaxWallpaperService = new ParallaxWallpaperService(_configService);
-        _realEsrganService = new RealEsrganService(_configService, _gitHubNotesSyncService);
-        _wallpaperCraftService = new WallpaperCraftService(_configService, _agentCliService, _parallaxWallpaperService, _realEsrganService);
+
+        _parallaxWallpaperService = new Lazy<ParallaxWallpaperService>(
+            () => new ParallaxWallpaperService(_configService), LazyThreadSafetyMode.ExecutionAndPublication);
+        _realEsrganService = new Lazy<RealEsrganService>(
+            () => new RealEsrganService(_configService, _gitHubNotesSyncService), LazyThreadSafetyMode.ExecutionAndPublication);
+        _wallpaperCraftService = new Lazy<WallpaperCraftService>(() =>
+        {
+            var svc = new WallpaperCraftService(_configService, _agentCliService, _parallaxWallpaperService.Value, _realEsrganService.Value);
+            svc.JobStateChanged += OnWallpaperCraftJobState;
+            return svc;
+        }, LazyThreadSafetyMode.ExecutionAndPublication);
+
         _localApiService = new LocalApiService(_configService, _magicWidgetService);
         _silentConsoleService = new SilentConsoleService(_configService);
         _updateService = new UpdateService(_configService);
@@ -203,20 +235,28 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _winEvents.ForegroundChanged += _ => _windowTrackerService.RefreshNow();
         _winEvents.WindowMinimizeStarting += _ => _windowTrackerService.RefreshNow();
         _winEvents.WindowMinimizeEnded += _ => _windowTrackerService.RefreshNow();
+    }
 
-        // Keep WinEventMonitor running for app lifetime (taskbar SW_HIDE guard + floating Start Menu + Genie)
-        _winEvents.Start();
-
-        _shellCoordinator.Initialize(this);
-        _trayIconService = new TrayIconService(_configService, _shellCoordinator, _updateService);
-        _wallpaperCraftService.JobStateChanged += OnWallpaperCraftJobState;
-
-        // One-shot post-startup working-set trim after WPF shaders & DirectWrite tables settle
-        _ = Task.Run(async () =>
+    public void Start()
+    {
+        if (_started) return;
+        _started = true;
+        try
         {
-            await Task.Delay(5000).ConfigureAwait(false);
-            MemoryCleaner.TrimCurrentProcessWorkingSetSafe();
-        });
+            // Stage 0: Establish tray escape hatch before touching native desktop state
+            _trayIconService = new TrayIconService(_configService, _shellCoordinator, _updateService);
+
+            // Stage 1: First interactive shell
+            _shellCoordinator.Initialize(this);
+            _winEvents.Start();
+            _genieService.Start();
+        }
+        catch
+        {
+            RestoreAllNativeStateSafe();
+            Dispose();
+            throw;
+        }
     }
 
     public void RestoreAllNativeStateSafe()
@@ -226,25 +266,28 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _shellCoordinator.RestoreAllNativeStateSafe();
     }
 
-
-    private void OnWallpaperCraftJobState(object? sender, TaoView.Services.Wallpaper.WallpaperCraftJobState state)
+    private void OnWallpaperCraftJobState(object? sender, WallpaperCraftJobState state)
     {
         switch (state.Status)
         {
-            case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Running:
+            case WallpaperCraftJobStatus.Running:
                 int pct = (int)Math.Round(state.Fraction * 100);
-                _trayIconService.SetToolTip($"TaoView — 壁纸生成中 {pct}%");
+                _trayIconService?.SetToolTip($"TaoView — 壁纸生成中 {pct}%");
                 break;
-            case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Completed:
-                _trayIconService.SetToolTip(null);
-                _trayIconService.ShowBalloon("TaoView 视差壁纸", "新壁纸已生成并应用，移动鼠标感受景深变化");
+            case WallpaperCraftJobStatus.Completed:
+                _trayIconService?.SetToolTip(null);
+                _trayIconService?.ShowBalloon(
+                    "TaoView 视差壁纸",
+                    state.Applied
+                        ? "新壁纸已生成并应用，移动鼠标感受景深变化"
+                        : "新壁纸已生成并入库，但自动应用未成功，请在壁纸中心手动应用");
                 break;
-            case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Failed:
-                _trayIconService.SetToolTip(null);
-                _trayIconService.ShowBalloon("TaoView 视差壁纸", $"壁纸生成未完成：{state.Message}");
+            case WallpaperCraftJobStatus.Failed:
+                _trayIconService?.SetToolTip(null);
+                _trayIconService?.ShowBalloon("TaoView 视差壁纸", $"壁纸生成未完成：{state.Message}");
                 break;
-            case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Cancelled:
-                _trayIconService.SetToolTip(null);
+            case WallpaperCraftJobStatus.Cancelled:
+                _trayIconService?.SetToolTip(null);
                 break;
         }
     }
@@ -261,7 +304,12 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _magicWidgetService.Dispose();
         _agentCliService.Dispose();
         _notesService.Dispose();
-        _trayIconService.Dispose();
+        _trayIconService?.Dispose();
+        _trayIconService = null;
+        if (_wallpaperCraftService.IsValueCreated)
+        {
+            _wallpaperCraftService.Value.JobStateChanged -= OnWallpaperCraftJobState;
+        }
         _agentStageService.Dispose();
         _herdrService.Dispose();
         _codingTokenUsageService.Dispose();
@@ -279,5 +327,6 @@ public sealed class TaoViewServices : ITaoViewServices, IDisposable
         _workerW.Dispose();
         _desktopLayer.Dispose();
         _appBar.Dispose();
+        _runtimeScheduler.Dispose();
     }
 }

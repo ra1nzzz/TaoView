@@ -15,10 +15,15 @@ inline constexpr UINT kCmdCheckUpdate = 4005;
 inline constexpr UINT kCmdExit = 4006;
 inline constexpr UINT kCmdToggleHideTaskbar = 4007;
 inline constexpr UINT kCmdTaskbarCreatedEvent = 4008;
+inline constexpr UINT kCmdExitNowSyncRestore = 4009;
+inline constexpr UINT kMsgUpdateCheckComplete = WM_APP + 101;
+
+using TrayPayloadCallback = void (*)(void* ctx, LPARAM lp);
 
 class TrayIconHost {
 public:
     bool Create(HINSTANCE hInst, TrayCommandCallback onCmd, void* ctx) noexcept;
+    void SetUpdateCompleteHandler(TrayPayloadCallback cb, void* ctx) noexcept;
     void Destroy() noexcept;
     HWND Hwnd() const noexcept { return m_hwnd; }
 
@@ -30,6 +35,8 @@ private:
     HWND m_hwnd = nullptr;
     TrayCommandCallback m_onCmd = nullptr;
     void* m_ctx = nullptr;
+    TrayPayloadCallback m_onUpdateComplete = nullptr;
+    void* m_updateCtx = nullptr;
     UINT m_msgTaskbarCreated = 0;
     bool m_added = false;
 };

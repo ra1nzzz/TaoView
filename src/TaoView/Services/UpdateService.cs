@@ -35,18 +35,38 @@ public sealed class UpdateService : IUpdateService, IDisposable
     private readonly string _updatesDir;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly System.Threading.Timer _autoTimer;
+    private readonly Func<int?, TimeSpan, HttpClient> _httpClientFactory;
 
     private UpdateStatusSnapshot _latest;
     private int? _preferredProxyPort;
     private bool _lastAutoCheckEnabled;
     private bool _disposed;
 
+    internal sealed record VerifiedInstallerReceipt(
+        string Version,
+        string TagName,
+        string AssetName,
+        string InstallerUrl,
+        string ChecksumsUrl,
+        string Sha256,
+        long FileSize,
+        DateTimeOffset VerifiedAtUtc);
+
     public UpdateStatusSnapshot Latest => _latest;
     public event Action<UpdateStatusSnapshot>? StatusChanged;
 
     public UpdateService(IConfigService config, bool enableBackgroundSchedule = true)
+        : this(config, enableBackgroundSchedule, null)
+    {
+    }
+
+    internal UpdateService(
+        IConfigService config,
+        bool enableBackgroundSchedule,
+        Func<int?, TimeSpan, HttpClient>? httpClientFactory)
     {
         _config = config;
+        _httpClientFactory = httpClientFactory ?? CreateHttpClient;
         _updatesDir = Path.Combine(config.DataDirectory, "updates");
         _latest = new UpdateStatusSnapshot(
             UpdateCheckState.Idle,
@@ -170,7 +190,7 @@ public sealed class UpdateService : IUpdateService, IDisposable
                     return _latest;
                 }
 
-                string existingPath = GetDownloadedInstallerPathIfPresent(release);
+                string existingPath = await GetVerifiedDownloadedInstallerPathIfPresentAsync(release, ct).ConfigureAwait(false);
                 bool alreadyDownloaded = !string.IsNullOrEmpty(existingPath);
                 var availSnap = new UpdateStatusSnapshot(
                     alreadyDownloaded ? UpdateCheckState.ReadyToInstall : UpdateCheckState.UpdateAvailable,
@@ -253,6 +273,17 @@ public sealed class UpdateService : IUpdateService, IDisposable
                 return err;
             }
 
+            if (string.IsNullOrWhiteSpace(release.ChecksumsUrl) || !IsTrustedDownloadUrl(release.ChecksumsUrl))
+            {
+                var err = new UpdateStatusSnapshot(
+                    UpdateCheckState.Error,
+                    AppVersionInfo.CurrentVersion,
+                    release,
+                    "当前版本缺少可信 SHA-256 校验清单，已拒绝下载未校验安装包");
+                PublishState(err);
+                return err;
+            }
+
             Directory.CreateDirectory(_updatesDir);
             string safeName = SanitizeFileName(release.InstallerAssetName, $"TaoView-Setup-{release.LatestVersion}-win-x64.exe");
             string finalPath = Path.Combine(_updatesDir, safeName);
@@ -266,7 +297,7 @@ public sealed class UpdateService : IUpdateService, IDisposable
                 0.0,
                 CheckedAtUtc: DateTimeOffset.UtcNow));
 
-            using var client = CreateHttpClient(_preferredProxyPort, TimeSpan.FromMinutes(5));
+            using var client = _httpClientFactory(_preferredProxyPort, TimeSpan.FromMinutes(5));
             using var resp = await client.GetAsync(release.InstallerDownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
@@ -312,37 +343,40 @@ public sealed class UpdateService : IUpdateService, IDisposable
                 }
             }
 
-            if (!string.IsNullOrWhiteSpace(release.ChecksumsUrl) && IsTrustedDownloadUrl(release.ChecksumsUrl))
+            PublishState(new UpdateStatusSnapshot(
+                UpdateCheckState.Downloading,
+                AppVersionInfo.CurrentVersion,
+                release,
+                "正在校验 SHA-256 完整性…",
+                0.99,
+                CheckedAtUtc: DateTimeOffset.UtcNow));
+
+            var (verifiedOk, verifiedHash, verifyErr) = await VerifyInstallerAgainstChecksumsAsync(partPath, safeName, release, client, ct).ConfigureAwait(false);
+            if (!verifiedOk || string.IsNullOrEmpty(verifiedHash))
             {
-                PublishState(new UpdateStatusSnapshot(
-                    UpdateCheckState.Downloading,
+                TryDeleteFileSafe(partPath);
+                var mismatch = new UpdateStatusSnapshot(
+                    UpdateCheckState.Error,
                     AppVersionInfo.CurrentVersion,
                     release,
-                    "正在校验 SHA-256 完整性…",
-                    0.99,
-                    CheckedAtUtc: DateTimeOffset.UtcNow));
-
-                string checksumBody = await client.GetStringAsync(release.ChecksumsUrl, ct).ConfigureAwait(false);
-                string? expectedHash = ExtractSha256ForAsset(checksumBody, safeName);
-                if (!string.IsNullOrEmpty(expectedHash))
-                {
-                    string actualHash = await ComputeFileSha256Async(partPath, ct).ConfigureAwait(false);
-                    if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
-                    {
-                        TryDeleteFileSafe(partPath);
-                        var mismatch = new UpdateStatusSnapshot(
-                            UpdateCheckState.Error,
-                            AppVersionInfo.CurrentVersion,
-                            release,
-                            "安装包 SHA-256 校验失败，已删除损坏文件");
-                        PublishState(mismatch);
-                        return mismatch;
-                    }
-                }
+                    verifyErr ?? "安装包 SHA-256 校验失败，已删除损坏文件");
+                PublishState(mismatch);
+                return mismatch;
             }
 
             File.Move(partPath, finalPath, overwrite: true);
             partPath = null;
+
+            long finalSize = new FileInfo(finalPath).Length;
+            WriteVerifiedReceipt(finalPath, new VerifiedInstallerReceipt(
+                release.LatestVersion,
+                release.TagName,
+                safeName,
+                release.InstallerDownloadUrl,
+                release.ChecksumsUrl!,
+                verifiedHash,
+                finalSize,
+                DateTimeOffset.UtcNow));
 
             var ready = new UpdateStatusSnapshot(
                 UpdateCheckState.ReadyToInstall,
@@ -379,6 +413,9 @@ public sealed class UpdateService : IUpdateService, IDisposable
 
     public bool LaunchDownloadedInstaller()
     {
+        if (_latest.State != UpdateCheckState.ReadyToInstall || _latest.LatestRelease is null)
+            return false;
+
         string? path = _latest.DownloadedInstallerPath;
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             return false;
@@ -390,6 +427,16 @@ public sealed class UpdateService : IUpdateService, IDisposable
             if (!fullPath.StartsWith(fullUpdatesDir, StringComparison.OrdinalIgnoreCase) ||
                 !fullPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             {
+                return false;
+            }
+
+            if (!VerifyCachedInstallerReceiptSync(fullPath, _latest.LatestRelease))
+            {
+                PublishState(new UpdateStatusSnapshot(
+                    UpdateCheckState.Error,
+                    AppVersionInfo.CurrentVersion,
+                    _latest.LatestRelease,
+                    "安装包完整性校验未通过或已被修改，已阻止安装"));
                 return false;
             }
 
@@ -644,7 +691,7 @@ public sealed class UpdateService : IUpdateService, IDisposable
     {
         try
         {
-            using var directClient = CreateHttpClient(_preferredProxyPort, TimeSpan.FromSeconds(8));
+            using var directClient = _httpClientFactory(_preferredProxyPort, TimeSpan.FromSeconds(8));
             using var resp = await directClient.GetAsync(apiUrl, ct).ConfigureAwait(false);
             string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             return new ApiFetchResult(resp.IsSuccessStatusCode, resp.StatusCode, body);
@@ -657,7 +704,7 @@ public sealed class UpdateService : IUpdateService, IDisposable
                 if (!IsLocalPortOpen(port)) continue;
                 try
                 {
-                    using var proxyClient = CreateHttpClient(port, TimeSpan.FromSeconds(6));
+                    using var proxyClient = _httpClientFactory(port, TimeSpan.FromSeconds(6));
                     using var resp = await proxyClient.GetAsync(apiUrl, ct).ConfigureAwait(false);
                     string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                     _preferredProxyPort = port;
@@ -712,22 +759,146 @@ public sealed class UpdateService : IUpdateService, IDisposable
         }
     }
 
-    private string GetDownloadedInstallerPathIfPresent(UpdateInfo release)
+    private async Task<(bool Ok, string? VerifiedSha256, string? Error)> VerifyInstallerAgainstChecksumsAsync(
+        string filePath,
+        string safeAssetName,
+        UpdateInfo release,
+        HttpClient client,
+        CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(release.InstallerAssetName)) return string.Empty;
-        string path = Path.Combine(_updatesDir, SanitizeFileName(release.InstallerAssetName, $"TaoView-Setup-{release.LatestVersion}-win-x64.exe"));
+        if (string.IsNullOrWhiteSpace(release.ChecksumsUrl) || !IsTrustedDownloadUrl(release.ChecksumsUrl))
+        {
+            return (false, null, "当前发布缺少可信 SHA256SUMS.txt 校验清单，已中止");
+        }
+
+        string checksumBody;
+        try
+        {
+            checksumBody = await client.GetStringAsync(release.ChecksumsUrl, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (false, null, $"获取 SHA-256 校验清单失败：{TrimErrorMessage(ex.Message)}");
+        }
+
+        string? expectedHash = ExtractSha256ForAsset(checksumBody, safeAssetName);
+        if (string.IsNullOrEmpty(expectedHash))
+        {
+            return (false, null, "校验清单中未找到当前安装包的 SHA-256 摘要，已中止");
+        }
+
+        string actualHash = await ComputeFileSha256Async(filePath, ct).ConfigureAwait(false);
+        if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+        {
+            return (false, null, "安装包 SHA-256 校验失败，已删除损坏文件");
+        }
+
+        return (true, actualHash.ToLowerInvariant(), null);
+    }
+
+    private async Task<string> GetVerifiedDownloadedInstallerPathIfPresentAsync(UpdateInfo release, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(release.InstallerAssetName) ||
+            string.IsNullOrWhiteSpace(release.ChecksumsUrl) ||
+            !IsTrustedDownloadUrl(release.ChecksumsUrl))
+        {
+            return string.Empty;
+        }
+
+        string safeName = SanitizeFileName(release.InstallerAssetName, $"TaoView-Setup-{release.LatestVersion}-win-x64.exe");
+        string path = Path.Combine(_updatesDir, safeName);
         if (!File.Exists(path)) return string.Empty;
+
         try
         {
             var fi = new FileInfo(path);
             if (release.InstallerSizeBytes > 0 && fi.Length != release.InstallerSizeBytes)
                 return string.Empty;
+
+            var receipt = ReadVerifiedReceipt(path);
+            if (!ReceiptMatchesRelease(receipt, release, safeName, fi.Length))
+                return string.Empty;
+
+            string actualHash = await ComputeFileSha256Async(path, ct).ConfigureAwait(false);
+            if (!string.Equals(actualHash, receipt!.Sha256, StringComparison.OrdinalIgnoreCase))
+                return string.Empty;
+
             return path;
         }
         catch
         {
             return string.Empty;
         }
+    }
+
+    private static bool VerifyCachedInstallerReceiptSync(string installerPath, UpdateInfo release)
+    {
+        if (string.IsNullOrWhiteSpace(release.ChecksumsUrl) || !IsTrustedDownloadUrl(release.ChecksumsUrl))
+            return false;
+        if (!File.Exists(installerPath)) return false;
+
+        string safeName = SanitizeFileName(release.InstallerAssetName, $"TaoView-Setup-{release.LatestVersion}-win-x64.exe");
+        var fi = new FileInfo(installerPath);
+        if (release.InstallerSizeBytes > 0 && fi.Length != release.InstallerSizeBytes)
+            return false;
+
+        var receipt = ReadVerifiedReceipt(installerPath);
+        if (!ReceiptMatchesRelease(receipt, release, safeName, fi.Length))
+            return false;
+
+        string actualHash = ComputeFileSha256Sync(installerPath);
+        return string.Equals(actualHash, receipt!.Sha256, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ReceiptMatchesRelease(VerifiedInstallerReceipt? receipt, UpdateInfo release, string safeName, long actualSize)
+    {
+        if (receipt is null) return false;
+        if (receipt.FileSize != actualSize) return false;
+        if (!string.Equals(receipt.Version, release.LatestVersion, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.Equals(receipt.TagName, release.TagName, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.Equals(receipt.AssetName, safeName, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.Equals(receipt.ChecksumsUrl, release.ChecksumsUrl, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.IsNullOrWhiteSpace(release.InstallerDownloadUrl) &&
+            !string.Equals(receipt.InstallerUrl, release.InstallerDownloadUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return receipt.Sha256.Length == 64 && IsHex64(receipt.Sha256);
+    }
+
+    private static VerifiedInstallerReceipt? ReadVerifiedReceipt(string installerPath)
+    {
+        string receiptPath = installerPath + ".verified.json";
+        if (!File.Exists(receiptPath)) return null;
+        try
+        {
+            string json = File.ReadAllText(receiptPath);
+            return JsonSerializer.Deserialize<VerifiedInstallerReceipt>(json);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void WriteVerifiedReceipt(string installerPath, VerifiedInstallerReceipt receipt)
+    {
+        string receiptPath = installerPath + ".verified.json";
+        string tmp = receiptPath + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(receipt));
+        File.Move(tmp, receiptPath, overwrite: true);
+    }
+
+    private static string ComputeFileSha256Sync(string filePath)
+    {
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: false);
+        using var sha = SHA256.Create();
+        byte[] hash = sha.ComputeHash(fs);
+        return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
     private static string SanitizeFileName(string? raw, string fallback)

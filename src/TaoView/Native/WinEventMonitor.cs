@@ -3,13 +3,16 @@ using System.Runtime.InteropServices;
 namespace TaoView.Native;
 
 /// <summary>
-/// Out-of-context WinEvent hook (zero DLL injection!) monitoring foreground switches,
-/// top-level window show events (for instant taskbar re-hide + Start Menu float positioning),
-/// and window minimize/restore events (for Genie animation).
+/// Out-of-context WinEvent hook (zero DLL injection) monitoring foreground switches,
+/// top-level window show/hide/destroy/title events, move-size completion,
+/// and window minimize/restore events.
 /// </summary>
 public sealed class WinEventMonitor : IWinEventMonitor
 {
+    private const uint EVENT_OBJECT_DESTROY = 0x8001;
     private const uint EVENT_OBJECT_SHOW = 0x8002;
+    private const uint EVENT_OBJECT_HIDE = 0x8003;
+    private const uint EVENT_OBJECT_NAMECHANGE = 0x800C;
 
     private delegate void WinEventDelegate(
         nint hWinEventHook,
@@ -20,11 +23,12 @@ public sealed class WinEventMonitor : IWinEventMonitor
         uint dwEventThread,
         uint dwmsEventTime);
 
-    private readonly WinEventDelegate _callback; // Pinned as instance field to prevent GC collection
+    private readonly WinEventDelegate _callback;
     private nint _foregroundHook;
     private nint _moveSizeHook;
     private nint _minimizeHook;
-    private nint _showHook;
+    private nint _lifecycleHook;
+    private nint _nameChangeHook;
     private bool _running;
 
     [DllImport("user32.dll")]
@@ -45,6 +49,10 @@ public sealed class WinEventMonitor : IWinEventMonitor
     public event Action<nint>? WindowMoveSizeEnded;
     public event Action<nint>? WindowMinimizeStarting;
     public event Action<nint>? WindowMinimizeEnded;
+
+    internal event Action<nint>? WindowHidden;
+    internal event Action<nint>? WindowDestroyed;
+    internal event Action<nint>? WindowTitleChanged;
 
     public WinEventMonitor()
     {
@@ -71,9 +79,14 @@ public sealed class WinEventMonitor : IWinEventMonitor
             Win32Constants.EVENT_SYSTEM_MINIMIZEEND,
             0, _callback, 0, 0, flags);
 
-        _showHook = SetWinEventHook(
-            EVENT_OBJECT_SHOW,
-            EVENT_OBJECT_SHOW,
+        _lifecycleHook = SetWinEventHook(
+            EVENT_OBJECT_DESTROY,
+            EVENT_OBJECT_HIDE,
+            0, _callback, 0, 0, flags);
+
+        _nameChangeHook = SetWinEventHook(
+            EVENT_OBJECT_NAMECHANGE,
+            EVENT_OBJECT_NAMECHANGE,
             0, _callback, 0, 0, flags);
 
         _running = true;
@@ -82,27 +95,19 @@ public sealed class WinEventMonitor : IWinEventMonitor
     public void Stop()
     {
         if (!_running) return;
-        if (_foregroundHook != 0)
-        {
-            UnhookWinEvent(_foregroundHook);
-            _foregroundHook = 0;
-        }
-        if (_moveSizeHook != 0)
-        {
-            UnhookWinEvent(_moveSizeHook);
-            _moveSizeHook = 0;
-        }
-        if (_minimizeHook != 0)
-        {
-            UnhookWinEvent(_minimizeHook);
-            _minimizeHook = 0;
-        }
-        if (_showHook != 0)
-        {
-            UnhookWinEvent(_showHook);
-            _showHook = 0;
-        }
+        UnhookSafe(ref _foregroundHook);
+        UnhookSafe(ref _moveSizeHook);
+        UnhookSafe(ref _minimizeHook);
+        UnhookSafe(ref _lifecycleHook);
+        UnhookSafe(ref _nameChangeHook);
         _running = false;
+    }
+
+    private static void UnhookSafe(ref nint hook)
+    {
+        if (hook == 0) return;
+        UnhookWinEvent(hook);
+        hook = 0;
     }
 
     private void OnWinEvent(
@@ -124,6 +129,15 @@ public sealed class WinEventMonitor : IWinEventMonitor
                 break;
             case EVENT_OBJECT_SHOW:
                 WindowShown?.Invoke(hwnd);
+                break;
+            case EVENT_OBJECT_HIDE:
+                WindowHidden?.Invoke(hwnd);
+                break;
+            case EVENT_OBJECT_DESTROY:
+                WindowDestroyed?.Invoke(hwnd);
+                break;
+            case EVENT_OBJECT_NAMECHANGE:
+                WindowTitleChanged?.Invoke(hwnd);
                 break;
             case Win32Constants.EVENT_SYSTEM_MOVESIZEEND:
                 WindowMoveSizeEnded?.Invoke(hwnd);

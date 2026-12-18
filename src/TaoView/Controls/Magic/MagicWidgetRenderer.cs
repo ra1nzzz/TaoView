@@ -278,7 +278,7 @@ public sealed class MagicWidgetRenderer
             Background = SubCardFill,
             BorderBrush = SubCardBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
             Padding = new Thickness(pad),
             Child = child
         };
@@ -358,7 +358,7 @@ public sealed class MagicWidgetRenderer
         sp.Children.Add(new TextBlock
         {
             Text = node.Text ?? string.Empty,
-            FontSize = 10.5,
+            FontSize = TaoTokens.TypeMicro,
             FontWeight = FontWeights.SemiBold,
             Foreground = Freeze(c),
             VerticalAlignment = VerticalAlignment.Center
@@ -369,7 +369,7 @@ public sealed class MagicWidgetRenderer
             Background = Freeze(Color.FromArgb(0x2E, c.R, c.G, c.B)),
             BorderBrush = Freeze(Color.FromArgb(0x55, c.R, c.G, c.B)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
             Padding = new Thickness(7, 2, 7, 2),
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Left,
@@ -392,7 +392,7 @@ public sealed class MagicWidgetRenderer
             sp.Children.Add(new TextBlock
             {
                 Text = label,
-                FontSize = 11,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = MutedBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
@@ -402,7 +402,7 @@ public sealed class MagicWidgetRenderer
         var valTb = new TextBlock
         {
             Text = valText,
-            FontSize = 23,
+            FontSize = TaoTokens.TypeHeadline,
             FontWeight = FontWeights.SemiBold,
             Foreground = ResolveToneBrush(node.Tone, accent),
             TextTrimming = TextTrimming.CharacterEllipsis
@@ -415,7 +415,7 @@ public sealed class MagicWidgetRenderer
             valRow.Children.Add(new TextBlock
             {
                 Text = node.Unit,
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = MutedBrush,
                 VerticalAlignment = VerticalAlignment.Bottom,
                 Margin = new Thickness(3, 0, 0, 3)
@@ -428,7 +428,7 @@ public sealed class MagicWidgetRenderer
             sp.Children.Add(new TextBlock
             {
                 Text = node.Subtext,
-                FontSize = 10.5,
+                FontSize = TaoTokens.TypeMicro,
                 Foreground = MutedBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(0, 1, 0, 0)
@@ -453,7 +453,7 @@ public sealed class MagicWidgetRenderer
             var fill = new Border
             {
                 Background = ResolveToneBrush(node.Tone, accent),
-                CornerRadius = new CornerRadius(3)
+                CornerRadius = new CornerRadius(TaoTokens.RadiusSm)
             };
             Grid.SetColumn(fill, 0);
             barGrid.Children.Add(fill);
@@ -462,7 +462,7 @@ public sealed class MagicWidgetRenderer
         return new Border
         {
             Height = 6,
-            CornerRadius = new CornerRadius(3),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusSm),
             Background = TrackFill,
             ClipToBounds = true,
             Child = barGrid
@@ -518,7 +518,7 @@ public sealed class MagicWidgetRenderer
                 center.Children.Add(new TextBlock
                 {
                     Text = node.Subtext,
-                    FontSize = 9.5,
+                    FontSize = TaoTokens.TypeNano,
                     Foreground = MutedBrush,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     Margin = new Thickness(0, 1, 0, 0)
@@ -564,7 +564,7 @@ public sealed class MagicWidgetRenderer
             sp.Children.Add(new TextBlock
             {
                 Text = node.Text,
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 VerticalAlignment = VerticalAlignment.Center
             });
         }
@@ -652,7 +652,7 @@ public sealed class MagicWidgetRenderer
         dp.Children.Add(new TextBlock
         {
             Text = node.Text ?? string.Empty,
-            FontSize = 12.5,
+            FontSize = TaoTokens.TypeBody,
             Foreground = PrimaryBrush,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -674,7 +674,7 @@ public sealed class MagicWidgetRenderer
         var placeholder = new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(node.Placeholder) ? "输入内容..." : node.Placeholder,
-            FontSize = 12,
+            FontSize = TaoTokens.TypeBody,
             Foreground = MutedBrush,
             IsHitTestVisible = false,
             VerticalAlignment = VerticalAlignment.Center,
@@ -687,7 +687,7 @@ public sealed class MagicWidgetRenderer
             Style = TryFindStyle("TaoGlassTextBoxStyle"),
             Text = initialText,
             MaxLength = Math.Clamp(node.MaxLength > 0 ? node.MaxLength : 120, 1, 256),
-            FontSize = 12,
+            FontSize = TaoTokens.TypeBody,
             Height = 28,
             Padding = new Thickness(8, 3, 8, 3),
             VerticalContentAlignment = VerticalAlignment.Center
@@ -816,7 +816,7 @@ public sealed class MagicWidgetRenderer
             root.Children.Add(new TextBlock
             {
                 Text = string.IsNullOrWhiteSpace(node.Placeholder) ? (isChecklist ? "暂无事项" : "暂无记录") : node.Placeholder,
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = MutedBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 10, 0, 10)
@@ -840,7 +840,7 @@ public sealed class MagicWidgetRenderer
             var r = rows[i];
             var rowBorder = new Border
             {
-                CornerRadius = new CornerRadius(7),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Padding = new Thickness(6, 4, 4, 4),
                 Margin = new Thickness(0, 0, 0, 2),
                 Background = Brushes.Transparent
@@ -877,7 +877,7 @@ public sealed class MagicWidgetRenderer
                 var rt = new TextBlock
                 {
                     Text = r.RightText,
-                    FontSize = 11,
+                    FontSize = TaoTokens.TypeCaption,
                     Foreground = MutedBrush,
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(6, 0, 2, 0)
@@ -912,7 +912,7 @@ public sealed class MagicWidgetRenderer
             var textBlock = new TextBlock
             {
                 Text = r.Text ?? string.Empty,
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 Foreground = isChecklist && r.Checked ? MutedBrush : PrimaryBrush,
                 TextDecorations = isChecklist && r.Checked ? TextDecorations.Strikethrough : null,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -981,7 +981,7 @@ public sealed class MagicWidgetRenderer
             var pageLabel = new TextBlock
             {
                 Text = $"{currentPage + 1}/{totalPages}",
-                FontSize = 10.5,
+                FontSize = TaoTokens.TypeMicro,
                 Foreground = MutedBrush,
                 Margin = new Thickness(6, 0, 6, 0),
                 VerticalAlignment = VerticalAlignment.Center

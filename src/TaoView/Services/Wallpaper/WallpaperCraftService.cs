@@ -19,7 +19,8 @@ public sealed record WallpaperCraftJobState(
     WallpaperCraftStage Stage,
     string Message,
     double Fraction,
-    string? WallpaperId);
+    string? WallpaperId,
+    bool Applied = false);
 
 public interface IWallpaperCraftService
 {
@@ -77,9 +78,9 @@ public sealed class WallpaperCraftService : IWallpaperCraftService
         try { _activeCts?.Cancel(); } catch { }
     }
 
-    private void RaiseState(WallpaperCraftJobStatus status, WallpaperCraftStage stage, string message, double fraction, string? wallpaperId)
+    private void RaiseState(WallpaperCraftJobStatus status, WallpaperCraftStage stage, string message, double fraction, string? wallpaperId, bool applied = false)
     {
-        var state = new WallpaperCraftJobState(status, stage, message, fraction, wallpaperId);
+        var state = new WallpaperCraftJobState(status, stage, message, fraction, wallpaperId, applied);
         lock (_stateLock) _lastState = state;
         try { JobStateChanged?.Invoke(this, state); } catch { }
     }
@@ -269,12 +270,12 @@ public sealed class WallpaperCraftService : IWallpaperCraftService
             }
 
             success = true;
-            progress?.Report(new WallpaperCraftProgress(WallpaperCraftStage.Completed, "视差壁纸已就绪", 1.0));
-            RaiseState(WallpaperCraftJobStatus.Completed, WallpaperCraftStage.Completed, "视差壁纸已就绪", 1.0, info.Id);
-            // Fire-and-forget contract: the pipeline applies the result itself so the user
-            // never has to wait around or confirm anything.
-            try { _library.Apply(info.Id); } catch { }
-            return new WallpaperCraftResult(true, info.Id, null);
+            bool applied = false;
+            try { applied = _library.Apply(info.Id); } catch { applied = false; }
+            string doneMsg = applied ? "视差壁纸已生成并应用" : "视差壁纸已生成并入库（自动应用未成功）";
+            progress?.Report(new WallpaperCraftProgress(WallpaperCraftStage.Completed, doneMsg, 1.0));
+            RaiseState(WallpaperCraftJobStatus.Completed, WallpaperCraftStage.Completed, doneMsg, 1.0, info.Id, applied);
+            return new WallpaperCraftResult(true, info.Id, null, Cancelled: false, Applied: applied);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested || (_activeCts?.IsCancellationRequested ?? false))
         {

@@ -190,7 +190,8 @@ public sealed record WallpaperCraftResult(
     bool Ok,
     string? WallpaperId,
     string? ErrorMessage,
-    bool Cancelled = false);
+    bool Cancelled = false,
+    bool Applied = false);
 
 /// <summary>Image file extensions accepted for drag-in / picker wallpaper crafting.</summary>
 public static class ParallaxImageInput

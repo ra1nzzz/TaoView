@@ -63,8 +63,12 @@ jobs:
         if: env.USE_NATIVE == 'true'
         shell: pwsh
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-native.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-native.ps1 -Version $env:VERSION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actualVer = (Get-Item publish\TaoView-Native\TaoView.exe).VersionInfo.FileVersion
+          if ($actualVer -ne $env:ASM_VER) {
+            throw "Native FileVersion mismatch: expected $($env:ASM_VER), got $actualVer"
+          }
           New-Item -ItemType Directory -Path release, publish\TaoView-Native-Package -Force | Out-Null
           Copy-Item publish\TaoView-Native\TaoView.exe publish\TaoView-Native-Package\TaoView.exe -Force
           $portableZip = Join-Path (Get-Location) "release\TaoView-$($env:VERSION)-win-x64-portable.zip"
@@ -105,11 +109,29 @@ jobs:
 
           $root = (Get-Location).Path
           $pkgRel = ($env:USE_NATIVE -eq 'true') ? 'publish\TaoView-Native-Package' : 'publish\TaoView-SelfContained'
-          $pubSc = (Join-Path $root $pkgRel) -replace '\\', '/'
+          $pkgFull = Join-Path $root $pkgRel
+          $manifestFile = Join-Path $pkgFull 'install-manifest.txt'
+          if (Test-Path $manifestFile) { Remove-Item $manifestFile -Force }
+          $manifestLines = New-Object System.Collections.Generic.List[string]
+          Get-ChildItem -Path $pkgFull -Recurse -File | Sort-Object FullName | ForEach-Object {
+            $rel = $_.FullName.Substring($pkgFull.Length + 1).Replace('/', '\')
+            if ($rel -notin @('install-manifest.txt', 'Uninstall.exe', 'portable.flag') -and -not $rel.StartsWith('data\', [System.StringComparison]::OrdinalIgnoreCase)) {
+              $manifestLines.Add("F:$rel")
+            }
+          }
+          Get-ChildItem -Path $pkgFull -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending | ForEach-Object {
+            $rel = $_.FullName.Substring($pkgFull.Length + 1).Replace('/', '\')
+            if ($rel -ne 'data' -and -not $rel.StartsWith('data\', [System.StringComparison]::OrdinalIgnoreCase)) {
+              $manifestLines.Add("D:$rel")
+            }
+          }
+          [System.IO.File]::WriteAllLines($manifestFile, $manifestLines, (New-Object System.Text.UTF8Encoding($false)))
+
+          $pubSc = $pkgFull -replace '\\', '/'
           $icon = (Join-Path $root 'src\TaoView\Assets\branding\taoview.ico') -replace '\\', '/'
           $setupOut = (Join-Path $root "release\TaoView-Setup-$($env:VERSION)-win-x64.exe") -replace '\\', '/'
 
-          & $makensis /V2 "/DAPP_VERSION=$($env:VERSION)" "/DPUBLISH_DIR=$pubSc" "/DICON_FILE=$icon" "/DOUT_FILE=$setupOut" installer\TaoView.nsi
+          & $makensis /V2 "/DAPP_VERSION=$($env:VERSION)" "/DAPP_NUM_VERSION=$($env:ASM_VER)" "/DPUBLISH_DIR=$pubSc" "/DICON_FILE=$icon" "/DOUT_FILE=$setupOut" installer\TaoView.nsi
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $setupOut)) {
             throw "NSIS installer build failed (exit $LASTEXITCODE)."
           }

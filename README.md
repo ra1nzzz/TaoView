@@ -5,11 +5,11 @@
 - 公开发布仓库与安装包下载：[ra1nzzz/TaoView-RC Releases](https://github.com/ra1nzzz/TaoView-RC/releases)
 - 作者：**弈韬** · [GitHub](https://github.com/ra1nzzz) · [X (@yitaoreal)](https://x.com/yitaoreal) · [ytaiv.com](https://ytaiv.com)
 
-## 核心特性（v2.4.17）
+## 核心特性（v2.6.1）
 
 1. **双主题光学桌面材质（MagicTheme & LiquidGlass）**：
    - **MagicTheme（默认）**：中性深炭磨砂玻璃与单点 `#3D7FFF` 流光高亮；
-   - **LiquidGlass**：原生 WPF 移植 **Glissé** 超椭圆（Squircle）有符号距离场、对角方向高光（`facing = |nx + ny|`）与微距色散边缘，全面覆盖桌面小组件、顶栏、Dock 胶囊、设置中心、魔法面板、右键菜单与弹窗，支持设置中心免重启实时热切换。
+   - **LiquidGlass**：原生 WPF 移植 **Glissé** 超椭圆（Squircle）有符号距离场、对角方向高光（`facing = |nx + ny|`）与微距色散边缘，并叠加 `ps_3_0` 真背景折射着色器、光标跟随高光弹簧与 `smin` 液态指示胶囊；全面覆盖桌面小组件、顶栏、Dock 胶囊、设置中心、魔法面板、右键菜单与弹窗，支持设置中心免重启实时热切换（详见 `docs/LIQUID_GLASS.md`）。
 2. **顶栏（TopBar）**：通过 `SHAppBarMessage` 预留顶部工作区（最大化窗口不被遮挡），集成品牌中枢、当前窗口标题、输入法状态、系统指标、网络、蓝牙、音量与农历日历。
 3. **悬浮 Dock & 托盘桥接**：Squircle 图标合成、悬停余弦波浪放大、回收站一键清空与计数确认、智能防遮挡隐藏、原生开始菜单悬浮定位与系统托盘溢出桥接。
 4. **开放微栅格桌面 & 跨页收纳卡**：支持自由微栅格拖拽、单行 `+` 智能省略号与 Hover 前置展开完整文件名、`Ctrl + Alt + ←/→` 翻页、桌面即输即搜与拖入磁吸收纳。

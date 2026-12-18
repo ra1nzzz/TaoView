@@ -3,7 +3,8 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_VERSION="${1:-2.3.0}"
+DEFAULT_VERSION="$(grep -oE '<Version>[^<]+</Version>' "$REPO_DIR/src/TaoView/TaoView.csproj" | head -n1 | sed -E 's/<[^>]+>//g' || echo '2.6.1')"
+APP_VERSION="${1:-${DEFAULT_VERSION:-2.6.1}}"
 PUBLISH_DIR="$REPO_DIR/publish/TaoView-SelfContained"
 RELEASE_DIR="$REPO_DIR/release"
 OUT_FILE="$RELEASE_DIR/TaoView-Setup-${APP_VERSION}-win-x64.exe"
@@ -37,14 +38,52 @@ fi
 echo "[1.5/3] Stripping debug symbols, XML docs & unused WinForms WebView2 wrapper..."
 find "$PUBLISH_DIR" -maxdepth 3 \( -name "*.pdb" -o -name "*.xml" -o -name "Microsoft.Web.WebView2.WinForms.dll" \) -delete
 
+echo "[1.6/3] Generating install-manifest.txt for safe uninstallation..."
+python3 - "$PUBLISH_DIR" << 'PYEOF'
+import os, sys
+
+pub_dir = sys.argv[1]
+manifest_path = os.path.join(pub_dir, "install-manifest.txt")
+files = []
+dirs = []
+for root, dirnames, filenames in os.walk(pub_dir):
+    rel_root = os.path.relpath(root, pub_dir)
+    if rel_root == ".":
+        rel_root = ""
+    for fn in sorted(filenames):
+        if fn.lower() in ("install-manifest.txt", "uninstall.exe", "portable.flag"):
+            continue
+        rel = os.path.join(rel_root, fn) if rel_root else fn
+        win_rel = rel.replace("/", "\\")
+        if win_rel.lower().startswith("data\\"):
+            continue
+        files.append("F:" + win_rel)
+    for dn in sorted(dirnames):
+        rel = os.path.join(rel_root, dn) if rel_root else dn
+        win_rel = rel.replace("/", "\\")
+        if win_rel.lower() == "data" or win_rel.lower().startswith("data\\"):
+            continue
+        dirs.append((win_rel.count("\\"), "D:" + win_rel))
+
+dirs.sort(key=lambda item: (-item[0], item[1]))
+with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
+    for line in files:
+        f.write(line + "\n")
+    for _, dline in dirs:
+        f.write(dline + "\n")
+PYEOF
+
 if [[ ! -f "$ICON_FILE" ]]; then
   echo "ERROR: Installer icon file not found: $ICON_FILE" >&2
   exit 1
 fi
 
+APP_NUM_VERSION="$(echo "$APP_VERSION" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*$/\1.0/')"
+
 echo "[2/3] Compiling NSIS setup installer -> $OUT_FILE..."
 makensis -V2 \
   -DAPP_VERSION="$APP_VERSION" \
+  -DAPP_NUM_VERSION="$APP_NUM_VERSION" \
   -DPUBLISH_DIR="$PUBLISH_DIR" \
   -DICON_FILE="$ICON_FILE" \
   -DOUT_FILE="$OUT_FILE" \

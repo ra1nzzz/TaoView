@@ -4044,6 +4044,104 @@ finally
         argApi == "/repos/Ray-lea/Argus/releases/assets/3" &&
         argSz == 32303104 &&
         argSha == "aab5684c060dbc1b5c0b484f1f2ffd3f479a34a2e5abd0d725035f9f32ccd4a6");
+
+    // 38.4 Curated shixiaozhong/VeloFiles extension metadata, upstream asset selection & portable-zip install
+    var velofiles = curated.FirstOrDefault(e => e.Id == "velofiles-explorer");
+    const string fakeVeloRelease = """
+        {
+          "tag_name": "v0.4.3",
+          "assets": [
+            { "name": "VeloFiles-0.4.3-windows-x86_64-setup.exe", "size": 24000000, "browser_download_url": "https://github.com/shixiaozhong/VeloFiles/releases/download/v0.4.3/VeloFiles-0.4.3-windows-x86_64-setup.exe", "url": "https://api.github.com/repos/shixiaozhong/VeloFiles/releases/assets/11" },
+            { "name": "VeloFiles-0.4.3-windows-x86_64.patch", "size": 1200000, "browser_download_url": "https://github.com/shixiaozhong/VeloFiles/releases/download/v0.4.3/VeloFiles-0.4.3-windows-x86_64.patch", "url": "https://api.github.com/repos/shixiaozhong/VeloFiles/releases/assets/12" },
+            { "name": "VeloFiles-0.4.3-windows-x86_64.zip", "size": 38508996, "browser_download_url": "https://github.com/shixiaozhong/VeloFiles/releases/download/v0.4.3/VeloFiles-0.4.3-windows-x86_64.zip", "url": "https://api.github.com/repos/shixiaozhong/VeloFiles/releases/assets/13" }
+          ]
+        }
+        """;
+    var veloSums = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["VeloFiles-0.4.3-windows-x86_64.zip"] = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff"
+    };
+    bool parsedVelo = ExtensionManagerService.TryParseUpstreamReleaseAsset(
+        fakeVeloRelease,
+        "VeloFiles-*-windows-x86_64.zip",
+        veloSums,
+        out string veloVer,
+        out string veloAsset,
+        out string veloDl,
+        out string? veloApi,
+        out long veloSz,
+        out string veloSha);
+
+    Check("VeloFiles extension preserves shixiaozhong attribution, MIT license, portable-zip metadata & selects x86_64 zip",
+        velofiles is not null &&
+        velofiles.Author == "shixiaozhong" &&
+        velofiles.RepositoryUrl == "https://github.com/shixiaozhong/VeloFiles" &&
+        velofiles.License == "MIT" &&
+        velofiles.InstallFormat == "portable-zip" &&
+        velofiles.TargetExecutableName == "VeloFiles.exe" &&
+        velofiles.Capabilities.Contains(ExtensionCapabilities.FileManager) &&
+        velofiles.ArgsTemplates.ContainsKey(ExtensionActions.Open) &&
+        velofiles.ArgsTemplates.ContainsKey(ExtensionActions.Reveal) &&
+        !velofiles.ArgsTemplates.ContainsKey(ExtensionActions.Trash) &&
+        parsedVelo &&
+        veloVer == "0.4.3" &&
+        veloAsset == "VeloFiles-0.4.3-windows-x86_64.zip" &&
+        veloDl.EndsWith("/VeloFiles-0.4.3-windows-x86_64.zip", StringComparison.Ordinal) &&
+        veloApi == "/repos/shixiaozhong/VeloFiles/releases/assets/13" &&
+        veloSz == 38508996 &&
+        veloSha == "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff");
+
+    string veloTempRoot = Path.Combine(Path.GetTempPath(), "taoview_velo_pzip_" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        Directory.CreateDirectory(veloTempRoot);
+        string veloCfgDir = Path.Combine(veloTempRoot, "cfg");
+        string veloZipPath = Path.Combine(veloTempRoot, "VeloFiles-0.4.3-windows-x86_64.zip");
+        using (var archive = System.IO.Compression.ZipFile.Open(veloZipPath, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            var exeEntry = archive.CreateEntry("VeloFiles/VeloFiles.exe");
+            using (var es = exeEntry.Open())
+                es.Write(new byte[] { (byte)'M', (byte)'Z', 0x90, 0x00 });
+
+            var iconEntry = archive.CreateEntry("VeloFiles/nsh/assets/assets/icon.png");
+            using (var isStream = iconEntry.Open())
+                isStream.Write(new byte[] { 0x89, 0x50, 0x4E, 0x47 });
+        }
+
+        var veloCfg = new ConfigService(veloCfgDir);
+        using var veloGh = new GitHubNotesSyncService();
+        using var veloMgr = new ExtensionManagerService(veloCfg, veloGh);
+        var installVeloRes = veloMgr.InstallFromPortableZipInternal(veloZipPath, velofiles!, enableAfterInstall: true);
+        var resolvedFm = veloMgr.ResolveEnabledToolByCapability(ExtensionCapabilities.FileManager);
+        string installedDir = resolvedFm?.InstallDirectory ?? string.Empty;
+        string synthManifestPath = Path.Combine(installedDir, "extension.json");
+        var openVeloArgs = resolvedFm is not null
+            ? ExtensionManagerService.ExpandArgTemplates(resolvedFm.Manifest, ExtensionActions.Open, new Dictionary<string, string> { ["path"] = @"C:\Users\Demo" }, null)
+            : new List<string>();
+        var revealVeloArgs = resolvedFm is not null
+            ? ExtensionManagerService.ExpandArgTemplates(resolvedFm.Manifest, ExtensionActions.Reveal, new Dictionary<string, string> { ["path"] = @"C:\Users\Demo\file.txt" }, null)
+            : new List<string>();
+        bool trashHandled = veloMgr.TryInvokeCapabilityAction(
+            ExtensionCapabilities.FileManager,
+            ExtensionActions.Trash,
+            new Dictionary<string, string> { ["path"] = "shell:RecycleBinFolder" });
+
+        Check("InstallFromPortableZipInternal unwraps nested root, synthesizes extension.json, resolves FileManager & leaves Trash native",
+            installVeloRes.Succeeded &&
+            resolvedFm is not null &&
+            resolvedFm.Manifest.Id == "velofiles-explorer" &&
+            resolvedFm.Manifest.IconPath == "nsh/assets/assets/icon.png" &&
+            File.Exists(synthManifestPath) &&
+            File.Exists(Path.Combine(installedDir, "VeloFiles.exe")) &&
+            File.Exists(Path.Combine(installedDir, "nsh", "assets", "assets", "icon.png")) &&
+            openVeloArgs.SequenceEqual(new[] { @"C:\Users\Demo" }) &&
+            revealVeloArgs.SequenceEqual(new[] { "--select", @"C:\Users\Demo\file.txt" }) &&
+            !trashHandled);
+    }
+    finally
+    {
+        try { if (Directory.Exists(veloTempRoot)) Directory.Delete(veloTempRoot, recursive: true); } catch { }
+    }
 }
 
 // ==================== 39. Dock Freeze Fix, TSP v1 Protocol Spec, ArgTemplates, Hotkey & Live Named Pipe Bus ====================
@@ -4052,7 +4150,8 @@ finally
     while (!string.IsNullOrEmpty(repoRoot) && !Directory.Exists(Path.Combine(repoRoot, "src", "TaoView")))
         repoRoot = Directory.GetParent(repoRoot)?.FullName ?? string.Empty;
     string dockXaml = File.ReadAllText(Path.Combine(repoRoot, "src", "TaoView", "Views", "DockWindow.xaml"));
-    string dockCs = File.ReadAllText(Path.Combine(repoRoot, "src", "TaoView", "Views", "DockWindow.xaml.cs"));
+    string dockCs = File.ReadAllText(Path.Combine(repoRoot, "src", "TaoView", "Views", "DockWindow.xaml.cs"))
+        + "\n" + File.ReadAllText(Path.Combine(repoRoot, "src", "TaoView", "Views", "DockWindow.Physics.cs"));
     int physicsIdx = dockCs.IndexOf("private void OnPhysicsRendering", StringComparison.Ordinal);
     int updateAutoIdx = dockCs.IndexOf("private void UpdateAutoHideVisualState", StringComparison.Ordinal);
     string physicsBody = (physicsIdx >= 0 && updateAutoIdx > physicsIdx) ? dockCs[physicsIdx..updateAutoIdx] : string.Empty;
@@ -4384,6 +4483,10 @@ finally
         try { Directory.Delete(libCfgDir, true); } catch { }
     }
 }
+
+await MagicCoreSelfTest.AuditRegressionChecks.RunAsync(Check, CheckAsync);
+UiSystemChecks.Run(Check);
+MagicCoreSelfTest.MotionKernelChecks.RunAll(Check);
 
 Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");
 return failed == 0 ? 0 : 1;

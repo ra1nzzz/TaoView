@@ -13,8 +13,11 @@ public sealed class ConfigService : IConfigService
     };
 
     private readonly object _lock = new();
+    private readonly object _notifyGate = new();
+    private readonly Queue<TaoViewConfig> _pendingNotifications = new(4);
     private readonly string _configPath;
     private readonly string _notesPath;
+    private bool _drainingNotifications;
 
     public TaoViewConfig Current { get; private set; }
     public string DataDirectory { get; }
@@ -49,34 +52,79 @@ public sealed class ConfigService : IConfigService
 
     public void Update(Action<TaoViewConfig> mutate)
     {
-        TaoViewConfig snapshot;
+        ArgumentNullException.ThrowIfNull(mutate);
+        bool shouldDrain = false;
         lock (_lock)
         {
-            // GPT R03/R04: Mutate a deep clone and persist atomically BEFORE committing Current or firing ConfigChanged.
+            // Mutate a typed deep clone and persist atomically BEFORE committing Current or firing ConfigChanged.
+            // Genuine no-op updates skip serialization and disk writes completely.
             // If disk write fails, Current remains untouched so retries never falsely think state is already saved.
-            var serialized = JsonSerializer.Serialize(Current, JsonOptions);
-            var candidate = JsonSerializer.Deserialize<TaoViewConfig>(serialized, JsonOptions)
-                ?? DefaultConfigFactory.CreateDefault();
+            var current = Current;
+            var candidate = ConfigSnapshot.Clone(current);
             mutate(candidate);
             Normalize(candidate);
-            SaveInternal(candidate);
-            Current = candidate;
-            snapshot = candidate;
+            TaoViewConfig snapshot;
+            if (ConfigStructuralComparer.EqualsConfig(current, candidate))
+            {
+                snapshot = current;
+            }
+            else
+            {
+                SaveInternal(candidate);
+                Current = candidate;
+                snapshot = candidate;
+            }
+            if (ConfigChanged is not null)
+            {
+                _pendingNotifications.Enqueue(snapshot);
+                shouldDrain = true;
+            }
         }
-        ConfigChanged?.Invoke(snapshot);
+        if (shouldDrain) DrainNotifications();
     }
 
     public void ResetToDefaults()
     {
-        TaoViewConfig fresh;
+        bool shouldDrain = false;
         lock (_lock)
         {
             var candidate = DefaultConfigFactory.CreateDefault();
             SaveInternal(candidate);
             Current = candidate;
-            fresh = candidate;
+            if (ConfigChanged is not null)
+            {
+                _pendingNotifications.Enqueue(candidate);
+                shouldDrain = true;
+            }
         }
-        ConfigChanged?.Invoke(fresh);
+        if (shouldDrain) DrainNotifications();
+    }
+
+    private void DrainNotifications()
+    {
+        lock (_notifyGate)
+        {
+            if (_drainingNotifications) return;
+            _drainingNotifications = true;
+            try
+            {
+                while (true)
+                {
+                    TaoViewConfig next;
+                    lock (_lock)
+                    {
+                        if (_pendingNotifications.Count == 0)
+                            return;
+                        next = _pendingNotifications.Dequeue();
+                    }
+                    ConfigChanged?.Invoke(next);
+                }
+            }
+            finally
+            {
+                _drainingNotifications = false;
+            }
+        }
     }
 
     public string LoadQuickNotes()
@@ -318,40 +366,61 @@ public sealed class ConfigService : IConfigService
             cfg.DesktopZones.MicroGridUnitDip = 16.0;
         cfg.DesktopZones.MaxFirstPageIcons = Math.Clamp(cfg.DesktopZones.MaxFirstPageIcons, 10, 80);
 
-        cfg.Dock.PinnedApps?.RemoveAll(p => p is null);
+        if (cfg.Dock.PinnedApps is not null) RemoveNulls(cfg.Dock.PinnedApps);
         if (cfg.Dock.PinnedApps is null || cfg.Dock.PinnedApps.Count == 0)
             cfg.Dock.PinnedApps = DefaultConfigFactory.CreateDefaultV2PinnedApps();
 
-        cfg.Widgets.Cards?.RemoveAll(c => c is null);
+        if (cfg.Widgets.Cards is not null) RemoveNulls(cfg.Widgets.Cards);
         if (cfg.Widgets.Cards is null || cfg.Widgets.Cards.Count == 0)
         {
             cfg.Widgets.Cards = DefaultConfigFactory.CreateDefaultV2Cards();
         }
         else
         {
-            // Copy-on-write snapshot so background threads iterating Current.Widgets.Cards never race with mutations
-            var cardsCopy = new List<DesktopCardConfig>(cfg.Widgets.Cards);
-            // Ensure opt-in AI/Herdr & MagicCreator widgets exist in config (strictly disabled by default) without disturbing existing layout
-            foreach (var defCard in DefaultConfigFactory.CreateDefaultV2Cards())
+            // Fast single-pass bitmask check so already-normalized updates allocate zero default cards.
+            int presentMask = 0;
+            var cards = cfg.Widgets.Cards;
+            for (int i = 0; i < cards.Count; i++)
             {
-                if (defCard.Type is WidgetCardType.HerdrQuota or WidgetCardType.HerdrAgents or WidgetCardType.CodingTokens or WidgetCardType.NativeAiQuota or WidgetCardType.MagicCreator)
+                presentMask |= cards[i].Type switch
                 {
-                    if (!cardsCopy.Any(c => c.Type == defCard.Type))
+                    WidgetCardType.HerdrQuota => 1 << 0,
+                    WidgetCardType.HerdrAgents => 1 << 1,
+                    WidgetCardType.CodingTokens => 1 << 2,
+                    WidgetCardType.NativeAiQuota => 1 << 3,
+                    WidgetCardType.MagicCreator => 1 << 4,
+                    _ => 0
+                };
+            }
+
+            if (presentMask != 0b11111)
+            {
+                foreach (var defCard in DefaultConfigFactory.CreateDefaultV2Cards())
+                {
+                    int bit = defCard.Type switch
                     {
-                        cardsCopy.Add(defCard);
+                        WidgetCardType.HerdrQuota => 1 << 0,
+                        WidgetCardType.HerdrAgents => 1 << 1,
+                        WidgetCardType.CodingTokens => 1 << 2,
+                        WidgetCardType.NativeAiQuota => 1 << 3,
+                        WidgetCardType.MagicCreator => 1 << 4,
+                        _ => 0
+                    };
+                    if (bit != 0 && (presentMask & bit) == 0)
+                    {
+                        cards.Add(defCard);
+                        presentMask |= bit;
                         appendedNewDefaults = true;
                     }
                 }
             }
-            cfg.Widgets.Cards = cardsCopy;
         }
 
-        cfg.DesktopZones.Zones?.RemoveAll(z => z is null);
+        if (cfg.DesktopZones.Zones is not null) RemoveNulls(cfg.DesktopZones.Zones);
         if (cfg.DesktopZones.Zones is null || cfg.DesktopZones.Zones.Count == 0)
             cfg.DesktopZones.Zones = DefaultConfigFactory.CreateDefault().DesktopZones.Zones;
 
-        // GPT P2: System.Text.Json deserializes dictionaries with default case-sensitive comparer;
-        // always restore OrdinalIgnoreCase so Windows file-path keys never split across case variants!
+        // Always restore OrdinalIgnoreCase so Windows file-path keys never split across case variants.
         cfg.DesktopZones.ItemZoneAssignments = EnsureIgnoreCaseDictionary(cfg.DesktopZones.ItemZoneAssignments);
 
         cfg.AiQuota ??= new AiQuotaSettings();
@@ -361,11 +430,14 @@ public sealed class ConfigService : IConfigService
         cfg.AiQuota.EncryptedApiKeysBase64 = EnsureIgnoreCaseDictionary(cfg.AiQuota.EncryptedApiKeysBase64);
         cfg.DesktopZones.IconGridPositions = EnsureIgnoreCaseDictionary(cfg.DesktopZones.IconGridPositions);
         cfg.DesktopZones.FileCards ??= new List<DesktopFileCardConfig>();
-        cfg.DesktopZones.FileCards.RemoveAll(f => f is null);
+        RemoveNulls(cfg.DesktopZones.FileCards);
         cfg.DesktopZones.OverflowStoredPaths ??= new List<string>();
-        cfg.DesktopZones.OverflowStoredPaths.RemoveAll(string.IsNullOrWhiteSpace);
+        RemoveNullOrWhiteSpace(cfg.DesktopZones.OverflowStoredPaths);
         if (string.IsNullOrWhiteSpace(cfg.DesktopZones.OverflowCardTitle))
             cfg.DesktopZones.OverflowCardTitle = "桌面收纳";
+
+        cfg.SilentConsole ??= new SilentConsoleSettings();
+        cfg.SilentConsole.Whitelist ??= new List<string>();
 
         return appendedNewDefaults;
     }
@@ -476,12 +548,49 @@ public sealed class ConfigService : IConfigService
         return normalized;
     }
 
+    private static void RemoveNulls<T>(List<T> list) where T : class
+    {
+        int write = 0;
+        int count = list.Count;
+        for (int read = 0; read < count; read++)
+        {
+            var item = list[read];
+            if (item is not null)
+            {
+                if (write != read) list[write] = item;
+                write++;
+            }
+        }
+        if (write < count)
+            list.RemoveRange(write, count - write);
+    }
+
+    private static void RemoveNullOrWhiteSpace(List<string> list)
+    {
+        int write = 0;
+        int count = list.Count;
+        for (int read = 0; read < count; read++)
+        {
+            var item = list[read];
+            if (!string.IsNullOrWhiteSpace(item))
+            {
+                if (write != read) list[write] = item;
+                write++;
+            }
+        }
+        if (write < count)
+            list.RemoveRange(write, count - write);
+    }
+
     private void SaveInternal(TaoViewConfig cfg)
     {
         var tmp = _configPath + ".tmp";
         try
         {
-            File.WriteAllText(tmp, JsonSerializer.Serialize(cfg, JsonOptions));
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 16384))
+            {
+                JsonSerializer.Serialize(fs, cfg, JsonOptions);
+            }
             File.Move(tmp, _configPath, overwrite: true);
         }
         catch

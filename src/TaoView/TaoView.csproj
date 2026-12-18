@@ -10,12 +10,12 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>TaoView</AssemblyName>
     <RootNamespace>TaoView</RootNamespace>
-    <Version>2.5.0</Version>
-    <AssemblyVersion>2.5.0.0</AssemblyVersion>
-    <FileVersion>2.5.0.0</FileVersion>
+    <Version>2.6.1</Version>
+    <AssemblyVersion>2.6.1.0</AssemblyVersion>
+    <FileVersion>2.6.1.0</FileVersion>
     <Product>TaoView</Product>
     <Company>TaoView</Company>
-    <Description>TaoView v2.4 - Zero-WebView2 &amp; Zero-WinForms native Windows 11 desktop suite</Description>
+    <Description>TaoView - Zero-WebView2 &amp; Zero-WinForms native Windows 11 desktop suite</Description>
     <StartupObject>TaoView.Program</StartupObject>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\branding\taoview.ico</ApplicationIcon>
@@ -26,6 +26,8 @@
   <ItemGroup>
     <Resource Include="Assets\branding\taoview-logo.png" />
     <Resource Include="Assets\branding\taoview.ico" />
+    <Resource Include="Shaders\LiquidGlassRefraction.ps" />
+    <Resource Include="Shaders\LiquidPillSmin.ps" />
     <Content Include="Assets\**\*.*" Exclude="Assets\branding\taoview-logo.png;Assets\branding\taoview.ico;Assets\branding\taoview-logo-raw.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

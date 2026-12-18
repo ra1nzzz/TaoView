@@ -36,6 +36,6 @@ public static class AppVersionInfo
             return $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
         }
 
-        return "2.3.0";
+        return "2.6.1";
     }
 }

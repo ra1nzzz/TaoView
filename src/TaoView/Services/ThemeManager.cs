@@ -18,6 +18,7 @@ public static class ThemeManager
 
     public static string CurrentTheme { get; private set; } = MagicThemeId;
     public static bool CurrentIsLiquidGlass => string.Equals(CurrentTheme, LiquidGlassId, StringComparison.Ordinal);
+    private static string? _lastAppliedKey;
 
     public static string NormalizeThemeKey(string? raw)
     {
@@ -33,12 +34,23 @@ public static class ThemeManager
     public static bool IsLiquidGlass(TaoViewConfig? cfg)
         => string.Equals(NormalizeThemeKey(cfg?.General?.Theme), LiquidGlassId, StringComparison.Ordinal);
 
-    public static void ApplyTheme(TaoViewConfig? cfg)
+    public static void ApplyTheme(TaoViewConfig? cfg, bool force = false)
     {
         string themeKey = NormalizeThemeKey(cfg?.General?.Theme);
-        CurrentTheme = themeKey;
-        bool isLiquid = string.Equals(themeKey, LiquidGlassId, StringComparison.Ordinal);
+        string motionLevel = (cfg?.General?.MotionLevel ?? "auto").Trim().ToLowerInvariant();
         double glassOpacity = cfg?.General?.GlassOpacity ?? 0.72;
+        string cacheKey = $"{themeKey}|{motionLevel}|{glassOpacity:F3}";
+
+        CurrentTheme = themeKey;
+        Controls.Motion.TaoMotion.SetAppMotionLevel(cfg?.General?.MotionLevel);
+
+        if (!force && string.Equals(_lastAppliedKey, cacheKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastAppliedKey = cacheKey;
+
+        bool isLiquid = string.Equals(themeKey, LiquidGlassId, StringComparison.Ordinal);
 
         FrostedNoiseHelper.SetTheme(isLiquid, glassOpacity);
 
@@ -64,6 +76,7 @@ public static class ThemeManager
             SetColorAndBrush(res, "TaoGlassHoverColor", "TaoGlassHoverBrush", Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
             SetColorAndBrush(res, "TaoGlassPressedColor", "TaoGlassPressedBrush", Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
             SetColorAndBrush(res, "TaoGlassSubtleFillColor", "TaoGlassSubtleFillBrush", Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF));
+            SetColorAndBrush(res, "TaoGlassControlFillColor", "TaoGlassControlFillBrush", Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF));
 
             SetColorAndBrush(res, "TaoGlassBorderColor", "TaoGlassBorderBrush", Color.FromArgb(0x2A, 0xFF, 0xFF, 0xFF));
             SetColorAndBrush(res, "TaoGlassBorderHighlightColor", "TaoGlassBorderHighlightBrush", Color.FromArgb(0x52, 0xFF, 0xFF, 0xFF));
@@ -110,6 +123,7 @@ public static class ThemeManager
             SetColorAndBrush(res, "TaoGlassHoverColor", "TaoGlassHoverBrush", Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF));
             SetColorAndBrush(res, "TaoGlassPressedColor", "TaoGlassPressedBrush", Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
             SetColorAndBrush(res, "TaoGlassSubtleFillColor", "TaoGlassSubtleFillBrush", Color.FromArgb(0x0F, 0xFF, 0xFF, 0xFF));
+            SetColorAndBrush(res, "TaoGlassControlFillColor", "TaoGlassControlFillBrush", Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF));
 
             SetColorAndBrush(res, "TaoGlassBorderColor", "TaoGlassBorderBrush", Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF));
             SetColorAndBrush(res, "TaoGlassBorderHighlightColor", "TaoGlassBorderHighlightBrush", Color.FromArgb(0x47, 0xFF, 0xFF, 0xFF));
@@ -127,7 +141,7 @@ public static class ThemeManager
                 Color.FromArgb(0xF6, 0x20, 0x22, 0x29),
                 Color.FromArgb(0xF2, 0x15, 0x16, 0x1B));
             res["TaoContextMenuBorderBrush"] = FreezeSolid(Color.FromArgb(0x29, 0xFF, 0xFF, 0xFF));
-            res["TaoContextMenuCornerRadius"] = new CornerRadius(16);
+            res["TaoContextMenuCornerRadius"] = new CornerRadius(TaoTokens.RadiusFloat);
             res["TaoContextMenuGlisseCornerRadius"] = 16.0;
             res["TaoGlisseOverlayVisibility"] = Visibility.Collapsed;
             res["TaoMenuItemHoverBgBrush"] = FreezeSolid(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF));

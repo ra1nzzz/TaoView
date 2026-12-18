@@ -25,13 +25,19 @@
 
     <Border x:Name="RootSurface"
             Margin="18,14,18,22"
-            CornerRadius="16"
+            CornerRadius="{StaticResource TaoRadius16}"
             Background="{DynamicResource TaoGlassElevatedBrush}"
             BorderBrush="{DynamicResource TaoGlassModalBorderBrush}"
             BorderThickness="1"
-            Effect="{StaticResource TaoPopupShadow}"
             RenderTransformOrigin="0.5,0.5">
-        <Grid ClipToBounds="True">
+        <Grid>
+            <controls:TaoShadowPlate Elevation="Popup" CornerRadius="16" Margin="-1" />
+            <Border CornerRadius="{StaticResource TaoRadius16}"
+                    Background="{StaticResource TaoLegibilityPlateBrush}"
+                    IsHitTestVisible="False"
+                    Visibility="{DynamicResource TaoGlisseOverlayVisibility}" />
+            <controls:GlassDepthOverlay Layer="L3" CornerRadius="16" Margin="-1" Panel.ZIndex="98" />
+            <Grid ClipToBounds="True">
             <Grid.RowDefinitions>
                 <RowDefinition Height="48" />
                 <RowDefinition Height="1" />
@@ -43,6 +49,8 @@
             <controls:GlisseRimOverlay x:Name="PreviewGlisseRim"
                                        Grid.RowSpan="5"
                                        Panel.ZIndex="99"
+                                       GlassLayer="L3"
+                                       CaptureWindowBackdrop="True"
                                        CornerRadius="22"
                                        Exponent="2.8"
                                        Shine="0.46"
@@ -53,7 +61,7 @@
 
             <!-- Specular top hairline -->
             <Border Grid.Row="0" Height="1" VerticalAlignment="Top" Margin="16,0"
-                    Background="{StaticResource TaoSpecularTopHighlightBrush}" IsHitTestVisible="False" />
+                    Background="{DynamicResource TaoSpecularTopHighlightBrush}" IsHitTestVisible="False" />
 
             <!-- Row 0: Header Bar -->
             <Grid Grid.Row="0" Background="Transparent" Margin="12,0,10,0"
@@ -69,36 +77,36 @@
                             Style="{StaticResource TaoTopBarButtonStyle}"
                             Width="28" Height="28" Padding="0" Margin="0,0,8,0"
                             ToolTip="展开/收起历史便签栏"
-                            Click="BtnToggleSidebar_Click">
-                        <controls:MorphIcon IconName="PanelLeft" IconSize="14" Foreground="#D8FFFFFF" />
+                            Click="BtnToggleSidebar_Click" AutomationProperties.Name="展开/收起历史便签栏">
+                        <controls:MorphIcon IconName="PanelLeft" IconSize="14" Foreground="{StaticResource TaoTextStrongBrush}" />
                     </Button>
 
                     <controls:MorphIcon x:Name="HeaderSaveIcon"
                                         IconName="PenLine" IconSize="14.5"
-                                        Foreground="#59A4FF" Spring="Snappy"
+                                        Foreground="{DynamicResource TaoAccentCyanBrush}" Spring="Snappy"
                                         Margin="0,0,8,0" VerticalAlignment="Center" />
 
                     <StackPanel VerticalAlignment="Center" MaxWidth="280">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock x:Name="HeaderTitleText"
                                        Text="随手便签"
-                                       FontSize="13.5" FontWeight="SemiBold"
-                                       Foreground="#FFFFFFFF"
+                                       FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TaoTextPrimaryBrush}"
                                        TextTrimming="CharacterEllipsis"
                                        MaxWidth="215" />
                             <Button x:Name="BtnVersionBadge"
                                     Style="{StaticResource TaoTopBarButtonStyle}"
-                                    Height="18" Padding="6,0" Margin="6,0,0,0"
+                                    Height="24" Padding="6,0" Margin="6,0,0,0"
                                     VerticalAlignment="Center"
                                     ToolTip="查看版本历史与回滚"
-                                    Click="BtnOpenVersions_Click">
-                                <TextBlock x:Name="HeaderVersionText" Text="v1" FontSize="10" FontWeight="SemiBold" Foreground="#59A4FF" />
+                                    Click="BtnOpenVersions_Click" AutomationProperties.Name="查看版本历史与回滚">
+                                <TextBlock x:Name="HeaderVersionText" Text="v1" FontSize="{StaticResource TaoTypeMicro}" FontWeight="SemiBold" Foreground="{DynamicResource TaoAccentCyanBrush}" />
                             </Button>
                         </StackPanel>
                         <TextBlock x:Name="HeaderMetaText"
                                    Text="自动保存"
-                                   FontSize="10.5"
-                                   Foreground="#80FFFFFF"
+                                   FontSize="{StaticResource TaoTypeMicro}"
+                                   Foreground="{StaticResource TaoTextMutedBrush}"
                                    TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                 </StackPanel>
@@ -106,21 +114,21 @@
                 <!-- Right: Mode Toggle + Copy + Font Size + AI Sidebar + Pin + Sync + Close -->
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <!-- Edit / Quick-Copy Segmented Switch -->
-                    <Border CornerRadius="8" Background="#16FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1"
+                    <Border CornerRadius="{StaticResource TaoRadius8}" Background="{DynamicResource TaoGlassControlFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1"
                             Padding="2" Margin="0,0,6,0" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal">
                             <Button x:Name="BtnModeEdit"
                                     Content="编辑"
-                                    Height="24" Padding="9,0" FontSize="11.5"
+                                    Height="24" Padding="9,0" FontSize="{StaticResource TaoTypeCaption}"
                                     Style="{StaticResource TaoTopBarButtonStyle}"
                                     ToolTip="大窗口自由编辑（Ctrl+F 查找，Ctrl+S 立即保存）"
-                                    Click="BtnModeEdit_Click" />
+                                    Click="BtnModeEdit_Click"  AutomationProperties.Name="大窗口自由编辑"/>
                             <Button x:Name="BtnModeCopy"
                                     Content="速抄"
-                                    Height="24" Padding="9,0" FontSize="11.5"
+                                    Height="24" Padding="9,0" FontSize="{StaticResource TaoTypeCaption}"
                                     Style="{StaticResource TaoTopBarButtonStyle}"
                                     ToolTip="按行/代码块拆卡，单击任意行一键复制，双击回编辑"
-                                    Click="BtnModeCopy_Click" />
+                                    Click="BtnModeCopy_Click"  AutomationProperties.Name="按行/代码块拆卡，单击任意行一键复制，双击回编辑"/>
                         </StackPanel>
                     </Border>
 
@@ -129,23 +137,23 @@
                             Style="{StaticResource TaoPrimaryButtonStyle}"
                             Height="28" Padding="9,0" Margin="0,0,6,0"
                             ToolTip="复制全文或当前选中内容（Ctrl+Shift+C）"
-                            Click="BtnCopyMain_Click">
+                            Click="BtnCopyMain_Click" AutomationProperties.Name="复制全文或当前选中内容">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <controls:MorphIcon x:Name="CopyBtnIcon" IconName="Copy" IconSize="12.5" Foreground="#FFFFFFFF" Margin="0,0,5,0" />
-                            <TextBlock x:Name="CopyBtnLabel" Text="复制全文" FontSize="11.5" FontWeight="Medium" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                            <controls:MorphIcon x:Name="CopyBtnIcon" IconName="Copy" IconSize="12.5" Foreground="{StaticResource TaoTextPrimaryBrush}" Margin="0,0,5,0" />
+                            <TextBlock x:Name="CopyBtnLabel" Text="复制全文" FontSize="{StaticResource TaoTypeCaption}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
 
                     <!-- Font Size Stepper -->
-                    <Border CornerRadius="8" Background="#12FFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1"
+                    <Border CornerRadius="{StaticResource TaoRadius8}" Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1"
                             Padding="1" Margin="0,0,6,0" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal">
-                            <Button x:Name="BtnFontDown" Content="A-" Width="24" Height="24" Padding="0" FontSize="10.5"
+                            <Button x:Name="BtnFontDown" Content="A-" Width="24" Height="24" Padding="0" FontSize="{StaticResource TaoTypeMicro}"
                                     Style="{StaticResource TaoTopBarButtonStyle}"
-                                    ToolTip="缩小字号（Ctrl + 滚轮）" Click="BtnFontDown_Click" />
-                            <Button x:Name="BtnFontUp" Content="A+" Width="24" Height="24" Padding="0" FontSize="10.5"
+                                    ToolTip="缩小字号（Ctrl + 滚轮）" Click="BtnFontDown_Click"  AutomationProperties.Name="缩小字号"/>
+                            <Button x:Name="BtnFontUp" Content="A+" Width="24" Height="24" Padding="0" FontSize="{StaticResource TaoTypeMicro}"
                                     Style="{StaticResource TaoTopBarButtonStyle}"
-                                    ToolTip="放大字号（Ctrl + 滚轮）" Click="BtnFontUp_Click" />
+                                    ToolTip="放大字号（Ctrl + 滚轮）" Click="BtnFontUp_Click"  AutomationProperties.Name="放大字号"/>
                         </StackPanel>
                     </Border>
 
@@ -154,10 +162,10 @@
                             Style="{StaticResource TaoTopBarButtonStyle}"
                             Height="28" Padding="8,0" Margin="0,0,6,0"
                             ToolTip="展开/收起 AI 对话与版本历史边栏"
-                            Click="BtnToggleAiSidebar_Click">
+                            Click="BtnToggleAiSidebar_Click" AutomationProperties.Name="展开/收起 AI 对话与版本历史边栏">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <controls:MorphIcon x:Name="AiToggleIcon" IconName="Sparkles" IconSize="13" Foreground="#59A4FF" Margin="0,0,4,0" />
-                            <TextBlock Text="AI 边栏" FontSize="11.5" FontWeight="Medium" Foreground="#E8FFFFFF" VerticalAlignment="Center" />
+                            <controls:MorphIcon x:Name="AiToggleIcon" IconName="Sparkles" IconSize="13" Foreground="{DynamicResource TaoAccentCyanBrush}" Margin="0,0,4,0" />
+                            <TextBlock Text="AI 边栏" FontSize="{StaticResource TaoTypeCaption}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextStrongBrush}" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
 
@@ -166,8 +174,8 @@
                             Style="{StaticResource TaoTopBarButtonStyle}"
                             Width="28" Height="28" Padding="0" Margin="0,0,4,0"
                             ToolTip="置顶浮窗（方便对照编辑和复制）"
-                            Click="BtnPin_Click">
-                        <controls:MorphIcon x:Name="PinIcon" IconName="Pin" IconSize="13.5" Foreground="#B3FFFFFF" />
+                            Click="BtnPin_Click" AutomationProperties.Name="置顶浮窗">
+                        <controls:MorphIcon x:Name="PinIcon" IconName="Pin" IconSize="13.5" Foreground="{StaticResource TaoTextSecondaryBrush}" />
                     </Button>
 
                     <!-- Manual GitHub Sync -->
@@ -175,21 +183,21 @@
                             Style="{StaticResource TaoTopBarButtonStyle}"
                             Width="28" Height="28" Padding="0" Margin="0,0,4,0"
                             ToolTip="立即同步至 GitHub 私有仓库"
-                            Click="BtnSync_Click">
-                        <controls:MorphIcon x:Name="SyncIcon" IconName="RefreshCw" IconSize="13" Foreground="#B3FFFFFF" />
+                            Click="BtnSync_Click" AutomationProperties.Name="立即同步至 GitHub 私有仓库">
+                        <controls:MorphIcon x:Name="SyncIcon" IconName="RefreshCw" IconSize="13" Foreground="{StaticResource TaoTextSecondaryBrush}" />
                     </Button>
 
                     <!-- Close -->
                     <Button Style="{StaticResource TaoCloseButtonStyle}"
                             Width="28" Height="28" Padding="0"
                             ToolTip="关闭预览（Esc）"
-                            Click="BtnClose_Click">
-                        <controls:MorphIcon IconName="X" IconSize="12.5" Foreground="#FFFFFFFF" />
+                            Click="BtnClose_Click" AutomationProperties.Name="关闭预览">
+                        <controls:MorphIcon IconName="X" IconSize="12.5" Foreground="{StaticResource TaoTextPrimaryBrush}" />
                     </Button>
                 </StackPanel>
             </Grid>
 
-            <Border Grid.Row="1" Background="#1AFFFFFF" />
+            <Border Grid.Row="1" Background="{DynamicResource TaoGlassHoverBrush}" />
 
             <!-- Row 2: Main 3-Pane Body (History | Editor/QuickCopy | AI & Versions) -->
             <Grid Grid.Row="2">
@@ -215,19 +223,19 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
 
-                        <Border Grid.Column="0" CornerRadius="8" Background="#14FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" Height="30">
+                        <Border Grid.Column="0" CornerRadius="{StaticResource TaoRadius8}" Background="{DynamicResource TaoGlassControlFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" Height="30">
                             <Grid>
-                                <controls:MorphIcon IconName="Search" IconSize="12" Foreground="#73FFFFFF"
+                                <controls:MorphIcon IconName="Search" IconSize="12" Foreground="{StaticResource TaoTextMutedBrush}"
                                                     HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0"
                                                     IsHitTestVisible="False" />
                                 <TextBlock x:Name="SidebarSearchPlaceholder"
-                                           Text="搜索便签…" FontSize="11.5" Foreground="#66FFFFFF"
+                                           Text="搜索便签…" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}"
                                            VerticalAlignment="Center" Margin="26,0,8,0"
                                            IsHitTestVisible="False" />
                                 <TextBox x:Name="SidebarSearchBox"
                                          Background="Transparent" BorderThickness="0"
-                                         Foreground="#FFFFFFFF" CaretBrush="#3D7FFF"
-                                         FontSize="11.5" VerticalContentAlignment="Center"
+                                         Foreground="{StaticResource TaoTextPrimaryBrush}" CaretBrush="#3D7FFF"
+                                         FontSize="{StaticResource TaoTypeCaption}" VerticalContentAlignment="Center"
                                          Padding="24,0,8,0"
                                          TextChanged="SidebarSearchBox_TextChanged" />
                             </Grid>
@@ -237,8 +245,8 @@
                                 Style="{StaticResource TaoTopBarButtonStyle}"
                                 Width="30" Height="30" Padding="0" Margin="6,0,0,0"
                                 ToolTip="新建便签（Ctrl+N）"
-                                Click="BtnNewNote_Click">
-                            <controls:MorphIcon IconName="Plus" IconSize="14" Foreground="#FFFFFFFF" />
+                                Click="BtnNewNote_Click" AutomationProperties.Name="新建便签">
+                            <controls:MorphIcon IconName="Plus" IconSize="14" Foreground="{StaticResource TaoTextPrimaryBrush}" />
                         </Button>
                     </Grid>
 
@@ -250,7 +258,7 @@
                     </ScrollViewer>
                 </Grid>
 
-                <Border x:Name="SidebarSeparator" Grid.Column="1" Background="#18FFFFFF" />
+                <Border x:Name="SidebarSeparator" Grid.Column="1" Background="{DynamicResource TaoGlassControlFillBrush}" />
 
                 <!-- Center Content Pane -->
                 <Grid Grid.Column="2" Margin="12,10,12,10">
@@ -261,7 +269,7 @@
 
                     <!-- Inline Find Bar (Ctrl+F) -->
                     <Border x:Name="FindBar" Grid.Row="0" Visibility="Collapsed"
-                            CornerRadius="10" Background="#1CFFFFFF" BorderBrush="#2CFFFFFF" BorderThickness="1"
+                            CornerRadius="10" Background="{DynamicResource TaoGlassHoverBrush}" BorderBrush="{DynamicResource TaoGlassBorderBrush}" BorderThickness="1"
                             Padding="10,6" Margin="0,0,0,8">
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -269,33 +277,33 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Grid Grid.Column="0">
-                                <controls:MorphIcon IconName="Search" IconSize="12.5" Foreground="#88FFFFFF"
+                                <controls:MorphIcon IconName="Search" IconSize="12.5" Foreground="{StaticResource TaoTextMutedBrush}"
                                                     HorizontalAlignment="Left" VerticalAlignment="Center" Margin="2,0,0,0"
                                                     IsHitTestVisible="False" />
                                 <TextBlock x:Name="FindPlaceholder" Text="在当前便签中查找… (Enter 下一个)"
-                                           FontSize="12" Foreground="#66FFFFFF" VerticalAlignment="Center" Margin="22,0,0,0"
+                                           FontSize="{StaticResource TaoTypeBody}" Foreground="{StaticResource TaoTextMutedBrush}" VerticalAlignment="Center" Margin="22,0,0,0"
                                            IsHitTestVisible="False" />
                                 <TextBox x:Name="FindInputBox"
                                          Background="Transparent" BorderThickness="0"
-                                         Foreground="#FFFFFFFF" CaretBrush="#3D7FFF"
-                                         FontSize="12" Padding="20,0,6,0" VerticalContentAlignment="Center"
+                                         Foreground="{StaticResource TaoTextPrimaryBrush}" CaretBrush="#3D7FFF"
+                                         FontSize="{StaticResource TaoTypeBody}" Padding="20,0,6,0" VerticalContentAlignment="Center"
                                          TextChanged="FindInputBox_TextChanged"
                                          KeyDown="FindInputBox_KeyDown" />
                             </Grid>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock x:Name="FindCountText" Text="" FontSize="11" Foreground="#99FFFFFF"
-                                           VerticalAlignment="Center" Margin="6,0,8,0" Typography.NumeralAlignment="Tabular" />
+                                <TextBlock x:Name="FindCountText" Text="" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}"
+                                           VerticalAlignment="Center" Margin="6,0,8,0" Typography.NumeralAlignment="Tabular" Typography.NumeralStyle="Lining" />
                                 <Button Style="{StaticResource TaoTopBarButtonStyle}" Width="24" Height="24" Padding="0" Margin="0,0,2,0"
-                                        ToolTip="上一个匹配（Shift+Enter）" Click="BtnFindPrev_Click">
-                                    <controls:MorphIcon IconName="ChevronUp" IconSize="12" Foreground="#D8FFFFFF" />
+                                        ToolTip="上一个匹配（Shift+Enter）" Click="BtnFindPrev_Click" AutomationProperties.Name="上一个匹配">
+                                    <controls:MorphIcon IconName="ChevronUp" IconSize="12" Foreground="{StaticResource TaoTextStrongBrush}" />
                                 </Button>
                                 <Button Style="{StaticResource TaoTopBarButtonStyle}" Width="24" Height="24" Padding="0" Margin="0,0,4,0"
-                                        ToolTip="下一个匹配（Enter）" Click="BtnFindNext_Click">
-                                    <controls:MorphIcon IconName="ChevronDown" IconSize="12" Foreground="#D8FFFFFF" />
+                                        ToolTip="下一个匹配（Enter）" Click="BtnFindNext_Click" AutomationProperties.Name="下一个匹配">
+                                    <controls:MorphIcon IconName="ChevronDown" IconSize="12" Foreground="{StaticResource TaoTextStrongBrush}" />
                                 </Button>
                                 <Button Style="{StaticResource TaoTopBarButtonStyle}" Width="24" Height="24" Padding="0"
-                                        ToolTip="关闭查找" Click="BtnFindClose_Click">
-                                    <controls:MorphIcon IconName="X" IconSize="11.5" Foreground="#B3FFFFFF" />
+                                        ToolTip="关闭查找" Click="BtnFindClose_Click" AutomationProperties.Name="关闭查找">
+                                    <controls:MorphIcon IconName="X" IconSize="11.5" Foreground="{StaticResource TaoTextSecondaryBrush}" />
                                 </Button>
                             </StackPanel>
                         </Grid>
@@ -303,13 +311,13 @@
 
                     <!-- Mode 1: Large Comfortable Editor -->
                     <Border x:Name="EditorContainer" Grid.Row="1"
-                            CornerRadius="12" Background="#28000000" BorderBrush="#1CFFFFFF" BorderThickness="1"
+                            CornerRadius="{StaticResource TaoRadius12}" Background="#28000000" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1"
                             PreviewMouseWheel="ContentArea_PreviewMouseWheel">
                         <Grid>
                             <TextBlock x:Name="EditorPlaceholder"
                                        Text="在这里自由编辑长文、命令或灵感片段…&#x0a;&#x0a;小技巧：右侧 AI 边栏支持 agy / codex / stepcode 讨论与改稿，所有修改均自动版本化，随时可一键回滚。"
-                                       FontSize="14" LineHeight="23"
-                                       Foreground="#55FFFFFF"
+                                       FontSize="{StaticResource TaoTypeBodyL}" LineHeight="23"
+                                       Foreground="{StaticResource TaoTextMutedBrush}"
                                        Margin="18,15,18,15"
                                        TextWrapping="Wrap"
                                        IsHitTestVisible="False" />
@@ -320,10 +328,10 @@
                                      TextWrapping="Wrap"
                                      Background="Transparent"
                                      BorderThickness="0"
-                                     Foreground="#F2FFFFFF"
+                                     Foreground="{StaticResource TaoTextPrimaryBrush}"
                                      CaretBrush="#59A4FF"
                                      SelectionBrush="#773D7FFF"
-                                     FontSize="15"
+                                     FontSize="{StaticResource TaoTypeTitle}"
                                      Padding="16,13,16,13"
                                      VerticalScrollBarVisibility="Auto"
                                      HorizontalScrollBarVisibility="Disabled"
@@ -345,7 +353,7 @@
 
                     <!-- Mode 2: Quick-Copy Interactive Card Preview -->
                     <Border x:Name="QuickCopyContainer" Grid.Row="1" Visibility="Collapsed"
-                            CornerRadius="12" Background="#22000000" BorderBrush="#1CFFFFFF" BorderThickness="1"
+                            CornerRadius="{StaticResource TaoRadius12}" Background="#22000000" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1"
                             PreviewMouseWheel="ContentArea_PreviewMouseWheel">
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="12,10">
                             <StackPanel x:Name="QuickCopyListPanel" />
@@ -353,10 +361,10 @@
                     </Border>
                 </Grid>
 
-                <Border x:Name="AiSidebarSeparator" Grid.Column="3" Background="#18FFFFFF" />
+                <Border x:Name="AiSidebarSeparator" Grid.Column="3" Background="{DynamicResource TaoGlassControlFillBrush}" />
 
                 <!-- Right Sidebar: AI Chat + Version History -->
-                <Grid x:Name="AiSidebarPanel" Grid.Column="4" Background="#0EFFFFFF">
+                <Grid x:Name="AiSidebarPanel" Grid.Column="4" Background="{DynamicResource TaoGlassSubtleFillBrush}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
@@ -364,7 +372,7 @@
 
                     <!-- Right Sidebar Top Segmented Tabs -->
                     <Grid Grid.Row="0" Margin="10,10,10,8">
-                        <Border CornerRadius="9" Background="#14FFFFFF" BorderBrush="#20FFFFFF" BorderThickness="1" Padding="2">
+                        <Border CornerRadius="{StaticResource TaoRadius8}" Background="{DynamicResource TaoGlassControlFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" Padding="2">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -375,8 +383,8 @@
                                         Height="28" Padding="6,0"
                                         Click="BtnTabAiChat_Click">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <controls:MorphIcon IconName="Sparkles" IconSize="12.5" Foreground="#59A4FF" Margin="0,0,5,0" />
-                                        <TextBlock Text="AI 对话" FontSize="11.5" FontWeight="Medium" Foreground="#FFFFFFFF" />
+                                        <controls:MorphIcon IconName="Sparkles" IconSize="12.5" Foreground="{DynamicResource TaoAccentCyanBrush}" Margin="0,0,5,0" />
+                                        <TextBlock Text="AI 对话" FontSize="{StaticResource TaoTypeCaption}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" />
                                     </StackPanel>
                                 </Button>
                                 <Button x:Name="BtnTabVersions" Grid.Column="1"
@@ -384,8 +392,8 @@
                                         Height="28" Padding="6,0"
                                         Click="BtnTabVersions_Click">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <controls:MorphIcon IconName="RotateCcw" IconSize="12" Foreground="#B3FFFFFF" Margin="0,0,5,0" />
-                                        <TextBlock x:Name="VersionsTabLabel" Text="版本历史" FontSize="11.5" FontWeight="Medium" Foreground="#D8FFFFFF" />
+                                        <controls:MorphIcon IconName="RotateCcw" IconSize="12" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,5,0" />
+                                        <TextBlock x:Name="VersionsTabLabel" Text="版本历史" FontSize="{StaticResource TaoTypeCaption}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextStrongBrush}" />
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -411,32 +419,32 @@
 
                             <ComboBox x:Name="CmbAiProvider" Grid.Column="0"
                                       Style="{StaticResource TaoGlassComboBoxStyle}"
-                                      Height="30" FontSize="11.5"
+                                      Height="30" FontSize="{StaticResource TaoTypeCaption}"
                                       SelectionChanged="CmbAiProvider_SelectionChanged" />
 
                             <Button x:Name="BtnRefreshClis" Grid.Column="1"
                                     Style="{StaticResource TaoTopBarButtonStyle}"
                                     Width="28" Height="28" Padding="0" Margin="5,0,0,0"
                                     ToolTip="重新检测本地 agy / codex / stepcode 等 CLI"
-                                    Click="BtnRefreshClis_Click">
-                                <controls:MorphIcon IconName="RefreshCw" IconSize="12" Foreground="#B3FFFFFF" />
+                                    Click="BtnRefreshClis_Click" AutomationProperties.Name="重新检测本地 agy / codex / stepcode 等 CLI">
+                                <controls:MorphIcon IconName="RefreshCw" IconSize="12" Foreground="{StaticResource TaoTextSecondaryBrush}" />
                             </Button>
 
                             <Button x:Name="BtnClearChat" Grid.Column="2"
                                     Style="{StaticResource TaoTopBarButtonStyle}"
                                     Width="28" Height="28" Padding="0" Margin="4,0,0,0"
                                     ToolTip="清空当前对话上下文"
-                                    Click="BtnClearChat_Click">
-                                <controls:MorphIcon IconName="Trash2" IconSize="12" Foreground="#99FFFFFF" />
+                                    Click="BtnClearChat_Click" AutomationProperties.Name="清空当前对话上下文">
+                                <controls:MorphIcon IconName="Trash2" IconSize="12" Foreground="{StaticResource TaoTextMutedBrush}" />
                             </Button>
                         </Grid>
 
                         <!-- Quick Prompt Chips -->
                         <WrapPanel Grid.Row="1" Margin="10,0,10,8">
-                            <Button Content="润色整理" Style="{StaticResource TaoTopBarButtonStyle}" Height="23" Padding="8,0" Margin="0,0,5,4" FontSize="11" Tag="请帮我润色并结构化整理当前便签，保留所有关键信息。" Click="QuickPromptChip_Click" />
-                            <Button Content="提炼待办" Style="{StaticResource TaoTopBarButtonStyle}" Height="23" Padding="8,0" Margin="0,0,5,4" FontSize="11" Tag="请从当前便签提炼出清晰的行动待办清单（Checkbox 格式），并附完整修订版。" Click="QuickPromptChip_Click" />
-                            <Button Content="扩写补全" Style="{StaticResource TaoTopBarButtonStyle}" Height="23" Padding="8,0" Margin="0,0,5,4" FontSize="11" Tag="请基于当前便签内容补充遗漏细节、完善逻辑并给出修订版。" Click="QuickPromptChip_Click" />
-                            <Button Content="翻译英文" Style="{StaticResource TaoTopBarButtonStyle}" Height="23" Padding="8,0" Margin="0,0,0,4" FontSize="11" Tag="请将当前便签准确自然地翻译为英文，并附在修改提案中。" Click="QuickPromptChip_Click" />
+                            <Button Content="润色整理" Style="{StaticResource TaoTopBarButtonStyle}" Height="24" Padding="8,0" Margin="0,0,5,4" FontSize="{StaticResource TaoTypeCaption}" Tag="请帮我润色并结构化整理当前便签，保留所有关键信息。" Click="QuickPromptChip_Click" />
+                            <Button Content="提炼待办" Style="{StaticResource TaoTopBarButtonStyle}" Height="24" Padding="8,0" Margin="0,0,5,4" FontSize="{StaticResource TaoTypeCaption}" Tag="请从当前便签提炼出清晰的行动待办清单（Checkbox 格式），并附完整修订版。" Click="QuickPromptChip_Click" />
+                            <Button Content="扩写补全" Style="{StaticResource TaoTopBarButtonStyle}" Height="24" Padding="8,0" Margin="0,0,5,4" FontSize="{StaticResource TaoTypeCaption}" Tag="请基于当前便签内容补充遗漏细节、完善逻辑并给出修订版。" Click="QuickPromptChip_Click" />
+                            <Button Content="翻译英文" Style="{StaticResource TaoTopBarButtonStyle}" Height="24" Padding="8,0" Margin="0,0,0,4" FontSize="{StaticResource TaoTypeCaption}" Tag="请将当前便签准确自然地翻译为英文，并附在修改提案中。" Click="QuickPromptChip_Click" />
                         </WrapPanel>
 
                         <!-- Chat Messages Scroll Area -->
@@ -449,7 +457,7 @@
 
                         <!-- Chat Composer -->
                         <Border Grid.Row="3" Margin="10,4,10,10" CornerRadius="11"
-                                Background="#20000000" BorderBrush="#28FFFFFF" BorderThickness="1" Padding="8,6">
+                                Background="#20000000" BorderBrush="{DynamicResource TaoGlassBorderBrush}" BorderThickness="1" Padding="8,6">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto" />
@@ -459,13 +467,13 @@
                                 <Grid Grid.Row="0">
                                     <TextBlock x:Name="AiInputPlaceholder"
                                                Text="讨论便签内容，或让 AI 修改润色… (Enter 发送)"
-                                               FontSize="11.5" Foreground="#60FFFFFF"
+                                               FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}"
                                                Margin="4,3,4,3" TextWrapping="Wrap"
                                                IsHitTestVisible="False" />
                                     <TextBox x:Name="AiInputBox"
                                              Background="Transparent" BorderThickness="0"
-                                             Foreground="#FFFFFFFF" CaretBrush="#59A4FF"
-                                             FontSize="12" TextWrapping="Wrap"
+                                             Foreground="{StaticResource TaoTextPrimaryBrush}" CaretBrush="#59A4FF"
+                                             FontSize="{StaticResource TaoTypeBody}" TextWrapping="Wrap"
                                              AcceptsReturn="False"
                                              MinHeight="38" MaxHeight="96"
                                              VerticalScrollBarVisibility="Auto"
@@ -477,12 +485,12 @@
                                 <DockPanel Grid.Row="1" Margin="0,5,0,0">
                                     <Button x:Name="BtnAiSend" DockPanel.Dock="Right"
                                             Style="{StaticResource TaoPrimaryButtonStyle}"
-                                            Height="26" Padding="11,0" FontSize="11.5"
+                                            Height="26" Padding="11,0" FontSize="{StaticResource TaoTypeCaption}"
                                             Content="发送"
                                             Click="BtnAiSend_Click" />
                                     <TextBlock x:Name="AiComposerHint"
                                                Text="AI 改稿不直接覆盖，确认后生成新版本"
-                                               FontSize="10" Foreground="#66FFFFFF"
+                                               FontSize="{StaticResource TaoTypeMicro}" Foreground="{StaticResource TaoTextMutedBrush}"
                                                VerticalAlignment="Center"
                                                TextTrimming="CharacterEllipsis" />
                                 </DockPanel>
@@ -500,13 +508,13 @@
                         <DockPanel Grid.Row="0" Margin="10,0,10,8">
                             <Button x:Name="BtnSaveSnapshot" DockPanel.Dock="Right"
                                     Style="{StaticResource TaoGlassButtonStyle}"
-                                    Height="26" Padding="9,0" FontSize="11"
+                                    Height="26" Padding="9,0" FontSize="{StaticResource TaoTypeCaption}"
                                     Content="+ 保存快照"
                                     ToolTip="手动记录当前便签为一个版本快照"
-                                    Click="BtnSaveSnapshot_Click" />
+                                    Click="BtnSaveSnapshot_Click"  AutomationProperties.Name="手动记录当前便签为一个版本快照"/>
                             <TextBlock x:Name="VersionsSummaryText"
                                        Text="共 0 个历史版本"
-                                       FontSize="11.5" Foreground="#99FFFFFF"
+                                       FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}"
                                        VerticalAlignment="Center" />
                         </DockPanel>
 
@@ -520,7 +528,7 @@
                 </Grid>
             </Grid>
 
-            <Border Grid.Row="3" Background="#18FFFFFF" />
+            <Border Grid.Row="3" Background="{DynamicResource TaoGlassControlFillBrush}" />
 
             <!-- Row 4: Footer Status Bar -->
             <Grid Grid.Row="4" Margin="14,0,14,0">
@@ -532,21 +540,23 @@
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock x:Name="StatsText"
                                Text="0 字 · 0 行"
-                               FontSize="11" Foreground="#88FFFFFF"
+                               FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}"
                                VerticalAlignment="Center"
-                               Typography.NumeralAlignment="Tabular" />
-                    <TextBlock Text=" · " FontSize="11" Foreground="#44FFFFFF" VerticalAlignment="Center" />
+                               Typography.NumeralAlignment="Tabular"
+                               Typography.NumeralStyle="Lining" />
+                    <TextBlock Text=" · " FontSize="{StaticResource TaoTypeCaption}" Foreground="#44FFFFFF" VerticalAlignment="Center" />
                     <TextBlock x:Name="FooterSyncText"
                                Text="本地自动保存"
-                               FontSize="11" Foreground="#88FFFFFF"
+                               FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}"
                                VerticalAlignment="Center"
                                TextTrimming="CharacterEllipsis" />
                 </StackPanel>
 
                 <TextBlock Grid.Column="1"
                            Text="Esc 关闭 · Ctrl+Shift+C 复制全文 · Ctrl+F 查找"
-                           FontSize="10.5" Foreground="#59FFFFFF"
+                           FontSize="{StaticResource TaoTypeMicro}" Foreground="{StaticResource TaoTextMutedBrush}"
                            VerticalAlignment="Center" />
+            </Grid>
             </Grid>
         </Grid>
     </Border>

@@ -180,7 +180,7 @@ public sealed class FluidOrbControl : ContentControl
     /// </summary>
     public void PulseForSeconds(double seconds = 1.8)
     {
-        if (!TaoMotion.IsMotionEnabled) return;
+        if (!TaoMotion.IsAmbientMotionEnabled) return;
         double target = _clock.Elapsed.TotalSeconds + Math.Clamp(seconds, 0.3, 12.0);
         if (target > _pulseEndSec) _pulseEndSec = target;
         SyncAnimationLoop();
@@ -220,7 +220,7 @@ public sealed class FluidOrbControl : ContentControl
 
     private void OnOrbMouseEnter(object sender, MouseEventArgs e)
     {
-        if (TaoMotion.IsMotionEnabled)
+        if (TaoMotion.IsAmbientMotionEnabled)
         {
             var anim = new DoubleAnimation(0.25, TaoMotion.Duration(TaoDuration.Micro)) { EasingFunction = TaoMotion.EaseOut };
             _hoverHalo.BeginAnimation(OpacityProperty, anim, HandoffBehavior.SnapshotAndReplace);
@@ -238,7 +238,7 @@ public sealed class FluidOrbControl : ContentControl
 
     private void OnOrbMouseLeave(object sender, MouseEventArgs e)
     {
-        if (TaoMotion.IsMotionEnabled)
+        if (TaoMotion.IsAmbientMotionEnabled)
         {
             var anim = new DoubleAnimation(0.0, TaoMotion.Duration(TaoDuration.Micro)) { EasingFunction = TaoMotion.EaseIn };
             _hoverHalo.BeginAnimation(OpacityProperty, anim, HandoffBehavior.SnapshotAndReplace);

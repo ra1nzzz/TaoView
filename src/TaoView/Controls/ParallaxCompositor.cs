@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using TaoView.Models.Wallpaper;
+using TaoView.Native;
 
 namespace TaoView.Controls;
 
@@ -30,6 +31,10 @@ public sealed class ParallaxLayerPixels
 
     public void ComputeAlphaBounds()
     {
+        if (Pixels is null || Width <= 0 || Height <= 0 || Width > Pixels.Length / Height)
+        {
+            throw new ArgumentException($"Layer pixel buffer length {Pixels?.Length ?? 0} is invalid for {Width}x{Height}.");
+        }
         int minX = Width, minY = Height, maxX = -1, maxY = -1;
         for (int y = 0; y < Height; y++)
         {
@@ -161,59 +166,10 @@ public sealed class ParallaxSceneData
 
     /// <summary>
     /// Separable Gaussian approximation (3 box passes) applied in place; alpha-aware premultiplied blur.
-    /// Runs once at load time so cost is irrelevant to frame budget.
+    /// Delegates to sliding-window O(1)-per-pixel pooled box blur kernel.
     /// </summary>
-    private static void ApplyGaussianBlurInPlace(uint[] pixels, int w, int h, double sigma)
-    {
-        int radius = Math.Clamp((int)Math.Round(sigma * 2.0), 1, 8);
-        var tmp = new uint[pixels.Length];
-        for (int pass = 0; pass < 3; pass++)
-        {
-            // Horizontal
-            Parallel.For(0, h, y =>
-            {
-                int row = y * w;
-                for (int x = 0; x < w; x++)
-                {
-                    uint sumB = 0, sumG = 0, sumR = 0, sumA = 0;
-                    int count = 0;
-                    for (int k = -radius; k <= radius; k++)
-                    {
-                        int xx = x + k;
-                        if (xx < 0 || xx >= w) continue;
-                        uint p = pixels[row + xx];
-                        sumB += p & 0xFF;
-                        sumG += (p >> 8) & 0xFF;
-                        sumR += (p >> 16) & 0xFF;
-                        sumA += (p >> 24) & 0xFF;
-                        count++;
-                    }
-                    tmp[row + x] = (sumB / (uint)count) | ((sumG / (uint)count) << 8) | ((sumR / (uint)count) << 16) | ((sumA / (uint)count) << 24);
-                }
-            });
-            // Vertical back into pixels
-            Parallel.For(0, h, y =>
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    uint sumB = 0, sumG = 0, sumR = 0, sumA = 0;
-                    int count = 0;
-                    for (int k = -radius; k <= radius; k++)
-                    {
-                        int yy = y + k;
-                        if (yy < 0 || yy >= h) continue;
-                        uint p = tmp[yy * w + x];
-                        sumB += p & 0xFF;
-                        sumG += (p >> 8) & 0xFF;
-                        sumR += (p >> 16) & 0xFF;
-                        sumA += (p >> 24) & 0xFF;
-                        count++;
-                    }
-                    pixels[y * w + x] = (sumB / (uint)count) | ((sumG / (uint)count) << 8) | ((sumR / (uint)count) << 16) | ((sumA / (uint)count) << 24);
-                }
-            });
-        }
-    }
+    private static void ApplyGaussianBlurInPlace(uint[] pixels, int w, int h, double sigma) =>
+        ParallaxBoxBlur.ApplyGaussianBlurInPlace(pixels, w, h, sigma);
 }
 
 /// <summary>
@@ -238,9 +194,44 @@ public static class ParallaxCompositor
         float pointerX, float pointerY,
         double brightness, double visibility)
     {
-        Array.Clear(output, 0, outW * outH);
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(scene);
+        if (outW <= 0 || outH <= 0) return;
+        if (outW > output.Length / outH)
+            throw new ArgumentException($"Output buffer length {output.Length} is smaller than {outW}x{outH}.", nameof(output));
+
+        int pixelCount = outW * outH;
         var layers = scene.Layers;
-        if (layers.Length == 0) return;
+        if (layers is null || layers.Length == 0)
+        {
+            Array.Clear(output, 0, pixelCount);
+            return;
+        }
+
+        for (int i = 0; i < layers.Length; i++)
+        {
+            var l = layers[i] ?? throw new ArgumentException($"Parallax layer {i} is null.", nameof(scene));
+            if (l.Pixels is null || l.Width <= 0 || l.Height <= 0 || l.Width > l.Pixels.Length / l.Height)
+            {
+                throw new ArgumentException(
+                    $"Parallax layer {i} pixel buffer length {l.Pixels?.Length ?? 0} is invalid for {l.Width}x{l.Height}.",
+                    nameof(scene));
+            }
+        }
+
+        double brightnessFactor = brightness * visibility;
+        if (brightnessFactor <= 0.004)
+        {
+            Array.Clear(output, 0, pixelCount);
+            return;
+        }
+
+        bool needBrightness = brightness < 0.999 || visibility < 0.999;
+        bool firstOverwritesFullFrame = layers[0].IsOpaquePlate;
+        if (!firstOverwritesFullFrame)
+        {
+            ParallaxPixelKernels.ClearBuffer(output, outW, outH);
+        }
 
         double ampScale = outW / AmpReferenceWidth;
         double mouseX = (pointerX - 0.5f) * 2.0;
@@ -249,6 +240,7 @@ public static class ParallaxCompositor
 
         double outCx = outW * 0.5;
         double outCy = outH * 0.5;
+        bool brightnessApplied = false;
 
         for (int li = 0; li < layers.Length; li++)
         {
@@ -280,47 +272,53 @@ public static class ParallaxCompositor
             tx += layer.UserOffsetX * outW;
             ty += layer.UserOffsetY * outH;
 
-            CompositeLayer(output, outW, outH, layer, s, rotDeg, tx, ty, outCx, outCy);
+            bool overwriteDst = li == 0 && firstOverwritesFullFrame;
+            bool fuseBrightness = overwriteDst && layers.Length == 1 && needBrightness;
+            CompositeLayer(
+                output, outW, outH, layer, s, rotDeg, tx, ty, outCx, outCy,
+                overwriteDst, brightnessFactor, fuseBrightness, out bool fusedDone);
+            if (fusedDone) brightnessApplied = true;
         }
 
-        if (brightness < 0.999 || visibility < 0.999)
+        if (needBrightness && !brightnessApplied)
         {
-            ApplyBrightness(output, outW, outH, brightness * visibility);
+            ParallaxPixelKernels.ApplyBrightnessInPlace(output, outW, outH, brightnessFactor);
         }
     }
 
     /// <summary>
     /// Inverse-mapped bilinear compositing of one premultiplied layer over the output buffer.
-    /// The layer center is pinned to the output center, then translated by (tx, ty) in output pixels,
-    /// rotated by rotDeg around the center and scaled by s (output px per source px).
+    /// Dispatches to specialized identity, integer-shift, no-rotation, or general affine kernels.
     /// </summary>
     private static void CompositeLayer(
         uint[] output, int outW, int outH,
         ParallaxLayerPixels layer,
         double s, double rotDeg, double tx, double ty,
-        double outCx, double outCy)
+        double outCx, double outCy,
+        bool overwriteDst,
+        double brightnessFactor,
+        bool fuseBrightness,
+        out bool brightnessApplied)
     {
-        double rad = rotDeg * Math.PI / 180.0;
-        double cos = Math.Cos(rad) / s;
-        double sin = Math.Sin(rad) / s;
-        double srcCx = layer.Width * 0.5;
-        double srcCy = layer.Height * 0.5;
-
-        // Forward map: out = R * s * (src - srcC) + outC + t
-        // Inverse map: src = R^-1 * (out - outC - t) / s + srcC
-        //   sx =  cos * ox + sin * oy + srcCx
-        //   sy = -sin * ox + cos * oy + srcCy   where o = out - outC - t
+        brightnessApplied = false;
         int srcW = layer.Width;
         int srcH = layer.Height;
         uint[] src = layer.Pixels;
+        double srcCx = srcW * 0.5;
+        double srcCy = srcH * 0.5;
 
-        // Output-space scan clip: forward-transform the source alpha bbox corners and expand
-        // by one pixel for bilinear bleed. Sparse foreground layers skip most of the frame.
+        bool noRotation = Math.Abs(rotDeg) < 1e-6;
+        bool unitScale = noRotation && Math.Abs(s - 1.0) < 1e-6;
+
+        // Output-space scan clip for non-opaque layers
         int clipMinX = 0, clipMinY = 0, clipMaxX = outW, clipMaxY = outH;
-        if (!layer.IsOpaquePlate && layer.AlphaMaxX > layer.AlphaMinX)
+        if (!layer.IsOpaquePlate)
         {
-            double fwdCos = Math.Cos(rad) * s;
-            double fwdSin = Math.Sin(rad) * s;
+            if (layer.AlphaMaxX <= layer.AlphaMinX || layer.AlphaMaxY <= layer.AlphaMinY) return;
+
+            double radClip = rotDeg * Math.PI / 180.0;
+            double fwdCos = Math.Cos(radClip) * s;
+            double fwdSin = Math.Sin(radClip) * s;
             double minOx = double.MaxValue, minOy = double.MaxValue, maxOx = double.MinValue, maxOy = double.MinValue;
             for (int ci = 0; ci < 4; ci++)
             {
@@ -340,97 +338,50 @@ public static class ParallaxCompositor
             if (clipMaxX <= clipMinX || clipMaxY <= clipMinY) return;
         }
 
-        int cMinX = clipMinX, cMaxX = clipMaxX;
-        Parallel.For(clipMinY, clipMaxY, y =>
+        if (unitScale)
         {
-            double oy = y - outCy - ty;
-            // Row-start source coords at x = 0
-            double sxRow = sin * oy + cos * (0.0 - outCx - tx) + srcCx;
-            double syRow = cos * oy - sin * (0.0 - outCx - tx) + srcCy;
-            // Per-pixel increments along +x
-            double dxs = cos;
-            double dys = -sin;
-
-            int outRow = y * outW;
-            for (int x = cMinX; x < cMaxX; x++)
+            double shiftX = outCx + tx - srcCx;
+            double shiftY = outCy + ty - srcCy;
+            int dx = (int)Math.Round(shiftX);
+            int dy = (int)Math.Round(shiftY);
+            if (Math.Abs(shiftX - dx) < 1e-5 && Math.Abs(shiftY - dy) < 1e-5)
             {
-                double sx = sxRow + x * dxs;
-                double sy = syRow + x * dys;
+                if (overwriteDst)
+                {
+                    if (dx == 0 && dy == 0 && srcW == outW && srcH == outH)
+                    {
+                        ParallaxPixelKernels.CopyIdentityOpaque(src, output, outW, outH, brightnessFactor, fuseBrightness);
+                    }
+                    else
+                    {
+                        ParallaxPixelKernels.CompositeIntegerShiftOpaque(src, srcW, srcH, output, outW, outH, dx, dy, brightnessFactor, fuseBrightness);
+                    }
+                    brightnessApplied = fuseBrightness;
+                    return;
+                }
 
-                int x0 = (int)Math.Floor(sx);
-                int y0 = (int)Math.Floor(sy);
-                if (x0 < -1 || y0 < -1 || x0 >= srcW || y0 >= srcH) continue;
-
-                double fx = sx - x0;
-                double fy = sy - y0;
-
-                uint c00 = Sample(src, srcW, srcH, x0, y0);
-                uint c10 = Sample(src, srcW, srcH, x0 + 1, y0);
-                uint c01 = Sample(src, srcW, srcH, x0, y0 + 1);
-                uint c11 = Sample(src, srcW, srcH, x0 + 1, y0 + 1);
-
-                // Fast skip when all four taps are fully transparent (sparse foreground interiors).
-                if ((c00 & 0xFF000000) == 0 && (c10 & 0xFF000000) == 0 && (c01 & 0xFF000000) == 0 && (c11 & 0xFF000000) == 0) continue;
-
-                double w00 = (1.0 - fx) * (1.0 - fy);
-                double w10 = fx * (1.0 - fy);
-                double w01 = (1.0 - fx) * fy;
-                double w11 = fx * fy;
-
-                double b = w00 * (c00 & 0xFF) + w10 * (c10 & 0xFF) + w01 * (c01 & 0xFF) + w11 * (c11 & 0xFF);
-                double g = w00 * ((c00 >> 8) & 0xFF) + w10 * ((c10 >> 8) & 0xFF) + w01 * ((c01 >> 8) & 0xFF) + w11 * ((c11 >> 8) & 0xFF);
-                double r = w00 * ((c00 >> 16) & 0xFF) + w10 * ((c10 >> 16) & 0xFF) + w01 * ((c01 >> 16) & 0xFF) + w11 * ((c11 >> 16) & 0xFF);
-                double a = w00 * ((c00 >> 24) & 0xFF) + w10 * ((c10 >> 24) & 0xFF) + w01 * ((c01 >> 24) & 0xFF) + w11 * ((c11 >> 24) & 0xFF);
-
-                if (a <= 0.5) continue;
-
-                // Premultiplied source-over: out = src + dst * (1 - srcA/255)
-                int idx = outRow + x;
-                uint dst = output[idx];
-                double inv = 1.0 - a / 255.0;
-                // Round-to-nearest: bilinear weights sum to 1.0 within a few ulps, and truncating
-                // would turn a mathematically-opaque 254.999… alpha into a visible 254 transparency leak.
-                uint db = (uint)(b + (dst & 0xFF) * inv + 0.5);
-                uint dg = (uint)(g + ((dst >> 8) & 0xFF) * inv + 0.5);
-                uint dr = (uint)(r + ((dst >> 16) & 0xFF) * inv + 0.5);
-                uint da = (uint)(a + ((dst >> 24) & 0xFF) * inv + 0.5);
-                output[idx] = ClampU(db) | (ClampU(dg) << 8) | (ClampU(dr) << 16) | (ClampU(da) << 24);
+                ParallaxPixelKernels.CompositeIntegerShiftBlend(
+                    src, srcW, srcH, output, outW, outH, dx, dy,
+                    clipMinX, clipMaxX, clipMinY, clipMaxY, overwriteDst: false);
+                return;
             }
-        });
-    }
+        }
 
-    private static uint Sample(uint[] src, int w, int h, int x, int y)
-    {
-        if ((uint)x >= (uint)w || (uint)y >= (uint)h) return 0;
-        return src[y * w + x];
-    }
-
-    private static uint ClampU(uint v) => v > 255 ? 255u : v;
-
-    private static void ApplyBrightness(uint[] output, int outW, int outH, double factor)
-    {
-        factor = Math.Clamp(factor, 0.0, 1.5);
-        int len = outW * outH;
-        if (factor <= 0.004)
+        if (noRotation)
         {
-            Array.Clear(output, 0, len);
+            ParallaxPixelKernels.CompositeNoRotation(
+                src, srcW, srcH, output, outW, outH,
+                1.0 / s, outCx + tx, outCy + ty, srcCx, srcCy,
+                clipMinX, clipMaxX, clipMinY, clipMaxY, overwriteDst);
             return;
         }
-        // 256-entry LUT so the pass is pure memory bandwidth.
-        var lut = new byte[256];
-        for (int i = 0; i < 256; i++) lut[i] = (byte)Math.Min(255, (int)Math.Round(i * factor));
-        Parallel.For(0, outH, y =>
-        {
-            int row = y * outW;
-            for (int x = 0; x < outW; x++)
-            {
-                uint p = output[row + x];
-                uint b = lut[p & 0xFF];
-                uint g = lut[(p >> 8) & 0xFF];
-                uint r = lut[(p >> 16) & 0xFF];
-                uint a = lut[(p >> 24) & 0xFF];
-                output[row + x] = b | (g << 8) | (r << 16) | (a << 24);
-            }
-        });
+
+        double rad = rotDeg * Math.PI / 180.0;
+        double cos = Math.Cos(rad) / s;
+        double sin = Math.Sin(rad) / s;
+        ParallaxPixelKernels.CompositeGeneralAffine(
+            src, srcW, srcH, output, outW, outH,
+            cos, sin, outCx + tx, outCy + ty, srcCx, srcCy,
+            clipMinX, clipMaxX, clipMinY, clipMaxY, overwriteDst);
     }
 }

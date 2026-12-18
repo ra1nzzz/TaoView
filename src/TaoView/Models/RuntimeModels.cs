@@ -392,8 +392,33 @@ public sealed class QuickNoteEntry
     public bool IsDeleted { get; set; } = false;
     public string? RemoteSha { get; set; }
     public int CurrentVersionNumber { get; set; } = 1;
+    public long Revision { get; set; } = 1;
     public List<QuickNoteVersion> Versions { get; set; } = new();
 }
+
+public enum NoteSaveOutcome
+{
+    Saved,
+    NoChange,
+    ConflictCreatedCopy,
+    NoteNotFound,
+    StorageError
+}
+
+public sealed record NoteUpdateResult(
+    NoteSaveOutcome Outcome,
+    QuickNoteEntry? Note,
+    QuickNoteEntry? ConflictCopy = null,
+    string? ErrorMessage = null);
+
+public sealed record NoteContentChangedEventArgs(
+    QuickNoteEntry Note,
+    string? SourceEditorId);
+
+public sealed record NotesStorageStatus(
+    bool IsInRecoveryMode,
+    string? RecoveryWarning,
+    string? LastSaveError);
 
 public sealed class GitHubRouteProbeResult
 {

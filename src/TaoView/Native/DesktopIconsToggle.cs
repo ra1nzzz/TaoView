@@ -26,6 +26,9 @@ public sealed class DesktopIconsToggle : IDesktopIconsToggle
     [DllImport("user32.dll")]
     private static extern bool ShowWindow(nint hWnd, int nCmdShow);
 
+    internal Func<nint> FindDesktopListViewFunc { get; set; } = FindDesktopListView;
+    internal Func<nint, int, bool> ShowWindowFunc { get; set; } = (hwnd, cmd) => ShowWindow(hwnd, cmd);
+
     public bool IsHiddenByTaoView { get; private set; }
 
     public static nint FindShellDefView()
@@ -90,33 +93,43 @@ public sealed class DesktopIconsToggle : IDesktopIconsToggle
 
     public void RestoreOriginalState(string backupFilePath)
     {
+        TryRestoreOriginalState(backupFilePath);
+    }
+
+    internal bool TryRestoreOriginalState(string backupFilePath)
+    {
         try
         {
             var backup = BackupStateStore.Load(backupFilePath);
             if (backup.OriginalDesktopIconsVisible.HasValue)
             {
-                nint target = FindDesktopListView();
-                if (target != 0)
+                nint target = FindDesktopListViewFunc();
+                if (target == 0)
                 {
-                    ShowWindow(target, backup.OriginalDesktopIconsVisible.Value
-                        ? Win32Constants.SW_SHOW
-                        : Win32Constants.SW_HIDE);
+                    // Desktop ListView missing (e.g. Explorer restarting); retain backup record for retry
+                    return false;
                 }
+                ShowWindowFunc(target, backup.OriginalDesktopIconsVisible.Value
+                    ? Win32Constants.SW_SHOW
+                    : Win32Constants.SW_HIDE);
                 BackupStateStore.Update(backupFilePath, s => s.OriginalDesktopIconsVisible = null);
+                IsHiddenByTaoView = false;
+                return true;
             }
             else if (IsHiddenByTaoView)
             {
-                nint target = FindDesktopListView();
-                if (target != 0) ShowWindow(target, Win32Constants.SW_SHOW);
+                nint target = FindDesktopListViewFunc();
+                if (target == 0) return false;
+                ShowWindowFunc(target, Win32Constants.SW_SHOW);
+                IsHiddenByTaoView = false;
+                return true;
             }
+            IsHiddenByTaoView = false;
+            return true;
         }
         catch
         {
-            // Best-effort restore
-        }
-        finally
-        {
-            IsHiddenByTaoView = false;
+            return false;
         }
     }
 }

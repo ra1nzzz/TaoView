@@ -3,47 +3,56 @@
                     xmlns:sys="clr-namespace:System;assembly=mscorlib">
 
     <!-- Design System 2.0 Canonical Convergence Tokens (4pt / 16u Grid + L0-L3 Material Hierarchy) -->
+    <!-- Mirrored in C# by Models/TaoTokens.cs; text tiers and themed glass brushes live in GlassTheme.xaml. -->
 
-    <!-- Converged CornerRadius Ladder: 4 / 8 / 12 / 16 / 24 (L3 Floats = 16, Dock = 24, Cards = 24) -->
+    <!-- Converged CornerRadius Ladder: 2 / 4 / 6 / 8 / 12 / 16 / 24 (L3 Floats = 16, Dock = 24) -->
+    <CornerRadius x:Key="TaoRadius2">2</CornerRadius>
     <CornerRadius x:Key="TaoRadius4">4</CornerRadius>
+    <CornerRadius x:Key="TaoRadius6">6</CornerRadius>
     <CornerRadius x:Key="TaoRadius8">8</CornerRadius>
     <CornerRadius x:Key="TaoRadius12">12</CornerRadius>
     <CornerRadius x:Key="TaoRadius16">16</CornerRadius>
     <CornerRadius x:Key="TaoRadius24">24</CornerRadius>
 
-    <!-- Converged 6-Step Type Scale (11 / 12 / 13 / 15 / 20 / 32) -->
-    <sys:Double x:Key="TaoTypeCaption">11</sys:Double>
-    <sys:Double x:Key="TaoTypeLabel">12</sys:Double>
-    <sys:Double x:Key="TaoTypeBody">13</sys:Double>
+    <!-- Converged 9-Step Type Scale (9.5 / 10.5 / 11.5 / 12.5 / 13.5 / 15 / 17 / 22 / 34) -->
+    <sys:Double x:Key="TaoTypeNano">9.5</sys:Double>
+    <sys:Double x:Key="TaoTypeMicro">10.5</sys:Double>
+    <sys:Double x:Key="TaoTypeCaption">11.5</sys:Double>
+    <sys:Double x:Key="TaoTypeBody">12.5</sys:Double>
+    <sys:Double x:Key="TaoTypeBodyL">13.5</sys:Double>
     <sys:Double x:Key="TaoTypeTitle">15</sys:Double>
-    <sys:Double x:Key="TaoTypeTitleL">20</sys:Double>
-    <sys:Double x:Key="TaoTypeDisplay">32</sys:Double>
+    <sys:Double x:Key="TaoTypeTitleL">17</sys:Double>
+    <sys:Double x:Key="TaoTypeHeadline">22</sys:Double>
+    <sys:Double x:Key="TaoTypeDisplay">34</sys:Double>
 
-    <!-- 9-Step Neutral White Alpha Ramp -->
-    <SolidColorBrush x:Key="TaoFillSubtleBrush" Color="#0FFFFFFF" />
-    <SolidColorBrush x:Key="TaoFillHoverBrush" Color="#1AFFFFFF" />
-    <SolidColorBrush x:Key="TaoFillActiveBrush" Color="#29FFFFFF" />
+    <!-- Optical Leading Ladder (TaoLeading* prefix keeps TaoType* strictly synced with Models/TaoTokens.cs) -->
+    <sys:Double x:Key="TaoLeadingMicro">14</sys:Double>
+    <sys:Double x:Key="TaoLeadingCaption">16</sys:Double>
+    <sys:Double x:Key="TaoLeadingBody">18</sys:Double>
+    <sys:Double x:Key="TaoLeadingBodyL">20</sys:Double>
+    <sys:Double x:Key="TaoLeadingTitle">21</sys:Double>
+    <sys:Double x:Key="TaoLeadingTitleL">24</sys:Double>
+    <sys:Double x:Key="TaoLeadingHeadline">28</sys:Double>
+    <sys:Double x:Key="TaoLeadingDisplay">40</sys:Double>
+
+    <!-- Motion Duration Tokens (Hover in 90ms, Hover out 180ms, Micro 120ms, Fast 160ms) -->
+    <Duration x:Key="TaoDurationHoverIn">0:0:0.09</Duration>
+    <Duration x:Key="TaoDurationHoverOut">0:0:0.18</Duration>
+    <Duration x:Key="TaoDurationMicro">0:0:0.12</Duration>
+    <Duration x:Key="TaoDurationFast">0:0:0.16</Duration>
+    <Duration x:Key="TaoDurationMenuOpen">0:0:0.12</Duration>
+
+    <!-- 5-Step White Text Hierarchy (Muted stays >= 60% white so small text keeps contrast on glass) -->
+    <SolidColorBrush x:Key="TaoTextPrimaryBrush" Color="#FFFFFFFF" />
+    <SolidColorBrush x:Key="TaoTextStrongBrush" Color="#E6FFFFFF" />
+    <SolidColorBrush x:Key="TaoTextSecondaryBrush" Color="#B3FFFFFF" />
+    <SolidColorBrush x:Key="TaoTextMutedBrush" Color="#99FFFFFF" />
+    <SolidColorBrush x:Key="TaoTextFaintBrush" Color="#66FFFFFF" />
+
+    <!-- Hairline divider (theme-independent) -->
     <SolidColorBrush x:Key="TaoStrokeDividerBrush" Color="#14FFFFFF" />
-    <SolidColorBrush x:Key="TaoStrokeSurfaceBrush" Color="#1FFFFFFF" />
-    <SolidColorBrush x:Key="TaoStrokeControlBrush" Color="#33FFFFFF" />
-    <SolidColorBrush x:Key="TaoTextTertiaryBrush" Color="#85FFFFFF" />
-    <SolidColorBrush x:Key="TaoTextSecondaryBrush" Color="#ADFFFFFF" />
-    <SolidColorBrush x:Key="TaoTextPrimaryBrush" Color="#EBFFFFFF" />
 
-    <!-- Single Accent & Semantic Colors -->
-    <Color x:Key="TaoTokenAccentColor">#3D7FFF</Color>
-    <SolidColorBrush x:Key="TaoTokenAccentBrush" Color="#3D7FFF" />
-    <SolidColorBrush x:Key="TaoTokenAccentFillBrush" Color="#293D7FFF" />
-    <SolidColorBrush x:Key="TaoTokenAccentStrokeBrush" Color="#663D7FFF" />
-    <SolidColorBrush x:Key="TaoTokenSuccessBrush" Color="#3AD29F" />
-    <SolidColorBrush x:Key="TaoTokenWarnBrush" Color="#F2BE00" />
-    <SolidColorBrush x:Key="TaoTokenDangerBrush" Color="#E5484D" />
-
-    <!-- L1 / L2 / L3 Solid Material Surfaces & Unified L3 Float Shadow -->
-    <SolidColorBrush x:Key="TaoL1SurfaceBrush" Color="#CC121214" />
-    <SolidColorBrush x:Key="TaoL2SurfaceBrush" Color="#E0121214" />
-    <SolidColorBrush x:Key="TaoL3FloatSurfaceBrush" Color="#F51C1C20" />
-
+    <!-- Unified L3 Float Shadow -->
     <DropShadowEffect x:Key="TaoFloatShadow"
                       Color="#000000"
                       BlurRadius="16"

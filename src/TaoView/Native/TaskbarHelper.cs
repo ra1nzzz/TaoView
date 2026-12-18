@@ -33,6 +33,11 @@ public sealed class TaskbarHelper : ITaskbarHelper
 
     private volatile bool _silentSamplingActive;
 
+    internal Func<nint> FindPrimaryTrayFunc { get; set; } = () => FindWindowW("Shell_TrayWnd", null);
+    internal Func<nint, nint> FindSecondaryTrayFunc { get; set; } = after => FindWindowExW(0, after, "Shell_SecondaryTrayWnd", null);
+    internal Func<nint, bool> ShowAllTaskbarsFunc { get; set; } = DefaultShowAllTaskbarWindows;
+    internal Func<bool, bool> ApplyAutoHideFunc { get; set; } = DefaultApplyAutoHideState;
+
     public bool IsHiddenByTaoView { get; private set; }
 
     public void SetSilentSamplingGuard(bool active)
@@ -94,23 +99,41 @@ public sealed class TaskbarHelper : ITaskbarHelper
 
     public void RestoreOriginalState(string backupFilePath)
     {
+        TryRestoreOriginalState(backupFilePath);
+    }
+
+    internal bool TryRestoreOriginalState(string backupFilePath)
+    {
         // Clear flag FIRST so event-driven re-hide guard does not fight restore
         IsHiddenByTaoView = false;
 
         try
         {
-            ShowAllTaskbarWindows();
+            if (FindPrimaryTrayFunc() == 0)
+            {
+                // Taskbar window missing (e.g. Explorer restarting); keep backup intact for retry
+                return false;
+            }
+
+            if (!ShowAllTaskbarsFunc(FindPrimaryTrayFunc()))
+            {
+                return false;
+            }
 
             var state = BackupStateStore.Load(backupFilePath);
             if (state.OriginalTaskbarAutoHide.HasValue)
             {
-                ApplyAutoHideState(state.OriginalTaskbarAutoHide.Value);
+                if (!ApplyAutoHideFunc(state.OriginalTaskbarAutoHide.Value))
+                {
+                    return false;
+                }
                 BackupStateStore.Update(backupFilePath, s => s.OriginalTaskbarAutoHide = null);
             }
+            return true;
         }
         catch
         {
-            // Best-effort restore
+            return false;
         }
     }
 
@@ -144,24 +167,20 @@ public sealed class TaskbarHelper : ITaskbarHelper
 
     private const uint LWA_ALPHA = 0x00000002;
 
-    private static void ShowAllTaskbarWindows()
+    private static bool DefaultShowAllTaskbarWindows(nint primary)
     {
-        nint primary = FindWindowW("Shell_TrayWnd", null);
-        if (primary != 0)
+        if (primary == 0) return false;
+        long ex = GetWindowLongPtrW(primary, Win32Constants.GWL_EXSTYLE).ToInt64();
+        if ((ex & Win32Constants.WS_EX_LAYERED) != 0)
         {
-            // Ensure alpha=255 and remove any temporary click-through flag from silent tray sampling
-            long ex = GetWindowLongPtrW(primary, Win32Constants.GWL_EXSTYLE).ToInt64();
-            if ((ex & Win32Constants.WS_EX_LAYERED) != 0)
-            {
-                SetLayeredWindowAttributes(primary, 0, 255, LWA_ALPHA);
-            }
-            if ((ex & Win32Constants.WS_EX_TRANSPARENT) != 0)
-            {
-                SetWindowLongPtrW(primary, Win32Constants.GWL_EXSTYLE, new nint(ex & ~Win32Constants.WS_EX_TRANSPARENT));
-            }
-            EnableWindow(primary, true);
-            ShowWindow(primary, Win32Constants.SW_SHOW);
+            SetLayeredWindowAttributes(primary, 0, 255, LWA_ALPHA);
         }
+        if ((ex & Win32Constants.WS_EX_TRANSPARENT) != 0)
+        {
+            SetWindowLongPtrW(primary, Win32Constants.GWL_EXSTYLE, new nint(ex & ~Win32Constants.WS_EX_TRANSPARENT));
+        }
+        EnableWindow(primary, true);
+        ShowWindow(primary, Win32Constants.SW_SHOW);
 
         nint sec = 0;
         int guard = 0;
@@ -170,6 +189,7 @@ public sealed class TaskbarHelper : ITaskbarHelper
             EnableWindow(sec, true);
             ShowWindow(sec, Win32Constants.SW_SHOW);
         }
+        return true;
     }
 
     private static bool GetCurrentAutoHideState()
@@ -183,7 +203,9 @@ public sealed class TaskbarHelper : ITaskbarHelper
         return ((int)state & Win32Constants.ABS_AUTOHIDE) != 0;
     }
 
-    private static bool ApplyAutoHideState(bool autoHide)
+    private static bool ApplyAutoHideState(bool autoHide) => DefaultApplyAutoHideState(autoHide);
+
+    private static bool DefaultApplyAutoHideState(bool autoHide)
     {
         nint tray = FindWindowW("Shell_TrayWnd", null);
         if (tray == 0) return false;
@@ -196,7 +218,7 @@ public sealed class TaskbarHelper : ITaskbarHelper
                 ? Win32Constants.ABS_AUTOHIDE | Win32Constants.ABS_ALWAYSONTOP
                 : Win32Constants.ABS_ALWAYSONTOP
         };
-        SHAppBarMessage(Win32Constants.ABM_SETSTATE, ref abd);
-        return true;
+        nuint res = SHAppBarMessage(Win32Constants.ABM_SETSTATE, ref abd);
+        return res != 0;
     }
 }

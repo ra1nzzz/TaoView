@@ -2,11 +2,12 @@
 #include <cstdint>
 #include <cmath>
 #include <d2d1.h>
+#include "version.h"
 
 namespace tao::tokens {
 
-inline constexpr wchar_t kVersionW[] = L"3.1.0";
-inline constexpr char kVersionA[] = "3.1.0";
+inline constexpr wchar_t kVersionW[] = TAOVIEW_VER_WSTR;
+inline constexpr char kVersionA[] = TAOVIEW_VER_STR;
 inline constexpr int kConfigSchemaVersion = 5;
 
 // Modular 16px Micro-Grid Geometry (Design System 2.0)

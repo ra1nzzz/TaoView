@@ -451,7 +451,7 @@ public sealed class AgentSpriteControl : Grid
             Background = HelpBadgeBgBrush,
             BorderBrush = HelpBadgeBorderBrush,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(5),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
             Padding = new Thickness(3.5, 0, 3.5, 0),
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
@@ -465,7 +465,7 @@ public sealed class AgentSpriteControl : Grid
             Child = new TextBlock
             {
                 Text = "?!",
-                FontSize = 9,
+                FontSize = TaoTokens.TypeNano,
                 FontWeight = FontWeights.Bold,
                 Foreground = HelpBadgeTextBrush
             }
@@ -490,7 +490,7 @@ public sealed class AgentSpriteControl : Grid
         {
             Width = 13,
             Height = 8,
-            CornerRadius = new CornerRadius(2),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusXs),
             Background = FreezeSolid(Color.FromArgb(0xCC, 0x26, 0x12, 0x12)),
             BorderBrush = LowQuotaDangerBrush,
             BorderThickness = new Thickness(1),
@@ -599,7 +599,7 @@ public sealed class AgentSpriteControl : Grid
         _zzzFallback = new TextBlock
         {
             Text = "zZ",
-            FontSize = 9,
+            FontSize = TaoTokens.TypeNano,
             FontWeight = FontWeights.SemiBold,
             Foreground = ZzzTextBrush,
             HorizontalAlignment = HorizontalAlignment.Right,
@@ -737,7 +737,7 @@ public sealed class AgentSpriteControl : Grid
 
     internal void StepVSync(double nowSec, double dt)
     {
-        if (!IsLoaded || !_isActivityEnabled || !TaoMotion.IsMotionEnabled)
+        if (!IsLoaded || !_isActivityEnabled || !TaoMotion.IsAmbientMotionEnabled)
         {
             ApplyStaticRestPose();
             AgentStageFrameDriver.Unregister(this);
@@ -961,7 +961,7 @@ public sealed class AgentSpriteControl : Grid
         if (!string.IsNullOrEmpty(e.PropertyName) && e.PropertyName != nameof(TaoMotion.IsMotionEnabled)) return;
         Dispatcher.BeginInvoke(() =>
         {
-            if (!TaoMotion.IsMotionEnabled)
+            if (!TaoMotion.IsAmbientMotionEnabled)
             {
                 ApplyStaticRestPose();
             }
@@ -980,7 +980,7 @@ public sealed class AgentSpriteControl : Grid
 
     private bool ShouldRunVSyncLoop()
     {
-        if (!IsLoaded || !_isActivityEnabled || !TaoMotion.IsMotionEnabled) return false;
+        if (!IsLoaded || !_isActivityEnabled || !TaoMotion.IsAmbientMotionEnabled) return false;
         if (IsTransientActive(AgentStageFrameDriver.NowSec)) return true;
         if (_state == AgentActivityState.NeedsHelp || _state == AgentActivityState.Working || _state == AgentActivityState.Done) return true;
         if (!_isDeepIdle) return true;
@@ -1098,7 +1098,7 @@ public sealed class AgentSpriteControl : Grid
         if (_spriteImage.Visibility != Visibility.Visible)
             _spriteImage.Visibility = Visibility.Visible;
 
-        if (crossfade && _spriteImage.Source != null && TaoMotion.IsMotionEnabled)
+        if (crossfade && _spriteImage.Source != null && TaoMotion.IsAmbientMotionEnabled)
         {
             _spritePrevImage.Source = _spriteImage.Source;
             if (_spritePrevImage.Visibility != Visibility.Visible)
@@ -1129,7 +1129,7 @@ public sealed class AgentSpriteControl : Grid
 
         bool isNeedsHelp = _state == AgentActivityState.NeedsHelp;
         bool showSparkle = _state == AgentActivityState.Done || AgentStageFrameDriver.NowSec < _clickSparkleUntilSec;
-        bool showZzz = _state == AgentActivityState.Idle && !_isLowQuota && !_isDeepIdle && _isActivityEnabled && TaoMotion.IsMotionEnabled;
+        bool showZzz = _state == AgentActivityState.Idle && !_isLowQuota && !_isDeepIdle && _isActivityEnabled && TaoMotion.IsAmbientMotionEnabled;
 
         ApplyFxLayer(isNeedsHelp, _helpFxFrames, fxFrame, _helpFxImage, _helpFallback);
         ApplyFxLayer(_isLowQuota && !isNeedsHelp, _lowBatteryFxFrames, fxFrame, _lowBatteryFxImage, _lowBatteryFallback);

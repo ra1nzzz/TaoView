@@ -15,10 +15,17 @@
             CornerRadius="{DynamicResource TaoContextMenuCornerRadius}"
             Background="{DynamicResource TaoGlassElevatedBrush}"
             BorderBrush="{DynamicResource TaoContextMenuBorderBrush}"
-            BorderThickness="1"
-            Effect="{StaticResource TaoPopupShadow}">
+            BorderThickness="1">
         <Grid>
+            <controls:TaoShadowPlate Elevation="Popup" CornerRadius="16" Margin="-1" />
+            <Border CornerRadius="{DynamicResource TaoContextMenuCornerRadius}"
+                    Background="{StaticResource TaoLegibilityPlateBrush}"
+                    IsHitTestVisible="False"
+                    Visibility="{DynamicResource TaoGlisseOverlayVisibility}" />
+            <controls:GlassDepthOverlay Layer="L3" CornerRadius="16" Margin="-1" Panel.ZIndex="98" />
             <controls:GlisseRimOverlay Panel.ZIndex="99"
+                                       GlassLayer="L3"
+                                       CaptureWindowBackdrop="True"
                                        CornerRadius="{DynamicResource TaoContextMenuGlisseCornerRadius}"
                                        Exponent="2.8"
                                        Shine="0.46"
@@ -36,18 +43,18 @@
                 <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <controls:MorphIcon IconName="Globe" IconSize="15" Foreground="{DynamicResource TaoAccentCyanBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
-                    <TextBlock x:Name="StatusTitle" Text="X (Twitter) 外部浏览器登录指引" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                    <TextBlock x:Name="StatusTitle" Text="X (Twitter) 外部浏览器登录指引" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                 </StackPanel>
                 <Button Style="{StaticResource TaoCloseButtonStyle}" HorizontalAlignment="Right" Width="28" Height="28" Padding="0" Click="Close_Click">
-                    <controls:MorphIcon IconName="X" IconSize="12.5" Foreground="#FFFFFFFF" />
+                    <controls:MorphIcon IconName="X" IconSize="12.5" Foreground="{StaticResource TaoTextPrimaryBrush}" />
                 </Button>
             </Grid>
 
             <TextBlock Grid.Row="1"
                        Margin="0,14,0,12"
                        TextWrapping="Wrap"
-                       FontSize="12.5"
-                       Foreground="#CCFFFFFF"
+                       FontSize="{StaticResource TaoTypeBody}"
+                       Foreground="{StaticResource TaoTextStrongBrush}"
                        Text="TaoView v2.4 已彻底移除内置 WebView2 Chromium 进程，实现百倍减重与极速冷启。点击下方按钮将在系统默认浏览器中打开 X 主页，已有时间线缓存与 RSS 资讯源可继续离线/原生同步。" />
 
                 <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">

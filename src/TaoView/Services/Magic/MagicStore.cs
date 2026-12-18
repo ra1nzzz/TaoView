@@ -37,6 +37,28 @@ internal sealed class MagicStore
         foreach (string dir in Directory.EnumerateDirectories(_rootDir))
         {
             string name = Path.GetFileName(dir);
+            if (name.StartsWith(".stage-", StringComparison.OrdinalIgnoreCase))
+            {
+                TryDeleteDirSafe(dir);
+                continue;
+            }
+            if (name.StartsWith(".bak-", StringComparison.OrdinalIgnoreCase) && name.Length >= 38)
+            {
+                string idPart = name.Substring(5, 32);
+                if (Guid.TryParseExact(idPart, "N", out var bakId))
+                {
+                    string target = GetWidgetDir(bakId);
+                    if (!Directory.Exists(target))
+                    {
+                        try { Directory.Move(dir, target); } catch { }
+                    }
+                    else
+                    {
+                        TryDeleteDirSafe(dir);
+                    }
+                }
+                continue;
+            }
             if (Guid.TryParseExact(name, "N", out var id))
                 yield return id;
         }
@@ -75,21 +97,73 @@ internal sealed class MagicStore
         out string error)
     {
         error = string.Empty;
+        string idHex = widgetId.ToString("N");
+        string nonce = Guid.NewGuid().ToString("N")[..8];
+        string targetDir = GetWidgetDir(widgetId);
+        string stageDir = Path.Combine(_rootDir, $".stage-{idHex}-{nonce}");
+        string bakDir = Path.Combine(_rootDir, $".bak-{idHex}-{nonce}");
+
         try
         {
-            string dir = GetWidgetDir(widgetId);
-            Directory.CreateDirectory(dir);
-            AtomicWriteUtf8(Path.Combine(dir, "manifest.json"), formattedManifestJson);
-            AtomicWriteUtf8(Path.Combine(dir, "meta.json"), JsonSerializer.Serialize(meta, JsonOptions));
-            if (!TrySaveState(widgetId, plan, state, out error))
+            if (!TrySerializeStateJson(plan, state, out string stateJson, out error))
                 return false;
+
+            Directory.CreateDirectory(stageDir);
+            if (Directory.Exists(targetDir))
+            {
+                foreach (string existingFile in Directory.EnumerateFiles(targetDir))
+                {
+                    string fn = Path.GetFileName(existingFile);
+                    if (fn.Equals("manifest.json", StringComparison.OrdinalIgnoreCase) ||
+                        fn.Equals("meta.json", StringComparison.OrdinalIgnoreCase) ||
+                        fn.Equals("state.json", StringComparison.OrdinalIgnoreCase) ||
+                        fn.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    File.Copy(existingFile, Path.Combine(stageDir, fn), overwrite: true);
+                }
+            }
+
+            string manifestPath = Path.Combine(stageDir, "manifest.json");
+            string metaPath = Path.Combine(stageDir, "meta.json");
+            string statePath = Path.Combine(stageDir, "state.json");
+
+            File.WriteAllText(manifestPath, formattedManifestJson, Utf8NoBom);
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, JsonOptions), Utf8NoBom);
+            File.WriteAllText(statePath, stateJson, Utf8NoBom);
+
+            if (!File.Exists(manifestPath) || !File.Exists(metaPath) || !File.Exists(statePath))
+            {
+                error = "小组件暂存目录文件校验失败";
+                return false;
+            }
+
+            if (Directory.Exists(targetDir))
+                Directory.Move(targetDir, bakDir);
+
+            Directory.Move(stageDir, targetDir);
+            TryDeleteDirSafe(bakDir);
             return true;
         }
         catch (Exception ex)
         {
+            if (!Directory.Exists(targetDir) && Directory.Exists(bakDir))
+            {
+                try { Directory.Move(bakDir, targetDir); } catch { }
+            }
             error = ex.Message;
             return false;
         }
+        finally
+        {
+            TryDeleteDirSafe(stageDir);
+        }
+    }
+
+    private static void TryDeleteDirSafe(string dir)
+    {
+        try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); } catch { }
     }
 
     public void SaveMetaSafe(Guid widgetId, MagicWidgetMeta meta)
@@ -163,32 +237,8 @@ internal sealed class MagicStore
         error = string.Empty;
         try
         {
-            var payload = new Dictionary<string, object?>(StringComparer.Ordinal);
-            foreach (var (key, spec) in plan.StateSpecs)
-            {
-                if (!state.Values.TryGetValue(key, out var val)) continue;
-                payload[key] = SerializeStateValue(spec, val);
-            }
-            if (state.PinnedFeedItems.Count > 0)
-            {
-                payload["__pinnedFeedItems"] = state.PinnedFeedItems.Take(20).Select(p => new Dictionary<string, object?>
-                {
-                    ["sourceId"] = p.SourceId,
-                    ["itemKey"] = p.ItemKey,
-                    ["title"] = p.Title,
-                    ["url"] = p.Url,
-                    ["sourceName"] = p.SourceName,
-                    ["publishedUtc"] = p.PublishedUtc?.ToString("O"),
-                    ["pinnedAtUtc"] = p.PinnedAtUtc.ToString("O")
-                }).ToList();
-            }
-
-            string json = JsonSerializer.Serialize(payload, JsonOptions);
-            if (Encoding.UTF8.GetByteCount(json) > MaxStateBytes)
-            {
-                error = $"小组件状态超出 {MaxStateBytes} 字节上限";
+            if (!TrySerializeStateJson(plan, state, out string json, out error))
                 return false;
-            }
 
             string dir = GetWidgetDir(widgetId);
             Directory.CreateDirectory(dir);
@@ -200,6 +250,38 @@ internal sealed class MagicStore
             error = ex.Message;
             return false;
         }
+    }
+
+    private static bool TrySerializeStateJson(MagicCompiledPlan plan, MagicWidgetStateBag state, out string json, out string error)
+    {
+        error = string.Empty;
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var (key, spec) in plan.StateSpecs)
+        {
+            if (!state.Values.TryGetValue(key, out var val)) continue;
+            payload[key] = SerializeStateValue(spec, val);
+        }
+        if (state.PinnedFeedItems.Count > 0)
+        {
+            payload["__pinnedFeedItems"] = state.PinnedFeedItems.Take(20).Select(p => new Dictionary<string, object?>
+            {
+                ["sourceId"] = p.SourceId,
+                ["itemKey"] = p.ItemKey,
+                ["title"] = p.Title,
+                ["url"] = p.Url,
+                ["sourceName"] = p.SourceName,
+                ["publishedUtc"] = p.PublishedUtc?.ToString("O"),
+                ["pinnedAtUtc"] = p.PinnedAtUtc.ToString("O")
+            }).ToList();
+        }
+
+        json = JsonSerializer.Serialize(payload, JsonOptions);
+        if (Encoding.UTF8.GetByteCount(json) > MaxStateBytes)
+        {
+            error = $"小组件状态超出 {MaxStateBytes} 字节上限";
+            return false;
+        }
+        return true;
     }
 
     public void DeleteWidgetDirectorySafe(Guid widgetId)

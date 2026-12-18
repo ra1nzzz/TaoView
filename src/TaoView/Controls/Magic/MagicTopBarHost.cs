@@ -28,8 +28,8 @@ public sealed class MagicTopBarHost : Border
     private static readonly Brush ShellBg = Freeze(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
     private static readonly Brush ShellBorder = Freeze(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF));
     private static readonly Brush PrimaryBrush = Freeze(Color.FromRgb(0xFF, 0xFF, 0xFF));
-    private static readonly Brush SecondaryBrush = Freeze(Color.FromArgb(0xD9, 0xFF, 0xFF, 0xFF));
-    private static readonly Brush MutedBrush = Freeze(Color.FromArgb(0x8C, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush SecondaryBrush = TaoBrushes.TextStrong;
+    private static readonly Brush MutedBrush = TaoBrushes.TextMuted;
     private static readonly Brush SuccessBrush = Freeze(Color.FromRgb(0x3A, 0xD2, 0x9F));
     private static readonly Brush WarnBrush = Freeze(Color.FromRgb(0xF2, 0xBE, 0x00));
     private static readonly Brush DangerBrush = Freeze(Color.FromRgb(0xE5, 0x48, 0x4D));
@@ -117,7 +117,7 @@ public sealed class MagicTopBarHost : Border
 
         Height = 24;
         MaxWidth = isPreview ? 420 : 720;
-        CornerRadius = new CornerRadius(7);
+        CornerRadius = new CornerRadius(TaoTokens.RadiusMd);
         Background = Brushes.Transparent;
         BorderBrush = Brushes.Transparent;
         BorderThickness = new Thickness(0);
@@ -409,13 +409,13 @@ public sealed class MagicTopBarHost : Border
                 return new Border
                 {
                     Background = BadgeBg,
-                    CornerRadius = new CornerRadius(5),
+                    CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
                     Padding = new Thickness(5, 1, 5, 1),
                     VerticalAlignment = VerticalAlignment.Center,
                     Child = new TextBlock
                     {
                         Text = node.Text,
-                        FontSize = 10,
+                        FontSize = TaoTokens.TypeMicro,
                         FontWeight = FontWeights.Medium,
                         Foreground = ResolveTone(node.Tone, accentBrush),
                         TextTrimming = TextTrimming.CharacterEllipsis,
@@ -430,7 +430,7 @@ public sealed class MagicTopBarHost : Border
                     {
                         Width = 46,
                         Height = 3.5,
-                        CornerRadius = new CornerRadius(2),
+                        CornerRadius = new CornerRadius(TaoTokens.RadiusXs),
                         Background = TrackBrush,
                         VerticalAlignment = VerticalAlignment.Center,
                         ClipToBounds = true
@@ -439,7 +439,7 @@ public sealed class MagicTopBarHost : Border
                     {
                         Width = Math.Round(46 * frac),
                         HorizontalAlignment = HorizontalAlignment.Left,
-                        CornerRadius = new CornerRadius(2),
+                        CornerRadius = new CornerRadius(TaoTokens.RadiusXs),
                         Background = ResolveTone(node.Tone == MagicTone.Primary ? MagicTone.Accent : node.Tone, accentBrush)
                     };
                     return outer;
@@ -487,7 +487,7 @@ public sealed class MagicTopBarHost : Border
                         Height = 20,
                         Padding = new Thickness(6, 0, 6, 0),
                         VerticalAlignment = VerticalAlignment.Center,
-                        FontSize = 11,
+                        FontSize = TaoTokens.TypeCaption,
                         Foreground = ResolveTone(node.Tone, accentBrush),
                         Content = string.IsNullOrWhiteSpace(node.Text) ? "操作" : node.Text
                     };
@@ -621,7 +621,7 @@ public sealed class MagicTopBarHost : Border
                 new TextBlock
                 {
                     Text = text,
-                    FontSize = 11,
+                    FontSize = TaoTokens.TypeCaption,
                     Foreground = isWarn ? WarnBrush : SecondaryBrush,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     MaxWidth = 180,

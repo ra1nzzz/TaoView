@@ -34,7 +34,7 @@ public partial class DockPreviewWindow : Window
     private static readonly Brush CardHoverBgBrush = FreezeBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF));
     private static readonly Brush CardBorderBrush = FreezeBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
     private static readonly Brush ActiveBorderBrush = FreezeBrush(Color.FromArgb(0x66, 0x3D, 0x7F, 0xFF));
-    private static readonly Brush TitleTextBrush = FreezeBrush(Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush TitleTextBrush = TaoBrushes.TextStrong;
     private static readonly Brush CloseHoverBrush = FreezeBrush(Color.FromArgb(0xCC, 0xE5, 0x48, 0x4D));
     private static readonly Brush SubtleBgBrush = FreezeBrush(Color.FromArgb(0x33, 0x00, 0x00, 0x00));
 
@@ -55,6 +55,9 @@ public partial class DockPreviewWindow : Window
     private double _lastTickSec;
     private string _currentSlotKey = string.Empty;
     private bool _needsThumbUpdate;
+    private bool _contentHiding;
+    private DispatcherTimer? _hideTimer;
+    private UIElement? _enterSurface;
 
     public bool IsPointerInside { get; private set; }
 
@@ -66,6 +69,30 @@ public partial class DockPreviewWindow : Window
     public DockPreviewWindow()
     {
         InitializeComponent();
+        WireWindowEvents();
+    }
+
+    internal DockPreviewWindow(bool headlessForTest)
+    {
+        if (headlessForTest)
+        {
+            WindowStyle = WindowStyle.None;
+            ShowInTaskbar = false;
+            ShowActivated = false;
+            Left = -24000;
+            Top = -24000;
+            CardsPanel = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+            Content = new Border { Child = CardsPanel };
+        }
+        else
+        {
+            InitializeComponent();
+        }
+        WireWindowEvents();
+    }
+
+    private void WireWindowEvents()
+    {
         MouseEnter += (_, _) =>
         {
             IsPointerInside = true;
@@ -102,6 +129,7 @@ public partial class DockPreviewWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        StopHideTimer();
         StopGlideLoop();
         UnregisterAllThumbnails();
         base.OnClosed(e);
@@ -114,6 +142,8 @@ public partial class DockPreviewWindow : Window
             HidePreview();
             return;
         }
+
+        CancelPendingHide();
 
         bool wasVisible = IsVisible;
         var visibleWindows = windows.Take(5).ToList();
@@ -153,8 +183,9 @@ public partial class DockPreviewWindow : Window
 
         if (!wasVisible)
         {
+            _contentHiding = false;
             Show();
-            TaoMotion.AnimateContainerContentFadeIn(CardsPanel, compactMenu: true);
+            PlayPreviewEnter(iconScreenDip);
         }
         _needsThumbUpdate = true;
         Dispatcher.BeginInvoke(RegisterAndLayoutThumbnails, DispatcherPriority.Loaded);
@@ -165,11 +196,89 @@ public partial class DockPreviewWindow : Window
         StopGlideLoop();
         IsPointerInside = false;
         _currentSlotKey = string.Empty;
-        UnregisterAllThumbnails();
-        if (IsVisible)
+        if (!IsVisible || _contentHiding)
         {
-            Hide();
+            if (!IsVisible)
+                UnregisterAllThumbnails();
+            return;
         }
+
+        // DWM thumbnails are not verified under whole-window alpha. Unregister, fade content, then Hide.
+        UnregisterAllThumbnails();
+        _contentHiding = true;
+        if (!TaoMotion.IsMotionEnabled)
+        {
+            FinishHide();
+            return;
+        }
+
+        TaoMotion.FadeTo(CardsPanel, 0.0, TaoDuration.Micro);
+        StopHideTimer();
+        var hideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
+        hideTimer.Tick += (_, _) =>
+        {
+            if (!ReferenceEquals(_hideTimer, hideTimer)) return;
+            StopHideTimer();
+            FinishHide();
+        };
+        _hideTimer = hideTimer;
+        hideTimer.Start();
+    }
+
+    private void StopHideTimer()
+    {
+        if (_hideTimer != null)
+        {
+            _hideTimer.Stop();
+            _hideTimer = null;
+        }
+    }
+
+    private void CancelPendingHide()
+    {
+        StopHideTimer();
+        _contentHiding = false;
+        if (_enterSurface is not null)
+            TaoMotion.CancelFade(_enterSurface, 1.0);
+        TaoMotion.CancelFade(CardsPanel, 1.0);
+    }
+
+    private void FinishHide()
+    {
+        CancelPendingHide();
+        if (IsVisible)
+            Hide();
+    }
+
+    private void PlayPreviewEnter(Rect iconScreenDip)
+    {
+        bool fromLeft = iconScreenDip.Left + iconScreenDip.Width * 0.5 < Left + Math.Max(1.0, ActualWidth) * 0.5;
+        double originX = fromLeft ? 0.0 : 1.0;
+        if (Content is not UIElement surface)
+        {
+            TaoMotion.AnimateContainerContentFadeIn(CardsPanel, compactMenu: true);
+            return;
+        }
+
+        _enterSurface = surface;
+        surface.RenderTransformOrigin = new Point(originX, 1.0);
+        surface.Opacity = 0.0;
+        TaoMotion.SpringTo(surface, "preview-enter", TaoMotion.SpringPanelPop, 0.96, 1.0, value =>
+        {
+            var rig = TaoMotionEnsureScale(surface);
+            rig.ScaleX = value;
+            rig.ScaleY = value;
+        });
+        TaoMotion.FadeTo(surface, 1.0, TaoDuration.Snappy);
+    }
+
+    private static ScaleTransform TaoMotionEnsureScale(UIElement surface)
+    {
+        if (surface.RenderTransform is ScaleTransform existing && !existing.IsFrozen)
+            return existing;
+        var scale = new ScaleTransform(1.0, 1.0);
+        surface.RenderTransform = scale;
+        return scale;
     }
 
     private void StartGlideLoop()
@@ -193,6 +302,13 @@ public partial class DockPreviewWindow : Window
     {
         if (!_isGliding || !IsVisible)
         {
+            StopGlideLoop();
+            return;
+        }
+        if (!TaoMotion.IsClientAreaAnimationEnabled)
+        {
+            _glideXSpring.Snap(_glideXSpring.Target);
+            Left = _glideXSpring.Pos;
             StopGlideLoop();
             return;
         }
@@ -237,7 +353,7 @@ public partial class DockPreviewWindow : Window
             {
                 Width = CardWidthDip,
                 Height = CardHeightDip,
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Background = CardBgBrush,
                 BorderBrush = win.IsActive ? ActiveBorderBrush : CardBorderBrush,
                 BorderThickness = new Thickness(1),
@@ -275,7 +391,7 @@ public partial class DockPreviewWindow : Window
             var titleBlock = new TextBlock
             {
                 Text = titleText,
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 Foreground = TitleTextBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
@@ -285,12 +401,12 @@ public partial class DockPreviewWindow : Window
 
             var closeBtn = new Border
             {
-                Width = 20,
-                Height = 20,
-                CornerRadius = new CornerRadius(4),
+                Width = 24,
+                Height = 24,
+                CornerRadius = new CornerRadius(TaoTokens.RadiusSm),
                 Background = System.Windows.Media.Brushes.Transparent,
                 Margin = new Thickness(4, 0, 0, 0),
-                Opacity = 0.0,
+                Opacity = 0.55,
                 Cursor = Cursors.Hand,
                 ToolTip = "关闭此窗口",
                 Child = new MorphIcon
@@ -332,7 +448,7 @@ public partial class DockPreviewWindow : Window
             {
                 Width = ThumbWidthDip,
                 Height = ThumbHeightDip,
-                CornerRadius = new CornerRadius(4),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusSm),
                 Background = SubtleBgBrush,
                 ClipToBounds = true,
                 Child = fallbackIcon
@@ -344,12 +460,12 @@ public partial class DockPreviewWindow : Window
             card.MouseEnter += (_, _) =>
             {
                 card.Background = CardHoverBgBrush;
-                closeBtn.Opacity = 1.0;
+                TaoMotion.FadeTo(closeBtn, 1.0, TaoDuration.Micro);
             };
             card.MouseLeave += (_, _) =>
             {
                 card.Background = CardBgBrush;
-                closeBtn.Opacity = 0.0;
+                TaoMotion.FadeTo(closeBtn, 0.55, TaoDuration.Micro);
             };
             card.MouseLeftButtonUp += (_, e) =>
             {

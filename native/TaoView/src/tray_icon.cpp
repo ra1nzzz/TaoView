@@ -45,6 +45,11 @@ bool TrayIconHost::Create(HINSTANCE hInst, TrayCommandCallback onCmd, void* ctx)
     return AddTrayIcon();
 }
 
+void TrayIconHost::SetUpdateCompleteHandler(TrayPayloadCallback cb, void* ctx) noexcept {
+    m_onUpdateComplete = cb;
+    m_updateCtx = ctx;
+}
+
 void TrayIconHost::Destroy() noexcept {
     if (m_hwnd && m_added) {
         NOTIFYICONDATAW nid{};
@@ -82,9 +87,21 @@ LRESULT CALLBACK TrayIconHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (self->m_onCmd) self->m_onCmd(self->m_ctx, kCmdOpenSettings);
         return 0;
     }
+    if (msg == kMsgUpdateCheckComplete) {
+        if (self->m_onUpdateComplete) {
+            self->m_onUpdateComplete(self->m_updateCtx, lp);
+        } else if (lp) {
+            HeapFree(GetProcessHeap(), 0, reinterpret_cast<void*>(lp));
+        }
+        return 0;
+    }
+    if (msg == WM_CLOSE) {
+        if (self->m_onCmd) self->m_onCmd(self->m_ctx, kCmdExit);
+        return 0;
+    }
     if (msg == WM_ENDSESSION || msg == WM_QUERYENDSESSION) {
         if (msg == WM_ENDSESSION && wp != 0 && self->m_onCmd) {
-            self->m_onCmd(self->m_ctx, kCmdExit);
+            self->m_onCmd(self->m_ctx, kCmdExitNowSyncRestore);
         }
         return TRUE;
     }

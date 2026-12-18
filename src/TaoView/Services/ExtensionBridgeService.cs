@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.IO;
 using System.IO.Pipes;
 using System.Security.Cryptography;
 using System.Text;
@@ -28,7 +27,8 @@ public interface IExtensionBridgeService
 /// <summary>
 /// TaoView Shell Protocol (TSP v1) host bus over Windows Named Pipe (line-delimited JSON-RPC 2.0):
 /// - Kernel-enforced PipeOptions.CurrentUserOnly SID isolation + constant-time 32-byte random SessionToken.
-/// - 0.00% idle CPU via async WaitForConnectionAsync / ReadLineAsync.
+/// - 0.00% idle CPU via async WaitForConnectionAsync + bounded pooled UTF-8 framing.
+/// - Single shared UTF-8 broadcast encoding + bounded per-client writer channels.
 /// - Per-extension declared permissions allowlist + graceful shutdown broadcast before upgrade/uninstall.
 /// </summary>
 public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposable
@@ -37,16 +37,10 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
     private const int MaxConcurrentClients = 8;
     private const int MaxMessageBytes = 64 * 1024;
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true
-    };
-
     private sealed class ConnectedClient : IDisposable
     {
         public required NamedPipeServerStream Pipe { get; init; }
-        public required SemaphoreSlim WriteLock { get; init; }
+        public required ExtensionClientWriter Writer { get; init; }
         public string? ExtensionId { get; set; }
         public HashSet<string> GrantedPermissions { get; } = new(StringComparer.OrdinalIgnoreCase);
         public TaskCompletionSource<bool> DisconnectedTcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -54,8 +48,8 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
         public void Dispose()
         {
             DisconnectedTcs.TrySetResult(true);
+            Writer.Dispose();
             try { Pipe.Dispose(); } catch { }
-            WriteLock.Dispose();
         }
     }
 
@@ -64,11 +58,15 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
     private readonly Func<string, IReadOnlyList<string>?> _extensionPermissionsResolver;
     private readonly Action _desktopRefreshAction;
     private readonly string _sessionToken;
+    private readonly byte[] _sessionTokenUtf8;
     private readonly CancellationTokenSource _cts = new();
     private readonly ConcurrentDictionary<Guid, ConnectedClient> _clients = new();
     private readonly SemaphoreSlim _connectionSlots = new(MaxConcurrentClients, MaxConcurrentClients);
+    private readonly object _contextCacheLock = new();
     private readonly Task _acceptLoopTask;
 
+    private ShellContextSnapshot? _cachedContext;
+    private byte[]? _cachedContextFrame;
     private ExtensionStatusPillSnapshot? _latestStatusPill;
     private bool _disposed;
 
@@ -96,6 +94,7 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
         Span<byte> tokenBytes = stackalloc byte[32];
         RandomNumberGenerator.Fill(tokenBytes);
         _sessionToken = Convert.ToHexString(tokenBytes).ToLowerInvariant();
+        _sessionTokenUtf8 = Encoding.UTF8.GetBytes(_sessionToken);
 
         _acceptLoopTask = Task.Run(AcceptLoopAsync);
     }
@@ -119,6 +118,21 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
             IsFullscreen: _isFullscreenProvider());
     }
 
+    internal byte[] GetOrEncodeContextNotificationFrame()
+    {
+        var ctx = GetCurrentContext();
+        lock (_contextCacheLock)
+        {
+            if (_cachedContext is not null && _cachedContextFrame is not null && _cachedContext.Equals(ctx))
+                return _cachedContextFrame;
+
+            byte[] frame = ExtensionBridgeCodec.SerializeContextChangedLine(ctx);
+            _cachedContext = ctx;
+            _cachedContextFrame = frame;
+            return frame;
+        }
+    }
+
     public IReadOnlyDictionary<string, string> BuildColdStartEnvironment(string extensionId)
     {
         var ctx = GetCurrentContext();
@@ -140,73 +154,90 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
     public bool IsExtensionConnected(string extensionId)
     {
         if (string.IsNullOrWhiteSpace(extensionId)) return false;
-        return _clients.Values.Any(c =>
-            string.Equals(c.ExtensionId, extensionId, StringComparison.OrdinalIgnoreCase) &&
-            c.Pipe.IsConnected);
+        foreach (var client in _clients.Values)
+        {
+            if (string.Equals(client.ExtensionId, extensionId, StringComparison.OrdinalIgnoreCase) &&
+                client.Pipe.IsConnected)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public bool TrySendIntent(string extensionId, string action, IReadOnlyDictionary<string, string>? variables = null)
     {
         if (_disposed || string.IsNullOrWhiteSpace(extensionId)) return false;
-        var targets = _clients.Values
-            .Where(c => string.Equals(c.ExtensionId, extensionId, StringComparison.OrdinalIgnoreCase) && c.Pipe.IsConnected)
-            .ToList();
-        if (targets.Count == 0) return false;
 
-        string json = JsonSerializer.Serialize(new
+        byte[]? frame = null;
+        bool sentAny = false;
+        foreach (var client in _clients.Values)
         {
-            jsonrpc = "2.0",
-            method = "event.intent",
-            @params = new
+            if (!string.Equals(client.ExtensionId, extensionId, StringComparison.OrdinalIgnoreCase) ||
+                !client.Pipe.IsConnected)
             {
-                action = string.IsNullOrWhiteSpace(action) ? ExtensionActions.Open : action,
-                variables = variables ?? new Dictionary<string, string>()
+                continue;
             }
-        }, JsonOptions);
 
-        foreach (var client in targets)
-            _ = SendNotificationAsync(client, json);
-        return true;
+            frame ??= ExtensionBridgeCodec.SerializeIntentLine(action, variables);
+            if (client.Writer.TryEnqueueReliable(frame))
+                sentAny = true;
+        }
+
+        return sentAny;
     }
 
     public void BroadcastContextChanged()
     {
         if (_disposed || _clients.IsEmpty) return;
-        var ctx = GetCurrentContext();
-        string json = JsonSerializer.Serialize(new
-        {
-            jsonrpc = "2.0",
-            method = "event.contextChanged",
-            @params = ctx
-        }, JsonOptions);
 
+        byte[]? sharedFrame = null;
         foreach (var client in _clients.Values)
         {
             if (!string.IsNullOrWhiteSpace(client.ExtensionId) && client.Pipe.IsConnected)
-                _ = SendNotificationAsync(client, json);
+            {
+                sharedFrame ??= GetOrEncodeContextNotificationFrame();
+                client.Writer.EnqueueContext(sharedFrame);
+            }
         }
     }
 
     public async Task RequestExtensionShutdownAsync(string extensionId, int timeoutMs = 1200)
     {
         if (_disposed || string.IsNullOrWhiteSpace(extensionId)) return;
-        var targets = _clients.Values
-            .Where(c => string.Equals(c.ExtensionId, extensionId, StringComparison.OrdinalIgnoreCase) && c.Pipe.IsConnected)
-            .ToList();
-        if (targets.Count == 0) return;
 
-        string json = JsonSerializer.Serialize(new
+        List<ConnectedClient>? targets = null;
+        foreach (var client in _clients.Values)
         {
-            jsonrpc = "2.0",
-            method = "event.lifecycle.shutdown",
-            @params = new { reason = "host-lifecycle" }
-        }, JsonOptions);
+            if (string.Equals(client.ExtensionId, extensionId, StringComparison.OrdinalIgnoreCase) &&
+                client.Pipe.IsConnected)
+            {
+                targets ??= new List<ConnectedClient>(2);
+                targets.Add(client);
+            }
+        }
+        if (targets is null || targets.Count == 0) return;
 
+        byte[] shutdownFrame = ExtensionBridgeCodec.GetShutdownNotificationLine();
         foreach (var client in targets)
-            await SendNotificationAsync(client, json).ConfigureAwait(false);
+        {
+            await client.Writer.SendShutdownAsync(shutdownFrame, _cts.Token).ConfigureAwait(false);
+        }
 
-        var waits = targets.Select(t => t.DisconnectedTcs.Task).ToArray();
-        await Task.WhenAny(Task.WhenAll(waits), Task.Delay(Math.Clamp(timeoutMs, 100, 5000))).ConfigureAwait(false);
+        var waits = new Task[targets.Count];
+        for (int i = 0; i < targets.Count; i++)
+            waits[i] = targets[i].DisconnectedTcs.Task;
+
+        try
+        {
+            await Task.WhenAll(waits)
+                .WaitAsync(TimeSpan.FromMilliseconds(Math.Clamp(timeoutMs, 100, 5000)))
+                .ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // Bounded shutdown deadline reached
+        }
     }
 
     private async Task AcceptLoopAsync()
@@ -233,12 +264,12 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
                 var client = new ConnectedClient
                 {
                     Pipe = pipe,
-                    WriteLock = new SemaphoreSlim(1, 1)
+                    Writer = new ExtensionClientWriter(pipe, _cts.Token)
                 };
                 _clients[clientId] = client;
                 pipe = null; // owned by client
 
-                _ = Task.Run(() => HandleClientAsync(clientId, client));
+                _ = HandleClientAsync(clientId, client);
             }
             catch (OperationCanceledException)
             {
@@ -250,7 +281,15 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
             {
                 if (pipe is not null) try { pipe.Dispose(); } catch { }
                 if (slotAcquired) try { _connectionSlots.Release(); } catch { }
-                try { await Task.Delay(150, _cts.Token).ConfigureAwait(false); } catch { break; }
+                try
+                {
+                    using var backoff = new PeriodicTimer(TimeSpan.FromMilliseconds(150));
+                    await backoff.WaitForNextTickAsync(_cts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    break;
+                }
             }
         }
     }
@@ -259,19 +298,21 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
     {
         try
         {
-            using var reader = new StreamReader(client.Pipe, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
+            using var frameReader = new ExtensionPipeFrameReader(client.Pipe, MaxMessageBytes);
             while (!_cts.IsCancellationRequested && client.Pipe.IsConnected)
             {
-                string? line = await reader.ReadLineAsync(_cts.Token).ConfigureAwait(false);
-                if (line is null) break;
-                if (string.IsNullOrWhiteSpace(line)) continue;
-                if (Encoding.UTF8.GetByteCount(line) > MaxMessageBytes)
+                var frame = await frameReader.ReadNextFrameAsync(_cts.Token).ConfigureAwait(false);
+                if (frame.Status == ExtensionFrameStatus.EndOfStream)
+                    break;
+
+                if (frame.Status == ExtensionFrameStatus.MessageTooLarge)
                 {
                     await SendErrorAsync(client, null, -32600, "Message exceeds 64 KB limit").ConfigureAwait(false);
                     break;
                 }
 
-                await ProcessJsonRpcLineAsync(client, line).ConfigureAwait(false);
+                if (!await ProcessJsonRpcFrameAsync(client, frame.Payload).ConfigureAwait(false))
+                    break;
             }
         }
         catch { }
@@ -283,115 +324,117 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
         }
     }
 
-    private async Task ProcessJsonRpcLineAsync(ConnectedClient client, string line)
+    private async Task<bool> ProcessJsonRpcFrameAsync(ConnectedClient client, ReadOnlyMemory<byte> utf8Frame)
     {
         JsonElement? idEl = null;
         try
         {
-            using var doc = JsonDocument.Parse(line);
+            using var doc = JsonDocument.Parse(utf8Frame);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
-                await SendErrorAsync(client, null, -32600, "Invalid Request").ConfigureAwait(false);
-                return;
+                return await SendErrorAsync(client, null, -32600, "Invalid Request").ConfigureAwait(false);
             }
 
-            if (root.TryGetProperty("id", out var rawId) && rawId.ValueKind != JsonValueKind.Undefined && rawId.ValueKind != JsonValueKind.Null)
+            if (root.TryGetProperty("id"u8, out var rawId) &&
+                rawId.ValueKind != JsonValueKind.Undefined &&
+                rawId.ValueKind != JsonValueKind.Null)
+            {
                 idEl = rawId.Clone();
-
-            string method = root.TryGetProperty("method", out var mEl) ? (mEl.GetString() ?? string.Empty) : string.Empty;
-            if (string.IsNullOrWhiteSpace(method))
-            {
-                await SendErrorAsync(client, idEl, -32600, "Missing method").ConfigureAwait(false);
-                return;
             }
 
-            root.TryGetProperty("params", out var paramsEl);
-
-            if (string.Equals(method, "handshake", StringComparison.Ordinal))
+            if (!root.TryGetProperty("method"u8, out var mEl) || mEl.ValueKind != JsonValueKind.String)
             {
-                await HandleHandshakeAsync(client, idEl, paramsEl).ConfigureAwait(false);
-                return;
+                return await SendErrorAsync(client, idEl, -32600, "Missing method").ConfigureAwait(false);
+            }
+
+            root.TryGetProperty("params"u8, out var paramsEl);
+
+            if (mEl.ValueEquals("handshake"u8))
+            {
+                return await HandleHandshakeAsync(client, idEl, paramsEl).ConfigureAwait(false);
             }
 
             if (string.IsNullOrWhiteSpace(client.ExtensionId))
             {
-                await SendErrorAsync(client, idEl, -32001, "Unauthorized: handshake required").ConfigureAwait(false);
-                return;
+                return await SendErrorAsync(client, idEl, -32001, "Unauthorized: handshake required").ConfigureAwait(false);
             }
 
-            switch (method)
+            if (mEl.ValueEquals("shell.getContext"u8))
             {
-                case "shell.getContext":
-                    await SendResultAsync(client, idEl, GetCurrentContext()).ConfigureAwait(false);
-                    break;
-
-                case "shell.notifyDesktopRefresh":
-                    if (!client.GrantedPermissions.Contains(ExtensionPermissions.DesktopRefresh))
-                    {
-                        await SendErrorAsync(client, idEl, -32003, "Forbidden: missing desktop.refresh permission").ConfigureAwait(false);
-                        return;
-                    }
-                    _desktopRefreshAction();
-                    await SendResultAsync(client, idEl, new { ok = true }).ConfigureAwait(false);
-                    break;
-
-                case "shell.dock.bounce":
-                    if (!client.GrantedPermissions.Contains(ExtensionPermissions.DockBadge))
-                    {
-                        await SendErrorAsync(client, idEl, -32003, "Forbidden: missing shell.dock.badge permission").ConfigureAwait(false);
-                        return;
-                    }
-                    DockBounceRequested?.Invoke(client.ExtensionId!);
-                    await SendResultAsync(client, idEl, new { ok = true }).ConfigureAwait(false);
-                    break;
-
-                case "shell.topbar.setStatus":
-                    if (!client.GrantedPermissions.Contains(ExtensionPermissions.TopBarStatus))
-                    {
-                        await SendErrorAsync(client, idEl, -32003, "Forbidden: missing shell.topbar.status permission").ConfigureAwait(false);
-                        return;
-                    }
-                    HandleSetTopBarStatus(client.ExtensionId!, paramsEl);
-                    await SendResultAsync(client, idEl, new { ok = true }).ConfigureAwait(false);
-                    break;
-
-                default:
-                    await SendErrorAsync(client, idEl, -32601, $"Method not found: {method}").ConfigureAwait(false);
-                    break;
+                if (idEl.HasValue)
+                {
+                    byte[] payload = ExtensionBridgeCodec.SerializeContextResultLine(idEl.Value, GetCurrentContext());
+                    return await client.Writer.EnqueueResponseAsync(payload, _cts.Token).ConfigureAwait(false);
+                }
+                return true;
             }
+
+            if (mEl.ValueEquals("shell.notifyDesktopRefresh"u8))
+            {
+                if (!client.GrantedPermissions.Contains(ExtensionPermissions.DesktopRefresh))
+                {
+                    return await SendErrorAsync(client, idEl, -32003, "Forbidden: missing desktop.refresh permission").ConfigureAwait(false);
+                }
+                _desktopRefreshAction();
+                return await SendOkResultAsync(client, idEl).ConfigureAwait(false);
+            }
+
+            if (mEl.ValueEquals("shell.dock.bounce"u8))
+            {
+                if (!client.GrantedPermissions.Contains(ExtensionPermissions.DockBadge))
+                {
+                    return await SendErrorAsync(client, idEl, -32003, "Forbidden: missing shell.dock.badge permission").ConfigureAwait(false);
+                }
+                DockBounceRequested?.Invoke(client.ExtensionId!);
+                return await SendOkResultAsync(client, idEl).ConfigureAwait(false);
+            }
+
+            if (mEl.ValueEquals("shell.topbar.setStatus"u8))
+            {
+                if (!client.GrantedPermissions.Contains(ExtensionPermissions.TopBarStatus))
+                {
+                    return await SendErrorAsync(client, idEl, -32003, "Forbidden: missing shell.topbar.status permission").ConfigureAwait(false);
+                }
+                HandleSetTopBarStatus(client.ExtensionId!, paramsEl);
+                return await SendOkResultAsync(client, idEl).ConfigureAwait(false);
+            }
+
+            string method = mEl.GetString() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(method))
+            {
+                return await SendErrorAsync(client, idEl, -32600, "Missing method").ConfigureAwait(false);
+            }
+            return await SendErrorAsync(client, idEl, -32601, $"Method not found: {method}").ConfigureAwait(false);
         }
         catch (JsonException)
         {
-            await SendErrorAsync(client, idEl, -32700, "Parse error").ConfigureAwait(false);
+            return await SendErrorAsync(client, idEl, -32700, "Parse error").ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            await SendErrorAsync(client, idEl, -32603, ex.Message).ConfigureAwait(false);
+            return await SendErrorAsync(client, idEl, -32603, ex.Message).ConfigureAwait(false);
         }
     }
 
-    private async Task HandleHandshakeAsync(ConnectedClient client, JsonElement? idEl, JsonElement paramsEl)
+    private async Task<bool> HandleHandshakeAsync(ConnectedClient client, JsonElement? idEl, JsonElement paramsEl)
     {
         if (paramsEl.ValueKind != JsonValueKind.Object)
         {
-            await SendErrorAsync(client, idEl, -32602, "Invalid handshake params").ConfigureAwait(false);
-            return;
+            return await SendErrorAsync(client, idEl, -32602, "Invalid handshake params").ConfigureAwait(false);
         }
 
-        string extId = paramsEl.TryGetProperty("extensionId", out var eEl) ? (eEl.GetString() ?? string.Empty).Trim() : string.Empty;
-        string token = paramsEl.TryGetProperty("token", out var tEl) ? (tEl.GetString() ?? string.Empty).Trim() : string.Empty;
-        if (!ExtensionManagerService.IsValidExtensionId(extId) || !ConstantTimeEquals(token, _sessionToken))
+        string extId = paramsEl.TryGetProperty("extensionId"u8, out var eEl) ? (eEl.GetString() ?? string.Empty).Trim() : string.Empty;
+        string token = paramsEl.TryGetProperty("token"u8, out var tEl) ? (tEl.GetString() ?? string.Empty).Trim() : string.Empty;
+        if (!ExtensionManagerService.IsValidExtensionId(extId) || !ConstantTimeEqualsToken(token))
         {
-            await SendErrorAsync(client, idEl, -32001, "Invalid extensionId or session token").ConfigureAwait(false);
-            return;
+            return await SendErrorAsync(client, idEl, -32001, "Invalid extensionId or session token").ConfigureAwait(false);
         }
 
         var declared = _extensionPermissionsResolver(extId);
         if (declared is null)
         {
-            await SendErrorAsync(client, idEl, -32001, "Extension is not installed or not enabled").ConfigureAwait(false);
-            return;
+            return await SendErrorAsync(client, idEl, -32001, "Extension is not installed or not enabled").ConfigureAwait(false);
         }
 
         client.ExtensionId = extId;
@@ -403,18 +446,21 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
                 client.GrantedPermissions.Add(perm.Trim().ToLowerInvariant());
         }
 
-        await SendResultAsync(client, idEl, new
+        if (idEl.HasValue)
         {
-            protocolVersion = ProtocolVersion,
-            context = GetCurrentContext(),
-            grantedPermissions = client.GrantedPermissions.OrderBy(p => p, StringComparer.Ordinal).ToArray()
-        }).ConfigureAwait(false);
+            string[] sortedPerms = client.GrantedPermissions.ToArray();
+            Array.Sort(sortedPerms, StringComparer.Ordinal);
+            byte[] payload = ExtensionBridgeCodec.SerializeHandshakeResultLine(
+                idEl.Value, ProtocolVersion, GetCurrentContext(), sortedPerms);
+            return await client.Writer.EnqueueResponseAsync(payload, _cts.Token).ConfigureAwait(false);
+        }
+        return true;
     }
 
     private void HandleSetTopBarStatus(string extensionId, JsonElement paramsEl)
     {
         if (paramsEl.ValueKind != JsonValueKind.Object) return;
-        string rawText = paramsEl.TryGetProperty("text", out var txtEl) ? (txtEl.GetString() ?? string.Empty).Trim() : string.Empty;
+        string rawText = paramsEl.TryGetProperty("text"u8, out var txtEl) ? (txtEl.GetString() ?? string.Empty).Trim() : string.Empty;
         if (string.IsNullOrWhiteSpace(rawText))
         {
             _latestStatusPill = null;
@@ -424,14 +470,14 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
 
         string text = rawText.Length > 48 ? rawText[..48] : rawText;
         double? progress = null;
-        if (paramsEl.TryGetProperty("progress", out var progEl) && progEl.TryGetDouble(out double p))
+        if (paramsEl.TryGetProperty("progress"u8, out var progEl) && progEl.TryGetDouble(out double p))
             progress = Math.Clamp(p, 0.0, 100.0);
 
-        string sevRaw = paramsEl.TryGetProperty("severity", out var sevEl) ? (sevEl.GetString() ?? "info").Trim().ToLowerInvariant() : "info";
+        string sevRaw = paramsEl.TryGetProperty("severity"u8, out var sevEl) ? (sevEl.GetString() ?? "info").Trim().ToLowerInvariant() : "info";
         string severity = sevRaw is "warn" or "error" ? sevRaw : "info";
 
         int ttlMs = 6000;
-        if (paramsEl.TryGetProperty("ttlMs", out var ttlEl) && ttlEl.TryGetInt32(out int t))
+        if (paramsEl.TryGetProperty("ttlMs"u8, out var ttlEl) && ttlEl.TryGetInt32(out int t))
             ttlMs = Math.Clamp(t, 1000, 30000);
 
         var pill = new ExtensionStatusPillSnapshot(extensionId, text, progress, severity, DateTimeOffset.UtcNow.AddMilliseconds(ttlMs));
@@ -439,47 +485,26 @@ public sealed class ExtensionBridgeService : IExtensionBridgeService, IDisposabl
         StatusPillChanged?.Invoke(pill);
     }
 
-    private static bool ConstantTimeEquals(string a, string b)
+    private bool ConstantTimeEqualsToken(string provided)
     {
-        byte[] ba = Encoding.UTF8.GetBytes(a);
-        byte[] bb = Encoding.UTF8.GetBytes(b);
-        return ba.Length == bb.Length && CryptographicOperations.FixedTimeEquals(ba, bb);
+        if (provided.Length != _sessionTokenUtf8.Length) return false;
+        Span<byte> buf = stackalloc byte[64];
+        if (!Encoding.UTF8.TryGetBytes(provided, buf, out int written) || written != _sessionTokenUtf8.Length)
+            return false;
+        return CryptographicOperations.FixedTimeEquals(buf[..written], _sessionTokenUtf8);
     }
 
-    private static Task SendResultAsync(ConnectedClient client, JsonElement? idEl, object result)
+    private ValueTask<bool> SendOkResultAsync(ConnectedClient client, JsonElement? idEl)
     {
-        if (!idEl.HasValue) return Task.CompletedTask;
-        string json = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = idEl.Value, result }, JsonOptions);
-        return SendNotificationAsync(client, json);
+        if (!idEl.HasValue) return ValueTask.FromResult(true);
+        byte[] payload = ExtensionBridgeCodec.SerializeOkResultLine(idEl.Value);
+        return client.Writer.EnqueueResponseAsync(payload, _cts.Token);
     }
 
-    private static Task SendErrorAsync(ConnectedClient client, JsonElement? idEl, int code, string message)
+    private ValueTask<bool> SendErrorAsync(ConnectedClient client, JsonElement? idEl, int code, string message)
     {
-        object payload = idEl.HasValue
-            ? new { jsonrpc = "2.0", id = idEl.Value, error = new { code, message } }
-            : new { jsonrpc = "2.0", error = new { code, message } };
-        string json = JsonSerializer.Serialize(payload, JsonOptions);
-        return SendNotificationAsync(client, json);
-    }
-
-    private static async Task SendNotificationAsync(ConnectedClient client, string jsonLine)
-    {
-        if (!client.Pipe.IsConnected) return;
-        byte[] bytes = Encoding.UTF8.GetBytes(jsonLine + "\n");
-        await client.WriteLock.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (client.Pipe.IsConnected)
-            {
-                await client.Pipe.WriteAsync(bytes).ConfigureAwait(false);
-                await client.Pipe.FlushAsync().ConfigureAwait(false);
-            }
-        }
-        catch { }
-        finally
-        {
-            client.WriteLock.Release();
-        }
+        byte[] payload = ExtensionBridgeCodec.SerializeErrorLine(idEl, code, message);
+        return client.Writer.EnqueueResponseAsync(payload, _cts.Token);
     }
 
     public void Dispose()

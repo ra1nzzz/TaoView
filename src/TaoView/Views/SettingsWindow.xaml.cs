@@ -39,7 +39,7 @@ public partial class SettingsWindow : Window
     private static readonly Brush RowBg = FreezeBrush(Color.FromArgb(0x0E, 0xFF, 0xFF, 0xFF));
     private static readonly Brush RowBorder = FreezeBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF));
     private static readonly Brush TextPrimary = FreezeBrush(Color.FromRgb(0xFF, 0xFF, 0xFF));
-    private static readonly Brush TextMuted = FreezeBrush(Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush TextMuted = TaoBrushes.TextMuted;
     private static readonly Brush AccentBlueBrush = FreezeBrush(Color.FromRgb(0x3D, 0x7F, 0xFF));
     private static readonly Brush RecordingPillBg = FreezeBrush(Color.FromArgb(0x33, 0x3D, 0x7F, 0xFF));
     private static readonly Brush KeycapPillBg = FreezeBrush(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
@@ -60,6 +60,7 @@ public partial class SettingsWindow : Window
 
         ModalNoiseLayer.Background = FrostedNoiseHelper.NoiseBrush;
         TaoMotion.ApplyHighContrastFallback(SettingsRootBorder);
+        InitializeSettingsMotion();
         LoadBrandLogos();
 
         Loaded += (_, _) =>
@@ -137,8 +138,10 @@ public partial class SettingsWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        if (TxtBrandText.IsKeyboardFocused) CommitBrandText(flashButton: false);
-        if (TxtWeatherCity.IsKeyboardFocused) CommitWeatherCity(flashButton: false);
+        if (TxtBrandText.IsKeyboardFocused) CommitBrandText();
+        if (TxtWeatherCity.IsKeyboardFocused) CommitWeatherCity();
+        if (TxtNotesRepo.IsKeyboardFocused || TxtNotesBranch.IsKeyboardFocused || TxtNotesFilePath.IsKeyboardFocused)
+            TryCommitNotesSyncConfig(feedbackButton: null, showSuccessBanner: false, allowActivateCustomProxy: false);
         CancelHotkeyRecording();
         AboutFluidOrb.IsAnimating = false;
         _services.Config.ConfigChanged -= OnConfigChanged;
@@ -162,36 +165,47 @@ public partial class SettingsWindow : Window
     {
         if (tab != SettingsTab.Hotkeys) CancelHotkeyRecording();
         _currentTab = tab;
+        // Nav groups: several legacy tabs share one sidebar entry and scroll together (F11).
+        // Panels share one grid cell: exactly one may be visible at a time.
+        // Selecting a merged nav entry jumps to its first panel; the sidebar sub-entries switch the rest.
         TabGeneral.Visibility = tab == SettingsTab.General ? Visibility.Visible : Visibility.Collapsed;
         TabTopBar.Visibility = tab == SettingsTab.TopBar ? Visibility.Visible : Visibility.Collapsed;
         TabDock.Visibility = tab == SettingsTab.Dock ? Visibility.Visible : Visibility.Collapsed;
         TabWidgets.Visibility = tab == SettingsTab.Widgets ? Visibility.Visible : Visibility.Collapsed;
-        TabMagicWidgets.Visibility = tab == SettingsTab.MagicWidgets ? Visibility.Visible : Visibility.Collapsed;
         TabDesktopZones.Visibility = tab == SettingsTab.DesktopZones ? Visibility.Visible : Visibility.Collapsed;
-        TabGenie.Visibility = tab == SettingsTab.Genie ? Visibility.Visible : Visibility.Collapsed;
+        TabMagicWidgets.Visibility = tab == SettingsTab.MagicWidgets ? Visibility.Visible : Visibility.Collapsed;
+        TabConnections.Visibility = tab == SettingsTab.Connections ? Visibility.Visible : Visibility.Collapsed;
         TabWallpaper.Visibility = tab == SettingsTab.Wallpaper ? Visibility.Visible : Visibility.Collapsed;
+        TabGenie.Visibility = tab == SettingsTab.Genie ? Visibility.Visible : Visibility.Collapsed;
+        TabAbout.Visibility = tab == SettingsTab.About ? Visibility.Visible : Visibility.Collapsed;
         TabHotkeys.Visibility = tab == SettingsTab.Hotkeys ? Visibility.Visible : Visibility.Collapsed;
         TabExtensions.Visibility = tab == SettingsTab.Extensions ? Visibility.Visible : Visibility.Collapsed;
-        TabAbout.Visibility = tab == SettingsTab.About ? Visibility.Visible : Visibility.Collapsed;
 
         (RadioButton nav, string title, StackPanel activePanel) = tab switch
         {
-            SettingsTab.TopBar => (NavTopBar, "顶部状态栏", TabTopBar),
-            SettingsTab.Dock => (NavDock, "底部 Dock 与托盘", TabDock),
+            SettingsTab.TopBar => (NavShell, "顶栏", TabTopBar),
+            SettingsTab.Dock => (NavDock, "Dock", TabDock),
             SettingsTab.Widgets => (NavWidgets, "桌面与小组件", TabWidgets),
+            SettingsTab.DesktopZones => (NavDesktopZones, "桌面分区", TabDesktopZones),
             SettingsTab.MagicWidgets => (NavMagicWidgets, "魔法面板", TabMagicWidgets),
-            SettingsTab.DesktopZones => (NavZones, "图标网格与收纳", TabDesktopZones),
-            SettingsTab.Genie => (NavGenie, "窗口收放动画", TabGenie),
-            SettingsTab.Wallpaper => (NavWallpaper, "动态壁纸", TabWallpaper),
-            SettingsTab.Hotkeys => (NavHotkeys, "快捷键管理", TabHotkeys),
-            SettingsTab.Extensions => (NavExtensions, "扩展与图标包", TabExtensions),
-            SettingsTab.About => (NavAbout, "运行状态与关于", TabAbout),
+            SettingsTab.Connections => (NavConnections, "同步与连接", TabConnections),
+            SettingsTab.Wallpaper => (NavVisual, "壁纸", TabWallpaper),
+            SettingsTab.Genie => (NavGenie, "精灵", TabGenie),
+            SettingsTab.About => (NavSystem, "系统与关于", TabAbout),
+            SettingsTab.Hotkeys => (NavHotkeys, "快捷键", TabHotkeys),
+            SettingsTab.Extensions => (NavExtensions, "扩展", TabExtensions),
             _ => (NavGeneral, "常规与启动", TabGeneral)
         };
 
         nav.IsChecked = true;
         PageHeaderTitle.Text = title;
         SettingsScrollViewer.ScrollToTop();
+        // Deep links into a merged group scroll their own section into view once layout settles.
+        if (activePanel != TabGeneral)
+        {
+            var scrollTarget = activePanel;
+            Dispatcher.BeginInvoke(new System.Action(() => scrollTarget.BringIntoView()), System.Windows.Threading.DispatcherPriority.Loaded);
+        }
         if (IsLoaded)
         {
             TaoMotion.CrossFadeSlide(activePanel, fromOffsetX: 0, fromOffsetY: 6, duration: TaoDuration.Snappy);
@@ -203,16 +217,16 @@ public partial class SettingsWindow : Window
             _ = RefreshMagicClisAsync(forceRefresh: false);
             RebuildMagicInstalledList(_services.MagicWidgets.Installed);
         }
-        if (tab == SettingsTab.Hotkeys) RebuildHotkeysList(_services.Hotkeys.GetAllBindings());
-        if (tab == SettingsTab.Extensions)
+        if (tab is SettingsTab.About or SettingsTab.Hotkeys or SettingsTab.Extensions)
         {
+            RebuildHotkeysList(_services.Hotkeys.GetAllBindings());
             RebuildExtensionsLists();
             if (_services.Extensions.Catalog.IsDefaultOrEmpty)
             {
                 _ = _services.Extensions.RefreshCatalogAsync();
             }
+            RefreshDiagnostics();
         }
-        if (tab == SettingsTab.About) RefreshDiagnostics();
     }
 
     private void ClampToWorkArea()
@@ -248,7 +262,7 @@ public partial class SettingsWindow : Window
 
     private void UpdateAboutOrbPlayback()
     {
-        AboutFluidOrb.IsAnimating = _currentTab == SettingsTab.About && IsVisible && TaoMotion.IsMotionEnabled;
+        AboutFluidOrb.IsAnimating = (_currentTab is SettingsTab.About or SettingsTab.Hotkeys or SettingsTab.Extensions) && IsVisible && TaoMotion.IsMotionEnabled;
     }
 
     private void OnConfigChanged(TaoViewConfig _) => Dispatcher.BeginInvoke(() => BindConfigToUi(_services.Config.Current));
@@ -266,6 +280,8 @@ public partial class SettingsWindow : Window
             // General
             string themeKey = ThemeManager.NormalizeThemeKey(cfg.General.Theme);
             SelectComboByTag(CmbAppTheme, themeKey);
+            SelectComboByTag(CmbMotionLevel, string.IsNullOrWhiteSpace(cfg.General.MotionLevel) ? "auto" : cfg.General.MotionLevel);
+            UpdateMotionLevelHints(cfg.General.MotionLevel);
             ApplyThemeVisuals(cfg);
             string iconStyle = IconRenderStyles.Normalize(cfg.General.IconStyle);
             SelectComboByTag(CmbIconStyle, iconStyle);
@@ -406,7 +422,7 @@ public partial class SettingsWindow : Window
                 Background = RowBg,
                 BorderBrush = RowBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Padding = new Thickness(12, 8, 10, 8),
                 Margin = new Thickness(0, 0, 0, 6)
             };
@@ -417,15 +433,15 @@ public partial class SettingsWindow : Window
                 Content = "移除",
                 Style = (Style)FindResource("TaoGlassButtonStyle"),
                 Padding = new Thickness(10, 3, 10, 3),
-                FontSize = 11.5
+                FontSize = TaoTokens.TypeCaption
             };
             removeBtn.Click += (_, _) => _services.Config.Update(c => c.Dock.PinnedApps.RemoveAll(p => p.Id == item.Id));
             DockPanel.SetDock(removeBtn, Dock.Right);
             dock.Children.Add(removeBtn);
 
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock { Text = item.Name, FontSize = 13, Foreground = TextPrimary });
-            info.Children.Add(new TextBlock { Text = item.ExecutablePath, FontSize = 11, Foreground = TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
+            info.Children.Add(new TextBlock { Text = item.Name, FontSize = TaoTokens.TypeBodyL, Foreground = TextPrimary });
+            info.Children.Add(new TextBlock { Text = item.ExecutablePath, FontSize = TaoTokens.TypeCaption, Foreground = TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
             dock.Children.Add(info);
 
             row.Child = dock;
@@ -452,7 +468,7 @@ public partial class SettingsWindow : Window
                 WidgetCardType.HerdrQuota => "AI 订阅额度",
                 WidgetCardType.HerdrAgents => "Herdr Agent 协作",
                 WidgetCardType.CodingTokens => "Token 消耗",
-                WidgetCardType.NativeAiQuota => "原生 AI 订阅额度（不依赖 Herdr）",
+                WidgetCardType.NativeAiQuota => "AI 订阅额度",
                 WidgetCardType.MagicCreator => "魔法面板造物卡",
                 _ => cItem.Id
             };
@@ -500,7 +516,7 @@ public partial class SettingsWindow : Window
             };
             DockPanel.SetDock(chk, Dock.Right);
             dp.Children.Add(chk);
-            dp.Children.Add(new TextBlock { Text = name, FontSize = 13, Foreground = TextPrimary, VerticalAlignment = VerticalAlignment.Center });
+            dp.Children.Add(new TextBlock { Text = name, FontSize = TaoTokens.TypeBodyL, Foreground = TextPrimary, VerticalAlignment = VerticalAlignment.Center });
             WidgetCardsListPanel.Children.Add(dp);
         }
     }
@@ -566,15 +582,15 @@ public partial class SettingsWindow : Window
         body.Children.Add(new TextBlock
         {
             Text = "未检测到 Herdr 客户端",
-            FontSize = 15,
+            FontSize = TaoTokens.TypeTitle,
             FontWeight = FontWeights.SemiBold,
             Foreground = TextPrimary
         });
         body.Children.Add(new TextBlock
         {
             Text = "此小组件需本机安装 Herdr 客户端。",
-            FontSize = 12.5,
-            Foreground = FreezeBrush(Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF)),
+            FontSize = TaoTokens.TypeBody,
+            Foreground = TaoBrushes.TextSecondary,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 10, 0, 0),
             LineHeight = 19
@@ -586,7 +602,7 @@ public partial class SettingsWindow : Window
             Background = FreezeBrush(Color.FromArgb(0xF2, 0x16, 0x16, 0x18)),
             BorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusLg),
             Padding = new Thickness(20),
             Child = body
         };
@@ -606,7 +622,7 @@ public partial class SettingsWindow : Window
             ZonesListPanel.Children.Add(new TextBlock
             {
                 Text = "暂无自定义收纳卡",
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 Foreground = TextMuted,
                 Margin = new Thickness(2, 4, 2, 4)
             });
@@ -621,7 +637,7 @@ public partial class SettingsWindow : Window
                 Background = RowBg,
                 BorderBrush = RowBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Padding = new Thickness(12, 8, 10, 8),
                 Margin = new Thickness(0, 0, 0, 6)
             };
@@ -632,7 +648,7 @@ public partial class SettingsWindow : Window
                 Content = "解散",
                 Style = (Style)FindResource("TaoDangerButtonStyle"),
                 Padding = new Thickness(10, 3, 10, 3),
-                FontSize = 11.5
+                FontSize = TaoTokens.TypeCaption
             };
             delBtn.Click += (_, _) =>
             {
@@ -649,8 +665,8 @@ public partial class SettingsWindow : Window
             dock.Children.Add(delBtn);
 
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock { Text = item.Title, FontSize = 13, Foreground = TextPrimary });
-            info.Children.Add(new TextBlock { Text = $"共 {item.FilePaths.Count} 个项目", FontSize = 11, Foreground = TextMuted });
+            info.Children.Add(new TextBlock { Text = item.Title, FontSize = TaoTokens.TypeBodyL, Foreground = TextPrimary });
+            info.Children.Add(new TextBlock { Text = $"共 {item.FilePaths.Count} 个项目", FontSize = TaoTokens.TypeCaption, Foreground = TextMuted });
             dock.Children.Add(info);
 
             row.Child = dock;
@@ -818,7 +834,7 @@ public partial class SettingsWindow : Window
         string themeKey = ThemeManager.NormalizeThemeKey(cfg.General.Theme);
         bool isLiquid = string.Equals(themeKey, ThemeManager.LiquidGlassId, StringComparison.Ordinal);
 
-        CornerRadius rootRadius = isLiquid ? new CornerRadius(24) : new CornerRadius(12);
+        CornerRadius rootRadius = isLiquid ? new CornerRadius(TaoTokens.RadiusCard) : new CornerRadius(TaoTokens.RadiusLg);
         SettingsRootBorder.CornerRadius = rootRadius;
         ModalNoiseLayer.CornerRadius = rootRadius;
         SettingsSidebarBorder.CornerRadius = isLiquid ? new CornerRadius(24, 0, 0, 24) : new CornerRadius(12, 0, 0, 12);
@@ -834,8 +850,8 @@ public partial class SettingsWindow : Window
         SettingsGlisseRim.Visibility = isLiquid ? Visibility.Visible : Visibility.Collapsed;
         ModalNoiseLayer.Opacity = isLiquid ? 0.18 : 1.0;
         LblAppThemeHint.Text = isLiquid
-            ? "Glissé 液态玻璃：通透折光材质、对角方向高光与微距色散边缘"
-            : "MagicTheme：经典中性深炭磨砂玻璃与单点流光高亮";
+            ? "液态玻璃：通透折光材质、对角方向高光与微距色散边缘"
+            : "经典深炭：中性磨砂玻璃与单点流光高亮";
     }
 
     private void CmbOrbPalette_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -856,7 +872,7 @@ public partial class SettingsWindow : Window
             string msg = action == WidgetsWindow.FluidOrbClickAction.PromptEnableWallpaper
                 ? "当前动态壁纸尚未启用，是否启用 Orbit Wave 动态壁纸？"
                 : "当前正在使用自定义静态/视频壁纸，是否切换回 Orbit Wave 动态壁纸？";
-            if (MessageBox.Show(msg, "启用动态壁纸", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            if (!TaoMessageDialog.Confirm(this, "启用动态壁纸", msg, "启用"))
                 return;
         }
 
@@ -956,24 +972,19 @@ public partial class SettingsWindow : Window
         });
     }
 
-    private void ApplyBrandText_Click(object sender, RoutedEventArgs e)
-    {
-        CommitBrandText(flashButton: true);
-    }
-
-    private void TxtBrandText_AutoSave(object sender, KeyboardFocusChangedEventArgs e) => CommitBrandText(flashButton: false);
+    private void TxtBrandText_AutoSave(object sender, KeyboardFocusChangedEventArgs e) => CommitBrandText();
 
     private void TxtBrandText_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter)
         {
             e.Handled = true;
-            CommitBrandText(flashButton: true);
+            CommitBrandText();
             Keyboard.ClearFocus();
         }
     }
 
-    private void CommitBrandText(bool flashButton)
+    private void CommitBrandText()
     {
         if (_isBinding) return;
         string text = string.IsNullOrWhiteSpace(TxtBrandText.Text) ? "TAOVIEW" : TxtBrandText.Text.Trim().ToUpperInvariant();
@@ -984,14 +995,25 @@ public partial class SettingsWindow : Window
             {
                 _services.Config.Update(c => c.TopBar.BrandText = text);
             }
-            catch
+            catch (Exception ex)
             {
                 TaoMotion.ShakeHorizontal(TxtBrandText);
-                TaoMotion.FlashButtonFeedback(BtnApplyBrandText, "保存失败");
+                ShowNotice(TaoErrorText.Compose("保存品牌字标失败", ex));
                 return;
             }
         }
-        if (flashButton) TaoMotion.FlashButtonFeedback(BtnApplyBrandText, "已保存 ✓");
+    }
+
+
+    private void CmbMotionLevel_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isBinding || !IsLoaded) return;
+        if (CmbMotionLevel.SelectedItem is ComboBoxItem item && item.Tag is string level)
+        {
+            TaoMotion.SetAppMotionLevel(level);
+            UpdateMotionLevelHints(level);
+            _services.Config.Update(c => c.General.MotionLevel = level);
+        }
     }
 
     private void SldTopBar_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -1061,8 +1083,6 @@ public partial class SettingsWindow : Window
         });
     }
 
-    private void ApplyWeatherCity_Click(object sender, RoutedEventArgs e) => CommitWeatherCity(flashButton: true);
-
     private void TxtWeatherCity_TextChanged(object sender, TextChangedEventArgs e) => UpdateWeatherCityWatermark();
 
     private void UpdateWeatherCityWatermark()
@@ -1073,19 +1093,19 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void TxtWeatherCity_AutoSave(object sender, KeyboardFocusChangedEventArgs e) => CommitWeatherCity(flashButton: false);
+    private void TxtWeatherCity_AutoSave(object sender, KeyboardFocusChangedEventArgs e) => CommitWeatherCity();
 
     private void TxtWeatherCity_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter)
         {
             e.Handled = true;
-            CommitWeatherCity(flashButton: true);
+            CommitWeatherCity();
             Keyboard.ClearFocus();
         }
     }
 
-    private void CommitWeatherCity(bool flashButton)
+    private void CommitWeatherCity()
     {
         if (_isBinding) return;
         string normalized = TaoMotion.NormalizeWeatherCityForConfig(TxtWeatherCity.Text);
@@ -1099,14 +1119,13 @@ public partial class SettingsWindow : Window
             {
                 _services.Config.Update(c => c.Widgets.WeatherCity = normalized);
             }
-            catch
+            catch (Exception ex)
             {
                 TaoMotion.ShakeHorizontal(TxtWeatherCity);
-                TaoMotion.FlashButtonFeedback(BtnSaveWeatherCity, "保存失败");
+                ShowNotice(TaoErrorText.Compose("保存天气城市失败", ex));
                 return;
             }
         }
-        if (flashButton) TaoMotion.FlashButtonFeedback(BtnSaveWeatherCity, "已保存 ✓");
     }
 
     // ==================== QUICKNOTES GITHUB SYNC ====================
@@ -1446,7 +1465,7 @@ public partial class SettingsWindow : Window
         NotesRouteProbesPanel.Children.Add(new TextBlock
         {
             Text = "各通道实时测速结果（按延迟自动择优）",
-            FontSize = 11,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = TextMuted,
             Margin = new Thickness(2, 4, 0, 6)
         });
@@ -1458,7 +1477,7 @@ public partial class SettingsWindow : Window
                 Background = probe.IsSelected ? FreezeBrush(Color.FromArgb(0x1C, 0x3D, 0x7F, 0xFF)) : RowBg,
                 BorderBrush = probe.IsSelected ? InfoBannerBorder : RowBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Padding = new Thickness(10, 6, 10, 6),
                 Margin = new Thickness(0, 0, 0, 5)
             };
@@ -1471,16 +1490,16 @@ public partial class SettingsWindow : Window
                 right.Children.Add(new Border
                 {
                     Background = InfoBannerBg,
-                    CornerRadius = new CornerRadius(6),
+                    CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
                     Padding = new Thickness(7, 1.5, 7, 1.5),
                     Margin = new Thickness(0, 0, 8, 0),
-                    Child = new TextBlock { Text = "已选用", FontSize = 10, FontWeight = FontWeights.Medium, Foreground = AccentBlueBrush }
+                    Child = new TextBlock { Text = "已选用", FontSize = TaoTokens.TypeMicro, FontWeight = FontWeights.Medium, Foreground = AccentBlueBrush }
                 });
             }
             right.Children.Add(new TextBlock
             {
                 Text = probe.Available ? $"{probe.LatencyMs} ms" : "不可用",
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = probe.Available ? MintTextBrush : TextMuted,
                 VerticalAlignment = VerticalAlignment.Center
@@ -1489,10 +1508,10 @@ public partial class SettingsWindow : Window
             dock.Children.Add(right);
 
             var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-            left.Children.Add(new TextBlock { Text = probe.DisplayName, FontSize = 12, Foreground = TextPrimary });
+            left.Children.Add(new TextBlock { Text = probe.DisplayName, FontSize = TaoTokens.TypeBody, Foreground = TextPrimary });
             if (!string.IsNullOrWhiteSpace(probe.Detail))
             {
-                left.Children.Add(new TextBlock { Text = probe.Detail, FontSize = 10.5, Foreground = TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
+                left.Children.Add(new TextBlock { Text = probe.Detail, FontSize = TaoTokens.TypeMicro, Foreground = TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
             }
             dock.Children.Add(left);
 
@@ -1653,7 +1672,7 @@ public partial class SettingsWindow : Window
         var header = new TextBlock
         {
             Text = "图层调节（主体通常为中间层；缩放/位置即时生效）",
-            FontSize = 11.5,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = new SolidColorBrush(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)),
             Margin = new Thickness(0, 10, 0, 6)
         };
@@ -1671,7 +1690,7 @@ public partial class SettingsWindow : Window
             var cap = new TextBlock
             {
                 Text = captions[c],
-                FontSize = 10,
+                FontSize = TaoTokens.TypeMicro,
                 Foreground = new SolidColorBrush(Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF)),
                 HorizontalAlignment = HorizontalAlignment.Center
             };
@@ -1714,7 +1733,7 @@ public partial class SettingsWindow : Window
             var tag = new TextBlock
             {
                 Text = label,
-                FontSize = 11,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = new SolidColorBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF)),
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -1817,7 +1836,7 @@ public partial class SettingsWindow : Window
             var title = new TextBlock
             {
                 Text = string.IsNullOrWhiteSpace(entry.Title) ? "视差壁纸" : entry.Title,
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = new SolidColorBrush(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF)),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
@@ -1825,7 +1844,7 @@ public partial class SettingsWindow : Window
             var delBtn = new Button
             {
                 Content = "删",
-                FontSize = 10.5,
+                FontSize = TaoTokens.TypeMicro,
                 Padding = new Thickness(7, 2, 7, 2),
                 Margin = new Thickness(6, 0, 0, 0),
                 Style = (Style)FindResource("TaoGlassButtonStyle"),
@@ -1846,7 +1865,7 @@ public partial class SettingsWindow : Window
             var sub = new TextBlock
             {
                 Text = $"{entry.Width}×{entry.Height} · {entry.LayerCount} 层" + (isActive ? " · 使用中" : ""),
-                FontSize = 10,
+                FontSize = TaoTokens.TypeMicro,
                 Foreground = new SolidColorBrush(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF)),
                 Margin = new Thickness(8, 0, 8, 8)
             };
@@ -2042,7 +2061,7 @@ public partial class SettingsWindow : Window
             HotkeysListPanel.Children.Add(new TextBlock
             {
                 Text = "暂无可配置的全局快捷键",
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 Foreground = TextMuted,
                 Margin = new Thickness(4)
             });
@@ -2059,7 +2078,7 @@ public partial class SettingsWindow : Window
                 HotkeysListPanel.Children.Add(new TextBlock
                 {
                     Text = b.Category,
-                    FontSize = 11.5,
+                    FontSize = TaoTokens.TypeCaption,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = TextMuted,
                     Margin = new Thickness(2, HotkeysListPanel.Children.Count == 0 ? 0 : 12, 0, 6)
@@ -2073,7 +2092,7 @@ public partial class SettingsWindow : Window
                 Background = RowBg,
                 BorderBrush = isRecording ? AccentBlueBrush : RowBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Padding = new Thickness(14, 11, 12, 11),
                 Margin = new Thickness(0, 0, 0, 8)
             };
@@ -2096,7 +2115,7 @@ public partial class SettingsWindow : Window
                 Style = (Style)FindResource("TaoGlassButtonStyle"),
                 MinWidth = 136,
                 Padding = new Thickness(12, 5, 12, 5),
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 FontWeight = b.IsEnabled || isRecording ? FontWeights.SemiBold : FontWeights.Normal,
                 Foreground = isRecording ? AccentBlueBrush : (b.IsEnabled ? TextPrimary : TextMuted),
                 Background = isRecording ? RecordingPillBg : KeycapPillBg,
@@ -2125,7 +2144,7 @@ public partial class SettingsWindow : Window
                     Style = (Style)FindResource("TaoGlassButtonStyle"),
                     Padding = new Thickness(9, 5, 9, 5),
                     Margin = new Thickness(6, 0, 0, 0),
-                    FontSize = 11.5,
+                    FontSize = TaoTokens.TypeCaption,
                     Foreground = TextMuted,
                     ToolTip = "取消此全局快捷键绑定"
                 };
@@ -2147,7 +2166,7 @@ public partial class SettingsWindow : Window
             titleRow.Children.Add(new TextBlock
             {
                 Text = b.DisplayName,
-                FontSize = 13,
+                FontSize = TaoTokens.TypeBodyL,
                 FontWeight = FontWeights.Medium,
                 Foreground = TextPrimary,
                 VerticalAlignment = VerticalAlignment.Center
@@ -2164,7 +2183,7 @@ public partial class SettingsWindow : Window
             var statusPill = new Border
             {
                 Background = badgeBg,
-                CornerRadius = new CornerRadius(6),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
                 Padding = new Thickness(7, 2, 7, 2),
                 Margin = new Thickness(8, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -2172,7 +2191,7 @@ public partial class SettingsWindow : Window
                 Child = new TextBlock
                 {
                     Text = badgeText,
-                    FontSize = 10.5,
+                    FontSize = TaoTokens.TypeMicro,
                     FontWeight = FontWeights.Medium,
                     Foreground = badgeFg
                 }
@@ -2188,7 +2207,7 @@ public partial class SettingsWindow : Window
                 leftInfo.Children.Add(new TextBlock
                 {
                     Text = subText,
-                    FontSize = 11.5,
+                    FontSize = TaoTokens.TypeCaption,
                     Foreground = b.Status == HotkeyRegistrationStatus.Conflict ? AmberTextBrush : TextMuted,
                     TextWrapping = TextWrapping.Wrap,
                     Margin = new Thickness(0, 3, 0, 0)
@@ -2245,7 +2264,7 @@ public partial class SettingsWindow : Window
 
     private void SettingsWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (_recordingHotkeyActionId == null || _currentTab != SettingsTab.Hotkeys)
+        if (_recordingHotkeyActionId == null || _currentTab is not (SettingsTab.About or SettingsTab.Hotkeys or SettingsTab.Extensions))
         {
             if (e.Key == Key.Escape && !HasAnyOpenComboBox())
             {
@@ -2386,7 +2405,7 @@ public partial class SettingsWindow : Window
             {
                 Content = label,
                 Style = TryFindResource("MagicSubtleButtonStyle") as Style,
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Padding = new Thickness(11, 5, 11, 5),
                 Margin = new Thickness(0, 0, 8, 8)
             };
@@ -2449,7 +2468,7 @@ public partial class SettingsWindow : Window
             badgeContent.Children.Add(new TextBlock
             {
                 Text = label,
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 FontWeight = isReady ? FontWeights.Medium : FontWeights.Normal,
                 Foreground = isReady ? MintTextBrush : TextMuted,
                 VerticalAlignment = VerticalAlignment.Center
@@ -2460,7 +2479,7 @@ public partial class SettingsWindow : Window
                 Background = isReady ? MintBadgeBg : MutedBadgeBg,
                 BorderBrush = isReady ? FreezeBrush(Color.FromArgb(0x55, 0x3A, 0xD2, 0x9F)) : RowBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(7),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Padding = new Thickness(9, 4.5, 10, 4.5),
                 Margin = new Thickness(0, 0, 8, 8),
                 ToolTip = string.IsNullOrWhiteSpace(cli.DisplayPath) ? cli.StatusText : cli.DisplayPath,
@@ -2481,7 +2500,7 @@ public partial class SettingsWindow : Window
             MagicInstalledListPanel.Children.Add(new TextBlock
             {
                 Text = "暂无魔法组件",
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 Foreground = TextMuted,
                 Margin = new Thickness(2, 4, 2, 4)
             });
@@ -2496,7 +2515,7 @@ public partial class SettingsWindow : Window
                 Background = RowBg,
                 BorderBrush = RowBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Padding = new Thickness(14, 11, 14, 11),
                 Margin = new Thickness(0, 0, 0, 8)
             };
@@ -2533,7 +2552,7 @@ public partial class SettingsWindow : Window
             {
                 Text = entry.Title,
                 ToolTip = entry.Title,
-                FontSize = 13,
+                FontSize = TaoTokens.TypeBodyL,
                 FontWeight = FontWeights.Medium,
                 Foreground = TextPrimary,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -2557,12 +2576,12 @@ public partial class SettingsWindow : Window
             badges.Children.Add(new Border
             {
                 Background = entry.Surface == MagicSurface.Widget ? MutedBadgeBg : FreezeBrush(Color.FromArgb(0x22, 0x3D, 0x7F, 0xFF)),
-                CornerRadius = new CornerRadius(6),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
                 Padding = new Thickness(7, 2, 7, 2),
                 Child = new TextBlock
                 {
                     Text = surfaceBadgeText,
-                    FontSize = 10,
+                    FontSize = TaoTokens.TypeMicro,
                     Foreground = entry.Surface == MagicSurface.Widget ? TextMuted : FreezeBrush(Color.FromRgb(0x78, 0xB4, 0xFF))
                 }
             });
@@ -2571,10 +2590,10 @@ public partial class SettingsWindow : Window
                 badges.Children.Add(new Border
                 {
                     Background = AmberBadgeBg,
-                    CornerRadius = new CornerRadius(6),
+                    CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
                     Padding = new Thickness(7, 2, 7, 2),
                     Margin = new Thickness(6, 0, 0, 0),
-                    Child = new TextBlock { Text = "已隔离", FontSize = 10, Foreground = AmberTextBrush }
+                    Child = new TextBlock { Text = "已隔离", FontSize = TaoTokens.TypeMicro, Foreground = AmberTextBrush }
                 });
             }
             Grid.SetColumn(badges, 1);
@@ -2584,7 +2603,7 @@ public partial class SettingsWindow : Window
             meta.Children.Add(new TextBlock
             {
                 Text = $"{entry.Provider.ToString().ToLowerInvariant()} · {entry.UpdatedUtc.ToLocalTime():MM-dd HH:mm}",
-                FontSize = 11,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = TextMuted,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(0, 3, 0, 0)
@@ -2609,7 +2628,7 @@ public partial class SettingsWindow : Window
                 Padding = new Thickness(12, 5, 12, 5),
                 MinHeight = 28,
                 Margin = new Thickness(0, 0, 8, 0),
-                FontSize = 12
+                FontSize = TaoTokens.TypeBody
             };
             editBtn.Click += (_, _) => _services.Shell.OpenMagicStudio(editWidgetId: entry.WidgetId);
 
@@ -2620,7 +2639,7 @@ public partial class SettingsWindow : Window
                 Padding = new Thickness(12, 5, 12, 5),
                 MinHeight = 28,
                 Margin = new Thickness(0, 0, 8, 0),
-                FontSize = 12
+                FontSize = TaoTokens.TypeBody
             };
             resetBtn.Click += (_, _) =>
             {
@@ -2636,14 +2655,12 @@ public partial class SettingsWindow : Window
                         }
                         else
                         {
-                            TaoMotion.ShakeHorizontal(resetBtn);
-                            TaoMotion.FlashButtonFeedback(resetBtn, "重置失败");
+                            ReportFailure(resetBtn, "重置失败", reason: res.ErrorMessage ?? "组件未能恢复到初始状态，请重试");
                         }
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        TaoMotion.ShakeHorizontal(resetBtn);
-                        TaoMotion.FlashButtonFeedback(resetBtn, "重置失败");
+                        ReportFailure(resetBtn, "重置失败", ex);
                     }
                     finally
                     {
@@ -2659,7 +2676,7 @@ public partial class SettingsWindow : Window
                 Padding = new Thickness(12, 5, 12, 5),
                 MinHeight = 28,
                 Margin = new Thickness(0, 0, 14, 0),
-                FontSize = 12
+                FontSize = TaoTokens.TypeBody
             };
             delBtn.Click += (_, _) =>
             {
@@ -2671,14 +2688,12 @@ public partial class SettingsWindow : Window
                         var res = await _services.MagicWidgets.ChangeAsync(new MagicChangeRequest(entry.WidgetId, MagicEdit.Delete));
                         if (res.Outcome != MagicOutcome.Ok)
                         {
-                            TaoMotion.ShakeHorizontal(delBtn);
-                            TaoMotion.FlashButtonFeedback(delBtn, "删除失败");
+                            ReportFailure(delBtn, "删除失败", reason: res.ErrorMessage ?? "组件仍在使用中，请稍后重试");
                         }
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        TaoMotion.ShakeHorizontal(delBtn);
-                        TaoMotion.FlashButtonFeedback(delBtn, "删除失败");
+                        ReportFailure(delBtn, "删除失败", ex);
                     }
                     finally
                     {
@@ -2702,7 +2717,7 @@ public partial class SettingsWindow : Window
                     toggle.IsChecked = entry.Enabled;
                     TaoMotion.ShakeHorizontal(toggle);
                     if (!string.IsNullOrWhiteSpace(res.ErrorMessage))
-                        MessageBox.Show(res.ErrorMessage, "魔法面板", MessageBoxButton.OK, MessageBoxImage.Information);
+                        TaoMessageDialog.Inform(this, "魔法面板", res.ErrorMessage);
                 }
             };
 
@@ -2803,16 +2818,15 @@ public partial class SettingsWindow : Window
             {
                 next = _services.LocalApi.RotateToken();
             }
-            catch
+            catch (Exception ex)
             {
-                TaoMotion.ShakeHorizontal(BtnRotateApiToken);
-                TaoMotion.FlashButtonFeedback(BtnRotateApiToken, "重置失败");
+                ReportFailure(BtnRotateApiToken, "重置失败", ex);
                 return;
             }
 
             if (string.IsNullOrEmpty(next))
             {
-                TaoMotion.FlashButtonFeedback(BtnRotateApiToken, "重置失败");
+                ReportFailure(BtnRotateApiToken, "重置失败", reason: "本机联动接口未启动，无法生成新令牌");
                 return;
             }
 
@@ -2908,7 +2922,7 @@ public partial class SettingsWindow : Window
                 int silenced = tasks.Count(t => t.IsSilencedByTaoView);
                 LblSilentTasksStatus.Text = tasks.Count == 0
                     ? "未检测到会闪黑框的交互式计划任务"
-                    : $"发现 {flashing} 个待静音、{silenced} 个已 0 闪屏静音";
+                    : $"发现 {flashing} 个待静音、{silenced} 个已静默";
             }
         }
         finally
@@ -2928,7 +2942,7 @@ public partial class SettingsWindow : Window
                 Background = RowBg,
                 BorderBrush = RowBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Padding = new Thickness(10, 7, 10, 7),
                 Margin = new Thickness(0, 0, 0, 5)
             };
@@ -2936,10 +2950,10 @@ public partial class SettingsWindow : Window
             var dp = new DockPanel();
             var actionBtn = new Button
             {
-                Content = item.IsSilencedByTaoView ? "还原" : "0 闪屏静音",
+                Content = item.IsSilencedByTaoView ? "还原" : "静默",
                 Style = (Style)FindResource(item.IsSilencedByTaoView ? "TaoGlassButtonStyle" : "TaoPrimaryButtonStyle"),
                 Padding = new Thickness(10, 3, 10, 3),
-                FontSize = 11
+                FontSize = TaoTokens.TypeCaption
             };
             actionBtn.Click += async (_, _) =>
             {
@@ -2956,14 +2970,14 @@ public partial class SettingsWindow : Window
             var badge = new Border
             {
                 Background = item.IsSilencedByTaoView ? MintBadgeBg : AmberBadgeBg,
-                CornerRadius = new CornerRadius(5),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
                 Padding = new Thickness(6, 2, 6, 2),
                 Margin = new Thickness(0, 0, 8, 0),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock
                 {
-                    Text = item.IsSilencedByTaoView ? "0 闪屏" : "会闪黑框",
-                    FontSize = 10,
+                    Text = item.IsSilencedByTaoView ? "已静默" : "会闪黑框",
+                    FontSize = TaoTokens.TypeMicro,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = item.IsSilencedByTaoView ? MintTextBrush : AmberTextBrush
                 }
@@ -2972,11 +2986,11 @@ public partial class SettingsWindow : Window
             dp.Children.Add(badge);
 
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-            info.Children.Add(new TextBlock { Text = item.TaskName, FontSize = 12, FontWeight = FontWeights.Medium, Foreground = TextPrimary });
+            info.Children.Add(new TextBlock { Text = item.TaskName, FontSize = TaoTokens.TypeBody, FontWeight = FontWeights.Medium, Foreground = TextPrimary });
             string detail = item.IsSilencedByTaoView
                 ? $"{item.OriginalExecute ?? item.Execute} {item.OriginalArguments ?? string.Empty}".Trim()
                 : $"{item.Execute} {item.Arguments}".Trim();
-            info.Children.Add(new TextBlock { Text = detail, FontSize = 10.5, Foreground = TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
+            info.Children.Add(new TextBlock { Text = detail, FontSize = TaoTokens.TypeMicro, Foreground = TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
             dp.Children.Add(info);
 
             row.Child = dp;
@@ -2994,7 +3008,7 @@ public partial class SettingsWindow : Window
             SilencedConsolesListPanel.Children.Add(new TextBlock
             {
                 Text = "当前没有被静默隐藏的后台终端（手动打开的终端均已放行）",
-                FontSize = 11,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = TextMuted,
                 Margin = new Thickness(2, 2, 0, 2)
             });
@@ -3009,7 +3023,7 @@ public partial class SettingsWindow : Window
                 Background = RowBg,
                 BorderBrush = RowBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Padding = new Thickness(10, 6, 10, 6),
                 Margin = new Thickness(0, 0, 0, 5)
             };
@@ -3021,7 +3035,7 @@ public partial class SettingsWindow : Window
                 Content = "显示",
                 Style = (Style)FindResource("TaoGlassButtonStyle"),
                 Padding = new Thickness(8, 2, 8, 2),
-                FontSize = 11,
+                FontSize = TaoTokens.TypeCaption,
                 Margin = new Thickness(0, 0, 5, 0)
             };
             showBtn.Click += (_, _) => _services.SilentConsoles.RestoreSilencedWindow(item.Hwnd);
@@ -3031,7 +3045,7 @@ public partial class SettingsWindow : Window
                 Content = "加白名单",
                 Style = (Style)FindResource("TaoGlassButtonStyle"),
                 Padding = new Thickness(8, 2, 8, 2),
-                FontSize = 11
+                FontSize = TaoTokens.TypeCaption
             };
             wlBtn.Click += (_, _) => _services.SilentConsoles.WhitelistAndRestoreWindow(item.Hwnd);
 
@@ -3041,10 +3055,10 @@ public partial class SettingsWindow : Window
             dp.Children.Add(btns);
 
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-            info.Children.Add(new TextBlock { Text = $"{item.ProcessName} (父进程: {item.ParentProcessName})", FontSize = 11.5, Foreground = TextPrimary });
+            info.Children.Add(new TextBlock { Text = $"{item.ProcessName} (父进程: {item.ParentProcessName})", FontSize = TaoTokens.TypeCaption, Foreground = TextPrimary });
             if (!string.IsNullOrWhiteSpace(item.CommandLine))
             {
-                info.Children.Add(new TextBlock { Text = item.CommandLine, FontSize = 10, Foreground = TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
+                info.Children.Add(new TextBlock { Text = item.CommandLine, FontSize = TaoTokens.TypeMicro, Foreground = TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
             }
             dp.Children.Add(info);
 
@@ -3287,7 +3301,7 @@ public partial class SettingsWindow : Window
             host.Children.Add(new TextBlock
             {
                 Text = emptyMsg,
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = TextMuted,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(2, 4, 2, 2)
@@ -3342,7 +3356,7 @@ public partial class SettingsWindow : Window
                 Content = "仓库主页 ↗",
                 Style = (Style)FindResource("TaoGlassButtonStyle"),
                 Padding = new Thickness(10, 5, 10, 5),
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Margin = new Thickness(0, 0, 6, 0),
                 ToolTip = repositoryUrl
             };
@@ -3361,7 +3375,7 @@ public partial class SettingsWindow : Window
                 Content = "下载并启用",
                 Style = (Style)FindResource("TaoPrimaryButtonStyle"),
                 Padding = new Thickness(12, 5, 12, 5),
-                FontSize = 11.5
+                FontSize = TaoTokens.TypeCaption
             };
             dlBtn.Click += async (_, _) => await _services.Extensions.DownloadAndInstallAsync(id, enableAfterInstall: true);
             actions.Children.Add(dlBtn);
@@ -3375,7 +3389,7 @@ public partial class SettingsWindow : Window
                     Content = $"更新 v{cat.Version}",
                     Style = (Style)FindResource("TaoPrimaryButtonStyle"),
                     Padding = new Thickness(10, 5, 10, 5),
-                    FontSize = 11.5,
+                    FontSize = TaoTokens.TypeCaption,
                     Margin = new Thickness(0, 0, 6, 0)
                 };
                 updBtn.Click += async (_, _) => await _services.Extensions.DownloadAndInstallAsync(id, enableAfterInstall: isEnabled);
@@ -3389,7 +3403,7 @@ public partial class SettingsWindow : Window
                     Content = "启动",
                     Style = (Style)FindResource("TaoGlassButtonStyle"),
                     Padding = new Thickness(10, 5, 10, 5),
-                    FontSize = 11.5,
+                    FontSize = TaoTokens.TypeCaption,
                     Margin = new Thickness(0, 0, 6, 0)
                 };
                 runBtn.Click += (_, _) => _services.Extensions.LaunchToolExtension(id);
@@ -3401,7 +3415,7 @@ public partial class SettingsWindow : Window
                 Content = isEnabled ? "停用" : "启用",
                 Style = (Style)FindResource(isEnabled ? "TaoGlassButtonStyle" : "TaoPrimaryButtonStyle"),
                 Padding = new Thickness(11, 5, 11, 5),
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Margin = new Thickness(0, 0, 6, 0)
             };
             toggleBtn.Click += (_, _) => _services.Extensions.SetExtensionEnabled(id, !isEnabled);
@@ -3412,10 +3426,16 @@ public partial class SettingsWindow : Window
                 Content = "移除",
                 Style = (Style)FindResource("TaoGlassButtonStyle"),
                 Padding = new Thickness(10, 5, 10, 5),
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = TextMuted
             };
-            removeBtn.Click += (_, _) => TaoMotion.ArmOrExecute(removeBtn, "确认移除", () => _services.Extensions.UninstallExtension(id));
+            removeBtn.Click += (_, _) => TaoMotion.ArmOrExecute(removeBtn, "确认移除", () =>
+            {
+                if (!_services.Extensions.UninstallExtension(id))
+                {
+                    ReportFailure(removeBtn, "移除扩展", reason: _services.Extensions.Status.StatusMessage);
+                }
+            });
             actions.Children.Add(removeBtn);
         }
 
@@ -3427,7 +3447,7 @@ public partial class SettingsWindow : Window
         titleRow.Children.Add(new TextBlock
         {
             Text = name,
-            FontSize = 13,
+            FontSize = TaoTokens.TypeBodyL,
             FontWeight = FontWeights.SemiBold,
             Foreground = TextPrimary,
             VerticalAlignment = VerticalAlignment.Center
@@ -3435,13 +3455,13 @@ public partial class SettingsWindow : Window
         titleRow.Children.Add(new Border
         {
             Background = isEnabled ? MintBadgeBg : MutedBadgeBg,
-            CornerRadius = new CornerRadius(5),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
             Padding = new Thickness(6, 1.5, 6, 1.5),
             Margin = new Thickness(8, 0, 0, 0),
             Child = new TextBlock
             {
                 Text = isEnabled ? "已启用" : (isInstalled ? "已安装" : "可下载"),
-                FontSize = 10,
+                FontSize = TaoTokens.TypeMicro,
                 Foreground = isEnabled ? MintTextBrush : TextMuted
             }
         });
@@ -3450,13 +3470,13 @@ public partial class SettingsWindow : Window
             titleRow.Children.Add(new Border
             {
                 Background = MutedBadgeBg,
-                CornerRadius = new CornerRadius(5),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
                 Padding = new Thickness(6, 1.5, 6, 1.5),
                 Margin = new Thickness(6, 0, 0, 0),
                 Child = new TextBlock
                 {
                     Text = license,
-                    FontSize = 10,
+                    FontSize = TaoTokens.TypeMicro,
                     Foreground = TextMuted
                 }
             });
@@ -3488,7 +3508,7 @@ public partial class SettingsWindow : Window
         info.Children.Add(new TextBlock
         {
             Text = string.Join(" · ", metaParts),
-            FontSize = 11,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = TextMuted,
             Margin = new Thickness(0, 3, 0, 0)
         });
@@ -3498,7 +3518,7 @@ public partial class SettingsWindow : Window
             info.Children.Add(new TextBlock
             {
                 Text = desc,
-                FontSize = 11,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = TextMuted,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 3, 0, 0)
@@ -3507,16 +3527,15 @@ public partial class SettingsWindow : Window
 
         if (hasValidRepo)
         {
-            var repoLink = new TextBlock
+            var repoLink = new Button
             {
-                Text = $"开源仓库：{repositoryUrl}",
-                FontSize = 10.5,
-                Foreground = TextMuted,
-                Cursor = Cursors.Hand,
+                Content = new TextBlock { Text = $"开源仓库：{repositoryUrl}", FontSize = TaoTokens.TypeMicro, Foreground = TextMuted },
+                Style = (Style)FindResource("TaoLinkButtonStyle"),
                 Margin = new Thickness(0, 3, 0, 0),
                 ToolTip = $"在浏览器打开 {repositoryUrl}"
             };
-            repoLink.MouseLeftButtonUp += (_, _) =>
+            System.Windows.Automation.AutomationProperties.SetName(repoLink, $"在浏览器打开开源仓库 {repositoryUrl}");
+            repoLink.Click += (_, _) =>
             {
                 try { Process.Start(new ProcessStartInfo(repositoryUrl) { UseShellExecute = true }); }
                 catch { }
@@ -3550,215 +3569,5 @@ public partial class SettingsWindow : Window
         dp.Children.Add(info);
         row.Child = dp;
         return row;
-    }
-
-    // ==================== Native Local AI Quota Settings ====================
-
-    private void BindAiQuotaSection(TaoViewConfig cfg)
-    {
-        ChkAiQuotaEnabled.IsChecked = cfg.AiQuota.Enabled;
-        ChkAiQuotaTopBar.IsChecked = cfg.TopBar.ShowAiQuota;
-        SelectComboByTag(CmbAiQuotaDisplayMode, cfg.AiQuota.DisplayMode);
-        SelectComboByTag(CmbAiQuotaPollInterval, cfg.AiQuota.PollIntervalSeconds.ToString());
-        RebuildAiQuotaProvidersList(cfg);
-    }
-
-    private void RebuildAiQuotaProvidersList(TaoViewConfig cfg)
-    {
-        AiQuotaProvidersPanel.Children.Clear();
-        var enabledSet = new HashSet<string>(cfg.AiQuota.EnabledProviders ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
-
-        foreach (var desc in _services.AiQuota.SupportedProviders)
-        {
-            var probe = _services.AiQuota.ProbeProviderAuth(desc.Id);
-            bool isOn = enabledSet.Contains(desc.Id);
-            bool hasDpapi = _services.AiQuota.HasProviderApiKey(desc.Id);
-
-            var card = new Border
-            {
-                Background = RowBg,
-                BorderBrush = isOn ? InfoBannerBorder : RowBorder,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(12, 10, 12, 10),
-                Margin = new Thickness(0, 0, 0, 8)
-            };
-
-            var stack = new StackPanel();
-            var top = new DockPanel();
-
-            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var testBtn = new Button
-            {
-                Content = "测试",
-                Style = (Style)FindResource("TaoGlassButtonStyle"),
-                Padding = new Thickness(9, 4, 9, 4),
-                FontSize = 11,
-                Margin = new Thickness(0, 0, 6, 0)
-            };
-            var dashBtn = new Button
-            {
-                Content = "官网 ↗",
-                Style = (Style)FindResource("TaoGlassButtonStyle"),
-                Padding = new Thickness(9, 4, 9, 4),
-                FontSize = 11,
-                Margin = new Thickness(0, 0, 8, 0),
-                ToolTip = desc.DashboardUrl
-            };
-            string pid = desc.Id;
-            dashBtn.Click += (_, _) => _services.AiQuota.OpenProviderDashboard(pid);
-
-            var toggle = new CheckBox
-            {
-                IsChecked = isOn,
-                Style = (Style)FindResource("TaoToggleSwitchStyle")
-            };
-            toggle.Click += (_, _) =>
-            {
-                bool check = toggle.IsChecked == true;
-                _services.Config.Update(c =>
-                {
-                    c.AiQuota ??= new AiQuotaSettings();
-                    c.AiQuota.EnabledProviders.RemoveAll(x => x.Equals(pid, StringComparison.OrdinalIgnoreCase));
-                    if (check) c.AiQuota.EnabledProviders.Add(pid);
-                });
-                if (check && _services.AiQuota.IsActive) _services.AiQuota.RefreshNow(force: true);
-            };
-
-            right.Children.Add(testBtn);
-            right.Children.Add(dashBtn);
-            right.Children.Add(toggle);
-            DockPanel.SetDock(right, Dock.Right);
-            top.Children.Add(right);
-
-            var titleStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            titleStack.Children.Add(new TextBlock { Text = desc.Name, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = TextPrimary, VerticalAlignment = VerticalAlignment.Center });
-
-            string srcLabel = probe.Source switch
-            {
-                NativeAiAuthSource.CliFile => "本机 CLI",
-                NativeAiAuthSource.Env => $"环境变量 ({probe.EnvVarHint})",
-                NativeAiAuthSource.Dpapi => "加密密钥",
-                _ => probe.CliInstalled ? "已装 CLI 未登录" : "未配置"
-            };
-            titleStack.Children.Add(new Border
-            {
-                Background = probe.HasCredential ? MintBadgeBg : MutedBadgeBg,
-                CornerRadius = new CornerRadius(5),
-                Padding = new Thickness(6, 1.5, 6, 1.5),
-                Margin = new Thickness(8, 0, 0, 0),
-                Child = new TextBlock { Text = srcLabel, FontSize = 10, Foreground = probe.HasCredential ? MintTextBrush : TextMuted }
-            });
-            if (!string.IsNullOrWhiteSpace(probe.MaskedAccount))
-            {
-                titleStack.Children.Add(new TextBlock { Text = probe.MaskedAccount, FontSize = 10.5, Foreground = TextMuted, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
-            }
-            top.Children.Add(titleStack);
-            stack.Children.Add(top);
-
-            var statusTb = new TextBlock { Text = string.Empty, FontSize = 10.5, Foreground = TextMuted, Margin = new Thickness(0, 4, 0, 0), Visibility = Visibility.Collapsed };
-            testBtn.Click += async (_, _) =>
-            {
-                testBtn.IsEnabled = false;
-                statusTb.Visibility = Visibility.Visible;
-                statusTb.Foreground = TextMuted;
-                statusTb.Text = "正在测试连接…";
-                try
-                {
-                    var (ok, summary) = await _services.AiQuota.TestProviderConnectionAsync(pid);
-                    statusTb.Foreground = ok ? MintTextBrush : AmberTextBrush;
-                    statusTb.Text = summary;
-                }
-                finally
-                {
-                    testBtn.IsEnabled = true;
-                }
-            };
-
-            var keyRow = new DockPanel { Margin = new Thickness(0, 7, 0, 0) };
-            var keyActions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 0, 0, 0) };
-            var pwd = new PasswordBox
-            {
-                Style = (Style)FindResource("TaoGlassPasswordBoxStyle"),
-                ToolTip = hasDpapi ? "已保存本机 DPAPI 加密密钥，输入新密钥可覆盖" : $"可选：输入 {desc.EnvVarHint}（本机 DPAPI 加密保存）"
-            };
-            var saveKeyBtn = new Button { Content = "保存", Style = (Style)FindResource("TaoGlassButtonStyle"), Padding = new Thickness(9, 4, 9, 4), FontSize = 11 };
-            var clearKeyBtn = new Button { Content = "清除", Style = (Style)FindResource("TaoGlassButtonStyle"), Padding = new Thickness(8, 4, 8, 4), FontSize = 11, Margin = new Thickness(4, 0, 0, 0), IsEnabled = hasDpapi };
-            saveKeyBtn.Click += (_, _) =>
-            {
-                if (_services.AiQuota.SaveProviderApiKey(pid, pwd.Password))
-                {
-                    pwd.Password = string.Empty;
-                    statusTb.Visibility = Visibility.Visible;
-                    statusTb.Foreground = MintTextBrush;
-                    statusTb.Text = "密钥已在本机 DPAPI 加密保存";
-                }
-            };
-            clearKeyBtn.Click += (_, _) =>
-            {
-                _services.AiQuota.ClearProviderApiKey(pid);
-                pwd.Password = string.Empty;
-                statusTb.Visibility = Visibility.Visible;
-                statusTb.Foreground = TextMuted;
-                statusTb.Text = "已清除本机保存的密钥";
-            };
-            keyActions.Children.Add(saveKeyBtn);
-            keyActions.Children.Add(clearKeyBtn);
-            DockPanel.SetDock(keyActions, Dock.Right);
-            keyRow.Children.Add(keyActions);
-            keyRow.Children.Add(pwd);
-            stack.Children.Add(keyRow);
-            stack.Children.Add(statusTb);
-
-            card.Child = stack;
-            AiQuotaProvidersPanel.Children.Add(card);
-        }
-    }
-
-    private void SaveAiQuotaToggle_Click(object sender, RoutedEventArgs e)
-    {
-        if (_isBinding) return;
-        bool on = ChkAiQuotaEnabled.IsChecked == true;
-        _services.Config.Update(c =>
-        {
-            c.AiQuota ??= new AiQuotaSettings();
-            c.AiQuota.Enabled = on;
-        });
-        if (on) _services.AiQuota.RefreshNow(force: true);
-    }
-
-    private void SaveAiQuotaTopBarMirror_Click(object sender, RoutedEventArgs e)
-    {
-        if (_isBinding) return;
-        bool on = ChkAiQuotaTopBar.IsChecked == true;
-        _services.Config.Update(c =>
-        {
-            c.TopBar.ShowAiQuota = on;
-            if (on)
-            {
-                c.AiQuota ??= new AiQuotaSettings();
-                c.AiQuota.Enabled = true;
-            }
-        });
-        if (on) _services.AiQuota.RefreshNow(force: true);
-    }
-
-    private void CmbAiQuotaOptions_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_isBinding || !IsLoaded) return;
-        string mode = (CmbAiQuotaDisplayMode.SelectedItem as ComboBoxItem)?.Tag as string ?? "Remaining";
-        int interval = int.TryParse((CmbAiQuotaPollInterval.SelectedItem as ComboBoxItem)?.Tag as string, out int s) ? s : 300;
-        _services.Config.Update(c =>
-        {
-            c.AiQuota ??= new AiQuotaSettings();
-            c.AiQuota.DisplayMode = mode;
-            c.AiQuota.PollIntervalSeconds = Math.Clamp(interval, 60, 1800);
-        });
-    }
-
-    private void AiQuotaRefreshNow_Click(object sender, RoutedEventArgs e)
-    {
-        _services.AiQuota.RefreshNow(force: true);
-        TaoMotion.FlashButtonFeedback(BtnAiQuotaRefreshNow, "已刷新");
     }
 }

@@ -25,13 +25,17 @@ public sealed class AgentStageService : IAgentStageService, IDisposable
         public long? LastObservedTodayTokens;
     }
 
+    private const string KeyStageTick = "agentstage.tick";
+
     private readonly IConfigService _config;
     private readonly IHerdrService _herdr;
     private readonly ICodingTokenUsageService _codingTokens;
+    private readonly RuntimeScheduler _scheduler;
+    private readonly bool _ownsScheduler;
+    private readonly RuntimeActivityState? _activityState;
     private readonly object _lock = new();
     private readonly Dictionary<AgentRoleId, ActorRuntimeState> _runtime =
         AgentRoleCatalog.All.ToDictionary(p => p.Role, _ => new ActorRuntimeState());
-    private readonly System.Threading.Timer _stageTimer;
 
     private AgentStageSnapshot _latest = AgentStageSnapshot.CreateEmpty();
     private string _lastSnapshotSig = string.Empty;
@@ -46,16 +50,29 @@ public sealed class AgentStageService : IAgentStageService, IDisposable
         IConfigService config,
         IHerdrService herdr,
         ICodingTokenUsageService codingTokens)
+        : this(config, herdr, codingTokens, null, null)
+    {
+    }
+
+    internal AgentStageService(
+        IConfigService config,
+        IHerdrService herdr,
+        ICodingTokenUsageService codingTokens,
+        RuntimeScheduler? scheduler,
+        RuntimeActivityState? activityState)
     {
         _config = config;
         _herdr = herdr;
         _codingTokens = codingTokens;
-        _stageTimer = new System.Threading.Timer(_ => OnStageTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
+        _ownsScheduler = scheduler is null;
+        _scheduler = scheduler ?? new RuntimeScheduler();
+        _activityState = activityState;
 
         _herdr.QuotaUpdated += OnTelemetryChanged;
         _herdr.AgentsUpdated += OnTelemetryChanged;
         _codingTokens.UsageUpdated += OnTelemetryChanged;
         _config.ConfigChanged += OnConfigChanged;
+        if (_activityState is not null) _activityState.StateChanged += OnActivityStateChanged;
 
         RecomputeAndBroadcast(DateTimeOffset.UtcNow);
     }
@@ -523,6 +540,12 @@ public sealed class AgentStageService : IAgentStageService, IDisposable
         SyncStageTimer(_latest);
     }
 
+    private void OnActivityStateChanged(RuntimeActivitySnapshot _)
+    {
+        if (_disposed) return;
+        SyncStageTimer(_latest);
+    }
+
     private void OnStageTimerTick()
     {
         if (_disposed) return;
@@ -559,18 +582,41 @@ public sealed class AgentStageService : IAgentStageService, IDisposable
         if (_disposed) return;
 
         bool widgetEnabled = IsAgentStageWidgetEnabled(_config.Current);
-        bool anyWorking = snapshot.WorkingRoleCount > 0;
-        bool anyDone = snapshot.Actors.Any(a => a.ActivityState == AgentActivityState.Done);
+        var act = _activityState?.Current;
+        bool paused = act is not null && (act.IsSystemSuspended || act.IsSessionLocked || (act.IsFullscreenForeground && act.PauseOnFullscreen));
 
-        if (!widgetEnabled || (!anyWorking && !anyDone))
+        bool anyWorking = snapshot.WorkingRoleCount > 0;
+        DateTimeOffset? earliestDoneUntil = null;
+        lock (_lock)
         {
-            // 0.00% idle CPU when card is hidden or all 5 roles are Idle!
-            _stageTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            foreach (var rt in _runtime.Values)
+            {
+                if (rt.LastState == AgentActivityState.Done && rt.DoneUntilUtc.HasValue)
+                {
+                    if (!earliestDoneUntil.HasValue || rt.DoneUntilUtc.Value < earliestDoneUntil.Value)
+                        earliestDoneUntil = rt.DoneUntilUtc.Value;
+                }
+            }
+        }
+
+        if (!widgetEnabled || paused || (!anyWorking && !earliestDoneUntil.HasValue))
+        {
+            _scheduler.Cancel(KeyStageTick);
             return;
         }
 
-        int dueMs = anyWorking ? 1100 : 450;
-        _stageTimer.Change(dueMs, Timeout.Infinite);
+        int dueMs = anyWorking ? 1100 : 2400;
+        if (earliestDoneUntil.HasValue)
+        {
+            int remMs = (int)Math.Ceiling((earliestDoneUntil.Value - DateTimeOffset.UtcNow).TotalMilliseconds) + 25;
+            dueMs = Math.Min(dueMs, Math.Clamp(remMs, 50, 2500));
+        }
+
+        _scheduler.ScheduleOnce(
+            KeyStageTick,
+            TimeSpan.FromMilliseconds(dueMs),
+            _ => OnStageTimerTick(),
+            RuntimeWorkClass.BackgroundTelemetry);
     }
 
     private static bool IsAgentStageWidgetEnabled(TaoViewConfig cfg) =>
@@ -612,6 +658,8 @@ public sealed class AgentStageService : IAgentStageService, IDisposable
         _herdr.AgentsUpdated -= OnTelemetryChanged;
         _codingTokens.UsageUpdated -= OnTelemetryChanged;
         _config.ConfigChanged -= OnConfigChanged;
-        _stageTimer.Dispose();
+        if (_activityState is not null) _activityState.StateChanged -= OnActivityStateChanged;
+        _scheduler.Cancel(KeyStageTick);
+        if (_ownsScheduler) _scheduler.Dispose();
     }
 }

@@ -53,6 +53,7 @@ public partial class WallpaperWindow : Window
     private bool _isDisposed;
     private double _simTime;
     private double _lastTickSec;
+    private int _glassBackdropFrame;
     private float _pointerX = 0.5f;
     private float _pointerY = 0.5f;
 
@@ -227,6 +228,7 @@ public partial class WallpaperWindow : Window
         _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
         _services.Config.ConfigChanged -= OnConfigChanged;
         _nativeHost.Dispose();
+        LiquidGlassBackdropHub.Clear();
         _cpuPixels = null;
         _photoPixels = null;
         try { Close(); } catch { }
@@ -251,6 +253,7 @@ public partial class WallpaperWindow : Window
             _services.Shell.PrimaryDisplayChanged -= OnPrimaryDisplayChanged;
             _services.Config.ConfigChanged -= OnConfigChanged;
             _nativeHost.Dispose();
+            LiquidGlassBackdropHub.Clear();
             _cpuPixels = null;
             _photoPixels = null;
         }
@@ -453,6 +456,7 @@ public partial class WallpaperWindow : Window
             _photoPixels = buf;
             _photoW = w;
             _photoH = h;
+            PublishGlassBackdrop();
         }
         catch
         {
@@ -591,6 +595,37 @@ public partial class WallpaperWindow : Window
         }
 
         _nativeHost.PresentBgra32(_cpuPixels, _cpuSurfaceW, _cpuSurfaceH, highQualityStretch: false);
+        MaybePublishGlassBackdrop();
+    }
+
+    /// <summary>
+    /// Feeds the static/2.5D/Orbit Wallpaper frame to L1/L2 refraction layers at a bounded
+    /// resolution and rate. The layers only crop this frozen bitmap, so no screen capture
+    /// or render loop is started per glass surface.
+    /// </summary>
+    private void MaybePublishGlassBackdrop()
+    {
+        if ((_glassBackdropFrame++ & 7) != 0) return;
+        PublishGlassBackdrop();
+    }
+
+    private void PublishGlassBackdrop()
+    {
+        bool staticPhoto = !string.IsNullOrWhiteSpace(_lastState.CustomMediaPath) && _photoPixels != null;
+        if (staticPhoto)
+        {
+            LiquidGlassBackdropHub.PublishFromBgra32(
+                _photoPixels!, _photoW, _photoH,
+                _services.Shell.PrimaryDisplay.BoundsDip, maxWidth: 480);
+            return;
+        }
+        if (_cpuPixels != null && _cpuSurfaceW > 0 && _cpuSurfaceH > 0)
+        {
+            LiquidGlassBackdropHub.PublishFromBgra32(
+                _cpuPixels, _cpuSurfaceW, _cpuSurfaceH,
+                _services.Shell.PrimaryDisplay.BoundsDip, maxWidth: 480);
+            return;
+        }
     }
 
     private static Vector3 ToVec3(Color c) => new(c.R / 255.0f, c.G / 255.0f, c.B / 255.0f);
@@ -626,7 +661,7 @@ public partial class WallpaperWindow : Window
         // Re-read the spec and patch user-tuning fields in place — zero PNG re-decode,
         // so slider drags apply within a single frame instead of stalling on full reload.
         string baseKey = $"{id}|{scaleBucket}|";
-        if (_parallaxScene != null && _parallaxLoadedId.StartsWith(baseKey, StringComparison.Ordinal))
+        if (_parallaxScene != null && _parallaxLoadedId?.StartsWith(baseKey, StringComparison.Ordinal) == true)
         {
             var hotScene = _services.ParallaxWallpapers.LoadScene(id);
             if (hotScene != null && hotScene.Layers.Count == _parallaxScene.Layers.Length)
@@ -692,5 +727,6 @@ public partial class WallpaperWindow : Window
             Math.Clamp(_lastState.Visibility, 0.0, 1.0));
 
         _nativeHost.PresentBgra32(_cpuPixels, _cpuSurfaceW, _cpuSurfaceH, highQualityStretch: true);
+        MaybePublishGlassBackdrop();
     }
 }

@@ -29,6 +29,7 @@ public sealed class GenieService : IGenieService, IDisposable
     private Func<nint, Rect?>? _iconBoundsProvider;
     private nint _pendingFgCaptureHwnd;
     private bool _active;
+    private bool _started;
 
     public bool IsActive => _active;
     public event Action<GenieAnimationRequest>? PlayRequested;
@@ -39,7 +40,8 @@ public sealed class GenieService : IGenieService, IDisposable
         IWindowCaptureHelper capture,
         IWinEventMonitor winEvents,
         IWindowEnumerator windowEnumerator,
-        Func<DisplayInfo> primaryDisplayProvider)
+        Func<DisplayInfo> primaryDisplayProvider,
+        bool autoStart = true)
     {
         _config = config;
         _systemAnim = systemAnim;
@@ -54,6 +56,16 @@ public sealed class GenieService : IGenieService, IDisposable
         _winEvents.WindowMinimizeStarting += OnWindowMinimizeStarting;
         _winEvents.WindowMinimizeEnded += OnWindowMinimizeEnded;
 
+        if (autoStart)
+        {
+            Start();
+        }
+    }
+
+    public void Start()
+    {
+        if (_started) return;
+        _started = true;
         _config.ConfigChanged += ApplyConfig;
         ApplyConfig(_config.Current);
     }

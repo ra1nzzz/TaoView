@@ -26,12 +26,12 @@ namespace TaoView.Controls.Magic;
 /// </summary>
 public sealed class MagicFeedControl : Grid
 {
-    private static readonly Brush PrimaryText = Freeze(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF));
-    private static readonly Brush MutedText = Freeze(Color.FromArgb(0x8C, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush PrimaryText = TaoBrushes.TextPrimary;
+    private static readonly Brush MutedText = TaoBrushes.TextMuted;
     private static readonly Brush RowHoverBg = Freeze(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
     private static readonly Brush PinnedRowBg = Freeze(Color.FromArgb(0x18, 0x3D, 0x7F, 0xFF));
     private static readonly Brush PinActiveBrush = Freeze(Color.FromRgb(0xF6, 0xC4, 0x45));
-    private static readonly Brush PinIdleBrush = Freeze(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush PinIdleBrush = TaoBrushes.TextFaint;
     private static readonly Brush DotInactive = Freeze(Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF));
 
     private sealed class FeedRowSlot
@@ -57,6 +57,7 @@ public sealed class MagicFeedControl : Grid
     private readonly Grid _dotsContainer;
     private readonly StackPanel _dotsHost;
     private readonly Border _activePill;
+    private readonly ScaleTransform _activePillScale;
     private readonly TranslateTransform _activePillTx;
     private readonly TextBlock _pageNumText;
     private readonly TextBlock _emptyText;
@@ -117,7 +118,7 @@ public sealed class MagicFeedControl : Grid
         _emptyText = new TextBlock
         {
             Text = isLoading ? "加载动态中…" : (string.IsNullOrWhiteSpace(emptyLabel) ? "暂无资讯" : emptyLabel),
-            FontSize = 11.5,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = MutedText,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
@@ -134,17 +135,22 @@ public sealed class MagicFeedControl : Grid
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Left
         };
+        _activePillScale = new ScaleTransform(1.0, 1.0);
         _activePillTx = new TranslateTransform(0, 0);
+        var pillGroup = new TransformGroup();
+        pillGroup.Children.Add(_activePillScale);
+        pillGroup.Children.Add(_activePillTx);
         _activePill = new Border
         {
             Width = 10,
             Height = 4,
-            CornerRadius = new CornerRadius(2),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusXs),
             Background = _accentBrush,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false,
-            RenderTransform = _activePillTx
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = pillGroup
         };
         _dotsContainer = new Grid
         {
@@ -156,7 +162,7 @@ public sealed class MagicFeedControl : Grid
 
         _pageNumText = new TextBlock
         {
-            FontSize = 10,
+            FontSize = TaoTokens.TypeMicro,
             Foreground = MutedText,
             Margin = new Thickness(7, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center
@@ -187,6 +193,7 @@ public sealed class MagicFeedControl : Grid
         {
             _rowsHost.BeginAnimation(OpacityProperty, null);
             _activePillTx.BeginAnimation(TranslateTransform.XProperty, null);
+            _activePillScale.ScaleX = 1.0;
         };
     }
 
@@ -225,7 +232,7 @@ public sealed class MagicFeedControl : Grid
         {
             var titleTb = new TextBlock
             {
-                FontSize = _pageSize <= 2 ? 11.5 : 11.8,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = PrimaryText,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 TextWrapping = _pageSize >= 5 ? TextWrapping.Wrap : TextWrapping.NoWrap,
@@ -235,7 +242,7 @@ public sealed class MagicFeedControl : Grid
 
             var timeTb = new TextBlock
             {
-                FontSize = 10,
+                FontSize = TaoTokens.TypeMicro,
                 Foreground = MutedText,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(6, 0, 0, 0)
@@ -261,7 +268,7 @@ public sealed class MagicFeedControl : Grid
                 {
                     Width = 20,
                     Height = 20,
-                    CornerRadius = new CornerRadius(5),
+                    CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
                     Background = Brushes.Transparent,
                     Margin = new Thickness(4, 0, 0, 0),
                     Cursor = Cursors.Hand,
@@ -279,7 +286,7 @@ public sealed class MagicFeedControl : Grid
 
             var rowBorder = new Border
             {
-                CornerRadius = new CornerRadius(6),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
                 Padding = new Thickness(6, _pageSize >= 5 ? 3.5 : 4, 6, _pageSize >= 5 ? 3.5 : 4),
                 Margin = new Thickness(0, i == 0 ? 0 : 2, 0, 0),
                 Background = Brushes.Transparent,
@@ -377,7 +384,7 @@ public sealed class MagicFeedControl : Grid
                 {
                     Width = 4,
                     Height = 4,
-                    CornerRadius = new CornerRadius(2),
+                    CornerRadius = new CornerRadius(TaoTokens.RadiusXs),
                     Background = DotInactive,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
@@ -452,22 +459,28 @@ public sealed class MagicFeedControl : Grid
             double targetX = activeIdx * DotSlotPitch;
             if (animate && TaoMotion.IsMotionEnabled)
             {
-                var slide = new DoubleAnimation(targetX, TaoMotion.Duration(TaoDuration.Fluid))
-                {
-                    EasingFunction = TaoMotion.SpringSoft
-                };
-                slide.Completed += (_, _) =>
+                double prevX = _activePillTx.X;
+                TaoMotion.SpringTo(_activePill, "feed-pill-x", TaoMotion.SpringPillSlide, prevX, targetX, x =>
                 {
                     if (_animToken != tok) return;
-                    _activePillTx.BeginAnimation(TranslateTransform.XProperty, null);
+                    double stretch = Math.Min(1.25, 1.0 + Math.Abs(x - prevX) * 0.04);
+                    prevX = x;
+                    _activePillTx.X = x;
+                    _activePillScale.ScaleX = stretch;
+                }, () =>
+                {
+                    if (_animToken != tok) return;
                     _activePillTx.X = targetX;
-                };
-                _activePillTx.BeginAnimation(TranslateTransform.XProperty, slide, HandoffBehavior.SnapshotAndReplace);
+                    _activePillScale.ScaleX = 1.0;
+                });
             }
             else
             {
-                _activePillTx.BeginAnimation(TranslateTransform.XProperty, null);
-                _activePillTx.X = targetX;
+                TaoMotion.SpringTo(_activePill, "feed-pill-x", new SpringSpec(0, 0), targetX, targetX, x =>
+                {
+                    _activePillTx.X = x;
+                    _activePillScale.ScaleX = 1.0;
+                });
             }
         }
 

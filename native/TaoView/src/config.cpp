@@ -1,4 +1,5 @@
 #include "config.h"
+#include "json_dom.h"
 #include "tokens.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -13,6 +14,7 @@ namespace tao {
 namespace {
 
 constexpr LONGLONG kMaxConfigBytes = 4LL * 1024LL * 1024LL; // 4 MiB guard
+wchar_t g_configDirOverride[MAX_PATH]{};
 
 enum class ReadStatus {
     Ok,
@@ -81,183 +83,198 @@ bool WriteFileUtf8Atomic(const wchar_t* path, const char* data, size_t len) noex
     return true;
 }
 
-// Finds enclosing '{ ... }' span for a top-level section object to prevent cross-section bleed.
-bool FindJsonObjectSpan(const char* begin, const char* end, const char* sectionKey,
-                        const char** outObjStart, const char** outObjEnd) noexcept {
-    char pat[96];
-    std::snprintf(pat, sizeof(pat), "\"%s\"", sectionKey);
-    const char* p = begin;
-    while (p < end) {
-        const char* hit = std::strstr(p, pat);
-        if (!hit || hit >= end) return false;
-        const char* q = hit + std::strlen(pat);
-        while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) ++q;
-        if (q < end && *q == ':') {
-            ++q;
-            while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) ++q;
-            if (q < end && *q == '{') {
-                int depth = 0;
-                bool inStr = false;
-                for (const char* cur = q; cur < end; ++cur) {
-                    if (inStr) {
-                        if (*cur == '\\' && cur + 1 < end) { ++cur; continue; }
-                        if (*cur == '"') inStr = false;
-                    } else {
-                        if (*cur == '"') inStr = true;
-                        else if (*cur == '{') ++depth;
-                        else if (*cur == '}') {
-                            --depth;
-                            if (depth == 0) {
-                                *outObjStart = q;
-                                *outObjEnd = cur + 1;
-                                return true;
-                            }
-                        }
-                    }
-                }
-                return false;
-            }
-        }
-        p = hit + 1;
-    }
-    return false;
-}
-
-// Finds key value strictly at direct object depth 1 (avoiding nested sub-arrays/objects).
-const char* FindJsonValueScoped(const char* begin, const char* end, const char* key) noexcept {
-    size_t klen = std::strlen(key);
-    int depth = 0;
-    bool inStr = false;
-    for (const char* p = begin; p < end; ++p) {
-        if (inStr) {
-            if (*p == '\\' && p + 1 < end) { ++p; continue; }
-            if (*p == '"') inStr = false;
-            continue;
-        }
-        if (*p == '{' || *p == '[') { ++depth; continue; }
-        if (*p == '}' || *p == ']') { --depth; continue; }
-        if (*p == '"') {
-            const char* kStart = p + 1;
-            const char* kEnd = kStart;
-            while (kEnd < end && *kEnd != '"') {
-                if (*kEnd == '\\' && kEnd + 1 < end) kEnd += 2;
-                else ++kEnd;
-            }
-            if (kEnd >= end) break;
-            bool match = (depth == 1) &&
-                         (static_cast<size_t>(kEnd - kStart) == klen) &&
-                         (std::strncmp(kStart, key, klen) == 0);
-            const char* q = kEnd + 1;
-            while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) ++q;
-            if (match && q < end && *q == ':') {
-                ++q;
-                while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) ++q;
-                return (q < end) ? q : nullptr;
-            }
-            p = kEnd;
-        }
-    }
-    return nullptr;
-}
-
-// Fallback top-level or unscoped key scan for top-level keys such as SchemaVersion.
-const char* FindJsonValueAnyDepth(const char* begin, const char* end, const char* key) noexcept {
-    const char* direct = FindJsonValueScoped(begin, end, key);
-    if (direct) return direct;
-    char pat[96];
-    std::snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char* p = begin;
-    while (p < end) {
-        const char* hit = std::strstr(p, pat);
-        if (!hit || hit >= end) return nullptr;
-        hit += std::strlen(pat);
-        while (hit < end && (*hit == ' ' || *hit == '\t' || *hit == '\r' || *hit == '\n')) ++hit;
-        if (hit < end && *hit == ':') {
-            ++hit;
-            while (hit < end && (*hit == ' ' || *hit == '\t' || *hit == '\r' || *hit == '\n')) ++hit;
-            return (hit < end) ? hit : nullptr;
-        }
-        p = hit;
-    }
-    return nullptr;
-}
-
-bool TryReadJsonDouble(const char* begin, const char* end, const char* key, double* outVal, bool scopedOnly = false) noexcept {
-    const char* v = scopedOnly ? FindJsonValueScoped(begin, end, key) : FindJsonValueAnyDepth(begin, end, key);
-    if (!v) return false;
-    char* endPtr = nullptr;
-    double d = std::strtod(v, &endPtr);
-    if (endPtr == v) return false;
-    *outVal = d;
-    return true;
-}
-
-bool TryReadJsonInt(const char* begin, const char* end, const char* key, int* outVal, bool scopedOnly = false) noexcept {
-    double d = 0.0;
-    if (!TryReadJsonDouble(begin, end, key, &d, scopedOnly)) return false;
-    *outVal = static_cast<int>(std::llround(d));
-    return true;
-}
-
-bool TryReadJsonBool(const char* begin, const char* end, const char* key, bool* outVal, bool scopedOnly = false) noexcept {
-    const char* v = scopedOnly ? FindJsonValueScoped(begin, end, key) : FindJsonValueAnyDepth(begin, end, key);
-    if (!v) return false;
-    if (std::strncmp(v, "true", 4) == 0) { *outVal = true; return true; }
-    if (std::strncmp(v, "false", 5) == 0) { *outVal = false; return true; }
-    return false;
-}
-
-bool TryReadJsonWStr(const char* begin, const char* end, const char* key, wchar_t* outBuf, size_t cchOut, bool scopedOnly = false) noexcept {
-    const char* v = scopedOnly ? FindJsonValueScoped(begin, end, key) : FindJsonValueAnyDepth(begin, end, key);
-    if (!v || *v != '"') return false;
-    ++v;
-    char tmp[1024];
-    size_t n = 0;
-    while (v < end && *v != '"' && n + 1 < sizeof(tmp)) {
-        if (*v == '\\' && v + 1 < end) {
-            ++v;
-            switch (*v) {
-            case 'n': tmp[n++] = '\n'; break;
-            case 'r': tmp[n++] = '\r'; break;
-            case 't': tmp[n++] = '\t'; break;
-            default: tmp[n++] = *v; break;
-            }
-            ++v;
-        } else {
-            tmp[n++] = *v++;
-        }
-    }
-    tmp[n] = '\0';
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, tmp, -1, outBuf, static_cast<int>(cchOut));
-    return wlen > 0;
-}
-
-void EscapeJsonUtf8(const wchar_t* src, char* dst, size_t maxBytes) noexcept {
-    char utf8[1024];
-    utf8[0] = '\0';
-    WideCharToMultiByte(CP_UTF8, 0, src, -1, utf8, sizeof(utf8), nullptr, nullptr);
-    size_t pos = 0;
-    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(utf8); *p && pos + 6 < maxBytes; ++p) {
-        if (*p == '\\' || *p == '"') {
-            dst[pos++] = '\\';
-            dst[pos++] = static_cast<char>(*p);
-        } else if (*p == '\n') {
-            dst[pos++] = '\\'; dst[pos++] = 'n';
-        } else if (*p == '\r') {
-            dst[pos++] = '\\'; dst[pos++] = 'r';
-        } else if (*p == '\t') {
-            dst[pos++] = '\\'; dst[pos++] = 't';
-        } else if (*p < 0x20) {
-            pos += static_cast<size_t>(std::snprintf(dst + pos, maxBytes - pos, "\\u%04x", *p));
-        } else {
-            dst[pos++] = static_cast<char>(*p);
-        }
-    }
-    dst[pos] = '\0';
-}
-
 int ScaleCoord(int val, double ratio) noexcept {
     return static_cast<int>(std::llround(val * ratio));
+}
+
+bool IsRichCrossVersionConfig(const json::JsonValue& root) noexcept {
+    if (root.type != json::JsonType::Object) return false;
+    static const char* kWpfTopKeys[] = {
+        "General", "Hotkeys", "NotesSync", "MagicWidgets",
+        "LocalApi", "SilentConsole", "Extensions", "AiQuota", "Genie"
+    };
+    for (const char* k : kWpfTopKeys) {
+        if (root.Find(k, true)) return true;
+    }
+    if (const auto* dock = root.Find("Dock", true)) {
+        if (dock->Find("PinnedApps", true) || dock->Find("AutoHideMode", true)) return true;
+    }
+    if (const auto* widgets = root.Find("Widgets", true)) {
+        if (widgets->Find("Cards", true)) return true;
+    }
+    if (const auto* dz = root.Find("DesktopZones", true)) {
+        if (dz->Find("IconGridPositions", true) || dz->Find("FileCards", true) ||
+            dz->Find("Zones", true) || dz->Find("OverflowStoredPaths", true)) {
+            return true;
+        }
+    }
+    if (const auto* wp = root.Find("Wallpaper", true)) {
+        if (wp->Find("ParallaxWallpaperId", true) || wp->Find("RenderScale", true)) return true;
+    }
+    return false;
+}
+
+void ParseAppConfigFromDom(const json::JsonValue& root, AppConfig* outCfg, int* outSchema) noexcept {
+    int schema = 4;
+    if (const auto* sv = root.Find("SchemaVersion", true)) {
+        int s = 0;
+        if (sv->GetInt(&s)) schema = s;
+    }
+    if (outSchema) *outSchema = schema;
+
+    if (const auto* dock = root.Find("Dock", true); dock && dock->type == json::JsonType::Object) {
+        if (const auto* v = dock->Find("Enabled", true)) v->GetBool(&outCfg->dockEnabled);
+        if (const auto* v = dock->Find("AutoHide", true)) {
+            v->GetBool(&outCfg->dockAutoHide);
+        } else if (const auto* mode = dock->Find("AutoHideMode", true)) {
+            char modeBuf[32]{};
+            if (mode->GetUtf8(modeBuf, sizeof(modeBuf))) {
+                outCfg->dockAutoHide = (_stricmp(modeBuf, "Never") != 0);
+            }
+        }
+        if (const auto* v = dock->Find("HideNativeTaskbar", true)) v->GetBool(&outCfg->hideNativeTaskbar);
+        if (const auto* v = dock->Find("EnableMagnification", true)) v->GetBool(&outCfg->dockEnableMagnification);
+        if (const auto* v = dock->Find("MagnificationScale", true)) {
+            double mag = outCfg->dockMagnificationScale;
+            if (v->GetDouble(&mag)) {
+                if (mag < 1.10) mag = 1.10;
+                if (mag > 1.35) mag = 1.35;
+                outCfg->dockMagnificationScale = static_cast<float>(mag);
+            }
+        }
+    }
+
+    if (const auto* gen = root.Find("General", true); gen && gen->type == json::JsonType::Object) {
+        if (const auto* v = gen->Find("HideWindowsTaskbar", true)) v->GetBool(&outCfg->hideNativeTaskbar);
+        if (const auto* v = gen->Find("HideNativeTaskbar", true)) v->GetBool(&outCfg->hideNativeTaskbar);
+    }
+
+    if (const auto* top = root.Find("TopBar", true); top && top->type == json::JsonType::Object) {
+        if (const auto* v = top->Find("Enabled", true)) v->GetBool(&outCfg->topBarEnabled);
+    }
+
+    if (const auto* wid = root.Find("Widgets", true); wid && wid->type == json::JsonType::Object) {
+        if (const auto* v = wid->Find("Enabled", true)) v->GetBool(&outCfg->widgetsEnabled);
+    }
+
+    if (const auto* wp = root.Find("Wallpaper", true); wp && wp->type == json::JsonType::Object) {
+        if (const auto* v = wp->Find("Enabled", true)) v->GetBool(&outCfg->wallpaperEnabled);
+        if (const auto* v = wp->Find("Preset", true)) {
+            wchar_t tmp[32]{};
+            if (v->GetWString(tmp, _countof(tmp)) && tmp[0]) {
+                std::wcsncpy(outCfg->wallpaperPreset, tmp, _countof(outCfg->wallpaperPreset) - 1);
+                outCfg->wallpaperPreset[_countof(outCfg->wallpaperPreset) - 1] = L'\0';
+            }
+        }
+        if (const auto* v = wp->Find("PresetId", true)) {
+            wchar_t tmp[32]{};
+            if (v->GetWString(tmp, _countof(tmp)) && tmp[0]) {
+                std::wcsncpy(outCfg->wallpaperPreset, tmp, _countof(outCfg->wallpaperPreset) - 1);
+                outCfg->wallpaperPreset[_countof(outCfg->wallpaperPreset) - 1] = L'\0';
+            }
+        }
+        if (const auto* v = wp->Find("ImagePath", true)) {
+            wchar_t tmp[512]{};
+            if (v->GetWString(tmp, _countof(tmp))) {
+                std::wcsncpy(outCfg->customImagePath, tmp, _countof(outCfg->customImagePath) - 1);
+                outCfg->customImagePath[_countof(outCfg->customImagePath) - 1] = L'\0';
+            }
+        }
+        if (const auto* v = wp->Find("CustomMediaPath", true)) {
+            if (v->type == json::JsonType::String) {
+                wchar_t tmp[512]{};
+                if (v->GetWString(tmp, _countof(tmp))) {
+                    std::wcsncpy(outCfg->customImagePath, tmp, _countof(outCfg->customImagePath) - 1);
+                    outCfg->customImagePath[_countof(outCfg->customImagePath) - 1] = L'\0';
+                }
+            }
+        }
+        if (const auto* v = wp->Find("Speed", true)) {
+            double d = 1.0;
+            if (v->GetDouble(&d)) outCfg->wallpaperSpeed = static_cast<float>(d);
+        }
+        if (const auto* v = wp->Find("Brightness", true)) {
+            double d = 1.0;
+            if (v->GetDouble(&d)) outCfg->wallpaperBrightness = static_cast<float>(d);
+        }
+        if (const auto* v = wp->Find("FpsLimit", true)) v->GetInt(&outCfg->wallpaperFpsLimit);
+        if (const auto* v = wp->Find("CursorInteractive", true)) v->GetBool(&outCfg->wallpaperCursorInteractive);
+        if (const auto* v = wp->Find("InteractiveMouse", true)) v->GetBool(&outCfg->wallpaperCursorInteractive);
+    }
+
+    double u = (schema >= 5) ? 16.0 : 17.35;
+    int fsc = (schema < 5) ? 8 : 9;
+    int fsr = (schema < 5) ? 8 : 9;
+    if (const auto* dz = root.Find("DesktopZones", true); dz && dz->type == json::JsonType::Object) {
+        if (const auto* v = dz->Find("MicroGridUnitDip", true)) v->GetDouble(&u);
+        if (const auto* v = dz->Find("FluidOrbCol", true)) v->GetInt(&outCfg->fluidOrbCol);
+        if (const auto* v = dz->Find("FluidOrbRow", true)) v->GetInt(&outCfg->fluidOrbRow);
+        if (const auto* v = dz->Find("FluidOrbSpanCols", true)) v->GetInt(&fsc);
+        if (const auto* v = dz->Find("FluidOrbSpanRows", true)) v->GetInt(&fsr);
+    }
+    outCfg->fluidOrbSpanCols = fsc;
+    outCfg->fluidOrbSpanRows = fsr;
+    outCfg->microGridUnitDip = u;
+}
+
+bool ApplyAppConfigToDom(const AppConfig& cfg, json::JsonValue* root, bool isRichExisting) noexcept {
+    if (!root) return false;
+    if (root->type != json::JsonType::Object) root->SetObject();
+
+    if (!root->SetInt64("SchemaVersion", cfg.schemaVersion, true)) return false;
+
+    if (isRichExisting || root->Find("General", true)) {
+        if (auto* gen = root->EnsureObject("General", true)) {
+            gen->SetBool("HideNativeTaskbar", cfg.hideNativeTaskbar, true);
+        }
+    }
+
+    if (auto* dock = root->EnsureObject("Dock", true)) {
+        dock->SetBool("Enabled", cfg.dockEnabled, true);
+        dock->SetBool("AutoHide", cfg.dockAutoHide, true);
+        dock->SetBool("HideNativeTaskbar", cfg.hideNativeTaskbar, true);
+        dock->SetBool("EnableMagnification", cfg.dockEnableMagnification, true);
+        dock->SetDouble("MagnificationScale", cfg.dockMagnificationScale, 2, true);
+    }
+
+    if (auto* top = root->EnsureObject("TopBar", true)) {
+        top->SetBool("Enabled", cfg.topBarEnabled, true);
+    }
+
+    if (auto* wid = root->EnsureObject("Widgets", true)) {
+        wid->SetBool("Enabled", cfg.widgetsEnabled, true);
+    }
+
+    if (auto* wp = root->EnsureObject("Wallpaper", true)) {
+        wp->SetBool("Enabled", cfg.wallpaperEnabled, true);
+        wp->SetWString("Preset", cfg.wallpaperPreset, true);
+        if (!isRichExisting || wp->Find("PresetId", true)) {
+            wp->SetWString("PresetId", cfg.wallpaperPreset, true);
+        }
+        wp->SetDouble("Speed", cfg.wallpaperSpeed, 2, true);
+        wp->SetDouble("Brightness", cfg.wallpaperBrightness, 2, true);
+        wp->SetInt64("FpsLimit", cfg.wallpaperFpsLimit, true);
+        wp->SetBool("CursorInteractive", cfg.wallpaperCursorInteractive, true);
+        if (!isRichExisting || wp->Find("InteractiveMouse", true)) {
+            wp->SetBool("InteractiveMouse", cfg.wallpaperCursorInteractive, true);
+        }
+        wp->SetWString("ImagePath", cfg.customImagePath, true);
+        if (cfg.customImagePath[0] != L'\0') {
+            wp->SetWString("CustomMediaPath", cfg.customImagePath, true);
+        } else if (wp->Find("CustomMediaPath", true)) {
+            wp->SetNull("CustomMediaPath", true);
+        }
+    }
+
+    if (auto* dz = root->EnsureObject("DesktopZones", true)) {
+        dz->SetDouble("MicroGridUnitDip", cfg.microGridUnitDip, 2, true);
+        dz->SetInt64("FluidOrbCol", cfg.fluidOrbCol, true);
+        dz->SetInt64("FluidOrbRow", cfg.fluidOrbRow, true);
+        dz->SetInt64("FluidOrbSpanCols", cfg.fluidOrbSpanCols, true);
+        dz->SetInt64("FluidOrbSpanRows", cfg.fluidOrbSpanRows, true);
+    }
+
+    return true;
 }
 
 } // namespace
@@ -272,8 +289,34 @@ void InitDefaultConfig(AppConfig* cfg) noexcept {
     cfg->fluidOrbSpanRows = tokens::kCardSmallRows;
 }
 
+void SetConfigDirectoryOverride(const wchar_t* dirPath) noexcept {
+    if (!dirPath || !*dirPath) {
+        g_configDirOverride[0] = L'\0';
+        return;
+    }
+    std::wcsncpy(g_configDirOverride, dirPath, MAX_PATH - 1);
+    g_configDirOverride[MAX_PATH - 1] = L'\0';
+}
+
 bool GetConfigDirectory(wchar_t* outDir, size_t cchDir) noexcept {
     if (!outDir || cchDir < 32) return false;
+
+    if (g_configDirOverride[0] != L'\0') {
+        std::wcsncpy(outDir, g_configDirOverride, cchDir - 1);
+        outDir[cchDir - 1] = L'\0';
+        CreateDirectoryW(outDir, nullptr);
+        return true;
+    }
+
+    wchar_t envDir[MAX_PATH]{};
+    DWORD envLen = GetEnvironmentVariableW(L"TAOVIEW_CONFIG_DIR", envDir, MAX_PATH);
+    if (envLen > 0 && envLen < MAX_PATH && envDir[0] != L'\0') {
+        std::wcsncpy(outDir, envDir, cchDir - 1);
+        outDir[cchDir - 1] = L'\0';
+        CreateDirectoryW(outDir, nullptr);
+        return true;
+    }
+
     // Align with C# ConfigService: check portable.flag beside executable first, else %LOCALAPPDATA%\TaoView
     wchar_t exeDir[MAX_PATH]{};
     if (GetModuleFileNameW(nullptr, exeDir, MAX_PATH) > 0) {
@@ -311,67 +354,47 @@ bool SaveConfig(const AppConfig& cfg, const wchar_t* overrideDir) noexcept {
     wchar_t path[MAX_PATH];
     std::swprintf(path, MAX_PATH, L"%s\\config.json", dir);
 
-    char presetUtf8[128];
-    char imgUtf8[1024];
-    EscapeJsonUtf8(cfg.wallpaperPreset, presetUtf8, sizeof(presetUtf8));
-    EscapeJsonUtf8(cfg.customImagePath, imgUtf8, sizeof(imgUtf8));
+    json::JsonValue root;
+    bool isRich = false;
 
-    char json[4096];
-    int len = std::snprintf(json, sizeof(json),
-        "{\n"
-        "  \"SchemaVersion\": %d,\n"
-        "  \"Dock\": {\n"
-        "    \"Enabled\": %s,\n"
-        "    \"AutoHide\": %s,\n"
-        "    \"HideNativeTaskbar\": %s,\n"
-        "    \"EnableMagnification\": %s,\n"
-        "    \"MagnificationScale\": %.2f\n"
-        "  },\n"
-        "  \"TopBar\": {\n"
-        "    \"Enabled\": %s\n"
-        "  },\n"
-        "  \"Widgets\": {\n"
-        "    \"Enabled\": %s\n"
-        "  },\n"
-        "  \"Wallpaper\": {\n"
-        "    \"Enabled\": %s,\n"
-        "    \"Preset\": \"%s\",\n"
-        "    \"Speed\": %.2f,\n"
-        "    \"Brightness\": %.2f,\n"
-        "    \"FpsLimit\": %d,\n"
-        "    \"CursorInteractive\": %s,\n"
-        "    \"ImagePath\": \"%s\"\n"
-        "  },\n"
-        "  \"DesktopZones\": {\n"
-        "    \"MicroGridUnitDip\": %.2f,\n"
-        "    \"FluidOrbCol\": %d,\n"
-        "    \"FluidOrbRow\": %d,\n"
-        "    \"FluidOrbSpanCols\": %d,\n"
-        "    \"FluidOrbSpanRows\": %d\n"
-        "  }\n"
-        "}\n",
-        cfg.schemaVersion,
-        cfg.dockEnabled ? "true" : "false",
-        cfg.dockAutoHide ? "true" : "false",
-        cfg.hideNativeTaskbar ? "true" : "false",
-        cfg.dockEnableMagnification ? "true" : "false",
-        cfg.dockMagnificationScale,
-        cfg.topBarEnabled ? "true" : "false",
-        cfg.widgetsEnabled ? "true" : "false",
-        cfg.wallpaperEnabled ? "true" : "false",
-        presetUtf8,
-        cfg.wallpaperSpeed,
-        cfg.wallpaperBrightness,
-        cfg.wallpaperFpsLimit,
-        cfg.wallpaperCursorInteractive ? "true" : "false",
-        imgUtf8,
-        cfg.microGridUnitDip,
-        cfg.fluidOrbCol,
-        cfg.fluidOrbRow,
-        cfg.fluidOrbSpanCols,
-        cfg.fluidOrbSpanRows);
-    if (len <= 0 || len >= static_cast<int>(sizeof(json))) return false;
-    return WriteFileUtf8Atomic(path, json, static_cast<size_t>(len));
+    char* existingRaw = nullptr;
+    size_t existingLen = 0;
+    ReadStatus rs = ReadFileUtf8Dynamic(path, &existingRaw, &existingLen);
+    if (rs == ReadStatus::ErrorOrTooLarge) {
+        return false;
+    }
+    if (rs == ReadStatus::Ok) {
+        bool parsed = existingRaw && json::JsonValue::ParseUtf8(existingRaw, existingLen, &root) &&
+                      root.type == json::JsonType::Object;
+        if (!parsed) {
+            HeapFree(GetProcessHeap(), 0, existingRaw);
+            return false;
+        }
+        isRich = IsRichCrossVersionConfig(root);
+        if (isRich) {
+            wchar_t bakPath[MAX_PATH];
+            std::swprintf(bakPath, MAX_PATH, L"%s\\config.wpf.bak.json", dir);
+            DWORD bakAttrs = GetFileAttributesW(bakPath);
+            if (bakAttrs == INVALID_FILE_ATTRIBUTES || (bakAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                if (!WriteFileUtf8Atomic(bakPath, existingRaw, existingLen)) {
+                    HeapFree(GetProcessHeap(), 0, existingRaw);
+                    return false;
+                }
+            }
+        }
+        HeapFree(GetProcessHeap(), 0, existingRaw);
+    } else {
+        root.SetObject();
+    }
+
+    if (!ApplyAppConfigToDom(cfg, &root, isRich)) return false;
+
+    char* outJson = nullptr;
+    size_t outLen = 0;
+    if (!root.SerializeUtf8(&outJson, &outLen) || !outJson) return false;
+    bool ok = WriteFileUtf8Atomic(path, outJson, outLen);
+    HeapFree(GetProcessHeap(), 0, outJson);
+    return ok;
 }
 
 bool MigrateLegacyJsonInDir(const wchar_t* dirPath, AppConfig* outCfg, bool* outBackupCreated) noexcept {
@@ -390,81 +413,29 @@ bool MigrateLegacyJsonInDir(const wchar_t* dirPath, AppConfig* outCfg, bool* out
         return true;
     }
     if (rs != ReadStatus::Ok || !raw) {
-        // NEVER overwrite an existing config on transient sharing lock or unexpected read error
         return false;
     }
 
-    const char* begin = raw;
-    const char* end = raw + len;
-
-    int schema = 0;
-    bool hasSchema = TryReadJsonInt(begin, end, "SchemaVersion", &schema, true);
-    if (!hasSchema) schema = 4;
-
-    const char* s = nullptr;
-    const char* e = nullptr;
-    if (FindJsonObjectSpan(begin, end, "Dock", &s, &e)) {
-        TryReadJsonBool(s, e, "Enabled", &outCfg->dockEnabled, true);
-        TryReadJsonBool(s, e, "AutoHide", &outCfg->dockAutoHide, true);
-        TryReadJsonBool(s, e, "HideNativeTaskbar", &outCfg->hideNativeTaskbar, true);
-        TryReadJsonBool(s, e, "EnableMagnification", &outCfg->dockEnableMagnification, true);
-        double mag = outCfg->dockMagnificationScale;
-        if (TryReadJsonDouble(s, e, "MagnificationScale", &mag, true)) {
-            if (mag < 1.10) mag = 1.10;
-            if (mag > 1.35) mag = 1.35;
-            outCfg->dockMagnificationScale = static_cast<float>(mag);
-        }
-    }
-    if (FindJsonObjectSpan(begin, end, "General", &s, &e)) {
-        TryReadJsonBool(s, e, "HideWindowsTaskbar", &outCfg->hideNativeTaskbar, true);
-    }
-    if (FindJsonObjectSpan(begin, end, "TopBar", &s, &e)) {
-        TryReadJsonBool(s, e, "Enabled", &outCfg->topBarEnabled, true);
-    }
-    if (FindJsonObjectSpan(begin, end, "Widgets", &s, &e)) {
-        TryReadJsonBool(s, e, "Enabled", &outCfg->widgetsEnabled, true);
-    }
-    if (FindJsonObjectSpan(begin, end, "Wallpaper", &s, &e)) {
-        TryReadJsonBool(s, e, "Enabled", &outCfg->wallpaperEnabled, true);
-        TryReadJsonWStr(s, e, "Preset", outCfg->wallpaperPreset, _countof(outCfg->wallpaperPreset), true);
-        TryReadJsonWStr(s, e, "PresetId", outCfg->wallpaperPreset, _countof(outCfg->wallpaperPreset), true);
-        TryReadJsonWStr(s, e, "ImagePath", outCfg->customImagePath, _countof(outCfg->customImagePath), true);
-        TryReadJsonWStr(s, e, "CustomMediaPath", outCfg->customImagePath, _countof(outCfg->customImagePath), true);
-        double spd = 1.0, br = 1.0;
-        if (TryReadJsonDouble(s, e, "Speed", &spd, true)) outCfg->wallpaperSpeed = static_cast<float>(spd);
-        if (TryReadJsonDouble(s, e, "Brightness", &br, true)) outCfg->wallpaperBrightness = static_cast<float>(br);
-        TryReadJsonInt(s, e, "FpsLimit", &outCfg->wallpaperFpsLimit, true);
-        TryReadJsonBool(s, e, "CursorInteractive", &outCfg->wallpaperCursorInteractive, true);
+    json::JsonValue root;
+    if (!json::JsonValue::ParseUtf8(raw, len, &root) || root.type != json::JsonType::Object) {
+        HeapFree(GetProcessHeap(), 0, raw);
+        return false;
     }
 
-    double u = (schema >= 5) ? 16.0 : 17.35;
-    if (FindJsonObjectSpan(begin, end, "DesktopZones", &s, &e)) {
-        TryReadJsonDouble(s, e, "MicroGridUnitDip", &u, true);
-        TryReadJsonInt(s, e, "FluidOrbCol", &outCfg->fluidOrbCol, true);
-        TryReadJsonInt(s, e, "FluidOrbRow", &outCfg->fluidOrbRow, true);
-        int fsc = (schema < 5) ? 8 : 9;
-        int fsr = (schema < 5) ? 8 : 9;
-        TryReadJsonInt(s, e, "FluidOrbSpanCols", &fsc, true);
-        TryReadJsonInt(s, e, "FluidOrbSpanRows", &fsr, true);
-        outCfg->fluidOrbSpanCols = fsc;
-        outCfg->fluidOrbSpanRows = fsr;
-    } else {
-        outCfg->fluidOrbSpanCols = (schema < 5) ? 8 : 9;
-        outCfg->fluidOrbSpanRows = (schema < 5) ? 8 : 9;
-    }
-    outCfg->microGridUnitDip = u;
+    int schema = 4;
+    ParseAppConfigFromDom(root, outCfg, &schema);
 
-    // Preserve rich full C# DesktopZones/PinnedApps configs without destructive overwrite
-    bool hasRichSections = (std::strstr(raw, "\"PinnedApps\"") != nullptr) ||
-                           (std::strstr(raw, "\"IconGridPositions\"") != nullptr);
+    bool hasRichSections = IsRichCrossVersionConfig(root);
 
     if (schema < 5 || std::fabs(outCfg->microGridUnitDip - 16.0) > 0.2) {
         wchar_t bakPath[MAX_PATH];
         std::swprintf(bakPath, MAX_PATH, L"%s\\config.v2.bak.json", dirPath);
         if (GetFileAttributesW(bakPath) == INVALID_FILE_ATTRIBUTES) {
-            if (CopyFileW(cfgPath, bakPath, TRUE) && outBackupCreated) {
-                *outBackupCreated = true;
+            if (!WriteFileUtf8Atomic(bakPath, raw, len)) {
+                HeapFree(GetProcessHeap(), 0, raw);
+                return false;
             }
+            if (outBackupCreated) *outBackupCreated = true;
         }
         double oldU = (outCfg->microGridUnitDip >= 10.0 && outCfg->microGridUnitDip <= 32.0)
             ? outCfg->microGridUnitDip : 17.35;

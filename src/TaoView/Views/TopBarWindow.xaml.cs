@@ -45,10 +45,10 @@ public partial class TopBarWindow : Window
     private static readonly Brush TodayCellBorder = FreezeBrush(Color.FromArgb(0x88, 0x3D, 0x7F, 0xFF));
     private static readonly Brush OtherMonthFg = FreezeBrush(Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF));
     private static readonly Brush PrimaryFg = FreezeBrush(Color.FromRgb(0xFF, 0xFF, 0xFF));
-    private static readonly Brush SoftWhiteFg = FreezeBrush(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF));
-    private static readonly Brush SecondaryFg = FreezeBrush(Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF));
-    private static readonly Brush DimIconFg = FreezeBrush(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF));
-    private static readonly Brush MutedFg = FreezeBrush(Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush SoftWhiteFg = TaoBrushes.TextStrong;
+    private static readonly Brush SecondaryFg = TaoBrushes.TextSecondary;
+    private static readonly Brush DimIconFg = TaoBrushes.TextFaint;
+    private static readonly Brush MutedFg = TaoBrushes.TextMuted;
     private static readonly Brush AccentFg = FreezeBrush(Color.FromRgb(0x3D, 0x7F, 0xFF));
     private static readonly Brush AccentLightFg = FreezeBrush(Color.FromRgb(0x59, 0xA4, 0xFF));
     private static readonly Brush AccentTintBg = FreezeBrush(Color.FromArgb(0x28, 0x3D, 0x7F, 0xFF));
@@ -574,7 +574,7 @@ public partial class TopBarWindow : Window
             ImeProfilesPanel.Children.Add(new TextBlock
             {
                 Text = "未检测到已安装输入法",
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 Foreground = MutedFg,
                 Margin = new Thickness(4, 6, 4, 6)
             });
@@ -594,7 +594,7 @@ public partial class TopBarWindow : Window
                 {
                     MinWidth = 26,
                     Height = 20,
-                    CornerRadius = new CornerRadius(5),
+                    CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
                     Background = p.IsActive ? AccentTintBg : SubtleBg,
                     BorderBrush = p.IsActive ? AccentTileBorder : SubtleBorder,
                     BorderThickness = new Thickness(1),
@@ -604,7 +604,7 @@ public partial class TopBarWindow : Window
                     Child = new TextBlock
                     {
                         Text = string.IsNullOrWhiteSpace(p.ShortBadge) ? "EN" : p.ShortBadge,
-                        FontSize = 10.5,
+                        FontSize = TaoTokens.TypeMicro,
                         FontWeight = FontWeights.SemiBold,
                         Foreground = p.IsActive ? AccentLightFg : SoftWhiteFg,
                         HorizontalAlignment = HorizontalAlignment.Center,
@@ -618,7 +618,7 @@ public partial class TopBarWindow : Window
                 {
                     Text = p.DisplayName,
                     ToolTip = p.DisplayName,
-                    FontSize = 12.5,
+                    FontSize = TaoTokens.TypeBody,
                     FontWeight = p.IsActive ? FontWeights.SemiBold : FontWeights.Normal,
                     Foreground = p.IsActive ? PrimaryFg : SoftWhiteFg,
                     TextTrimming = TextTrimming.CharacterEllipsis,
@@ -760,7 +760,7 @@ public partial class TopBarWindow : Window
                     var ipTb = new TextBlock
                     {
                         Text = info,
-                        FontSize = 10.5,
+                        FontSize = TaoTokens.TypeMicro,
                         Foreground = MutedFg,
                         VerticalAlignment = VerticalAlignment.Center
                     };
@@ -771,7 +771,7 @@ public partial class TopBarWindow : Window
                 dp.Children.Add(new TextBlock
                 {
                     Text = label,
-                    FontSize = 11,
+                    FontSize = TaoTokens.TypeCaption,
                     Foreground = SecondaryFg,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     VerticalAlignment = VerticalAlignment.Center,
@@ -830,7 +830,7 @@ public partial class TopBarWindow : Window
                 BtDevicesPanel.Children.Add(new TextBlock
                 {
                     Text = "暂无已配对设备",
-                    FontSize = 11.5,
+                    FontSize = TaoTokens.TypeCaption,
                     Foreground = MutedFg,
                     Margin = new Thickness(4, 6, 4, 4)
                 });
@@ -845,7 +845,7 @@ public partial class TopBarWindow : Window
                 Background = dev.IsConnected ? AccentTileBg : SubtleRowBg,
                 BorderBrush = dev.IsConnected ? AccentTileBorder : SubtleBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Padding = new Thickness(10, 8, 10, 8),
                 Margin = new Thickness(0, 0, 0, 6)
             };
@@ -870,7 +870,7 @@ public partial class TopBarWindow : Window
             {
                 Text = string.IsNullOrWhiteSpace(dev.Name) ? dev.Address : dev.Name,
                 ToolTip = dev.Name,
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 FontWeight = dev.IsConnected ? FontWeights.Medium : FontWeights.Normal,
                 Foreground = dev.IsConnected ? PrimaryFg : SoftWhiteFg,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -894,7 +894,7 @@ public partial class TopBarWindow : Window
                 statePanel.Children.Add(new TextBlock
                 {
                     Text = "已连接",
-                    FontSize = 10.5,
+                    FontSize = TaoTokens.TypeMicro,
                     Foreground = MintFg,
                     VerticalAlignment = VerticalAlignment.Center
                 });
@@ -904,7 +904,7 @@ public partial class TopBarWindow : Window
                 statePanel.Children.Add(new TextBlock
                 {
                     Text = "已配对",
-                    FontSize = 10.5,
+                    FontSize = TaoTokens.TypeMicro,
                     Foreground = MutedFg,
                     VerticalAlignment = VerticalAlignment.Center
                 });
@@ -1082,7 +1082,7 @@ public partial class TopBarWindow : Window
 
             var cell = new Border
             {
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Margin = new Thickness(1.5),
                 Padding = new Thickness(0, 4, 0, 4),
                 Background = isToday ? TodayCellBg : Brushes.Transparent,
@@ -1094,7 +1094,7 @@ public partial class TopBarWindow : Window
             stack.Children.Add(new TextBlock
             {
                 Text = day.Day.ToString(),
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 FontWeight = isToday ? FontWeights.Bold : FontWeights.Normal,
                 Foreground = isToday ? PrimaryFg : (isCurrentMonth ? PrimaryFg : OtherMonthFg),
                 HorizontalAlignment = HorizontalAlignment.Center
@@ -1102,7 +1102,7 @@ public partial class TopBarWindow : Window
             stack.Children.Add(new TextBlock
             {
                 Text = LunarCalendarHelper.GetShortLunarDay(day),
-                FontSize = 9.5,
+                FontSize = TaoTokens.TypeNano,
                 Foreground = isToday ? PrimaryFg : (isCurrentMonth ? SecondaryFg : OtherMonthFg),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 1, 0, 0)
@@ -1180,7 +1180,7 @@ public partial class TopBarWindow : Window
             AiQuotaPopupListPanel.Children.Add(new TextBlock
             {
                 Text = "尚未启用任何 AI 提供商，点击右上角齿轮图标选择启用的 CLI / API。",
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = MutedFg,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(4, 8, 4, 8)
@@ -1208,7 +1208,7 @@ public partial class TopBarWindow : Window
                     Background = Brushes.Transparent,
                     Cursor = System.Windows.Input.Cursors.Hand,
                     Padding = new Thickness(4, 1, 0, 1),
-                    Child = new TextBlock { Text = "官网 ↗", FontSize = 10, Foreground = AccentLightFg }
+                    Child = new TextBlock { Text = "官网 ↗", FontSize = TaoTokens.TypeMicro, Foreground = AccentLightFg }
                 };
                 string pid = p.ProviderId;
                 linkBtn.MouseLeftButtonUp += (_, e) => { e.Handled = true; _services.AiQuota.OpenProviderDashboard(pid); };
@@ -1216,16 +1216,16 @@ public partial class TopBarWindow : Window
                 hdr.Children.Add(linkBtn);
 
                 var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                left.Children.Add(new TextBlock { Text = p.DisplayName, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = PrimaryFg });
+                left.Children.Add(new TextBlock { Text = p.DisplayName, FontSize = TaoTokens.TypeBody, FontWeight = FontWeights.SemiBold, Foreground = PrimaryFg });
                 if (!string.IsNullOrWhiteSpace(p.PlanLabel))
                 {
                     left.Children.Add(new Border
                     {
                         Background = AccentTintBg,
-                        CornerRadius = new CornerRadius(4),
+                        CornerRadius = new CornerRadius(TaoTokens.RadiusSm),
                         Padding = new Thickness(5, 1, 5, 1),
                         Margin = new Thickness(6, 0, 0, 0),
-                        Child = new TextBlock { Text = p.PlanLabel, FontSize = 9.5, Foreground = AccentLightFg }
+                        Child = new TextBlock { Text = p.PlanLabel, FontSize = TaoTokens.TypeNano, Foreground = AccentLightFg }
                     });
                 }
                 string srcTag = p.AuthSource switch
@@ -1235,7 +1235,7 @@ public partial class TopBarWindow : Window
                     NativeAiAuthSource.Dpapi => "加密密钥",
                     _ => "未登录"
                 };
-                left.Children.Add(new TextBlock { Text = $"· {srcTag}", FontSize = 10, Foreground = MutedFg, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+                left.Children.Add(new TextBlock { Text = $"· {srcTag}", FontSize = TaoTokens.TypeMicro, Foreground = MutedFg, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
                 hdr.Children.Add(left);
                 stack.Children.Add(hdr);
 
@@ -1249,14 +1249,14 @@ public partial class TopBarWindow : Window
                         var rightTb = new TextBlock
                         {
                             Text = $"{pct:0}% · {resetText}",
-                            FontSize = 10.5,
+                            FontSize = TaoTokens.TypeMicro,
                             Foreground = SecondaryFg,
                             VerticalAlignment = VerticalAlignment.Center
                         };
                         System.Windows.Documents.Typography.SetNumeralAlignment(rightTb, FontNumeralAlignment.Tabular);
                         DockPanel.SetDock(rightTb, Dock.Right);
                         row.Children.Add(rightTb);
-                        row.Children.Add(new TextBlock { Text = w.Label, FontSize = 10.5, Foreground = MutedFg, Width = 34, VerticalAlignment = VerticalAlignment.Center });
+                        row.Children.Add(new TextBlock { Text = w.Label, FontSize = TaoTokens.TypeMicro, Foreground = MutedFg, Width = 34, VerticalAlignment = VerticalAlignment.Center });
 
                         var barTrack = new Border
                         {
@@ -1283,11 +1283,11 @@ public partial class TopBarWindow : Window
                 else if (!string.IsNullOrWhiteSpace(p.BalanceText))
                 {
                     var balRow = new DockPanel { Margin = new Thickness(0, 5, 0, 0) };
-                    var balVal = new TextBlock { Text = p.BalanceText, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = MintFg };
+                    var balVal = new TextBlock { Text = p.BalanceText, FontSize = TaoTokens.TypeBody, FontWeight = FontWeights.SemiBold, Foreground = MintFg };
                     System.Windows.Documents.Typography.SetNumeralAlignment(balVal, FontNumeralAlignment.Tabular);
                     DockPanel.SetDock(balVal, Dock.Right);
                     balRow.Children.Add(balVal);
-                    balRow.Children.Add(new TextBlock { Text = "可用余额", FontSize = 10.5, Foreground = MutedFg, VerticalAlignment = VerticalAlignment.Center });
+                    balRow.Children.Add(new TextBlock { Text = "可用余额", FontSize = TaoTokens.TypeMicro, Foreground = MutedFg, VerticalAlignment = VerticalAlignment.Center });
                     stack.Children.Add(balRow);
                 }
                 else
@@ -1295,7 +1295,7 @@ public partial class TopBarWindow : Window
                     stack.Children.Add(new TextBlock
                     {
                         Text = string.IsNullOrWhiteSpace(p.ErrorMessage) ? $"请在终端登录（{p.SignInHint}）" : p.ErrorMessage,
-                        FontSize = 10.5,
+                        FontSize = TaoTokens.TypeMicro,
                         Foreground = p.HasCredential ? WarnFg : MutedFg,
                         TextWrapping = TextWrapping.Wrap,
                         Margin = new Thickness(0, 4, 0, 0)
@@ -1311,7 +1311,7 @@ public partial class TopBarWindow : Window
         var tok = _services.CodingTokens.Latest;
         AiQuotaFooterTokensText.Text = tok.TodayTokens > 0
             ? $"今日编码 {tok.TodayTokens / 1000.0:F1}K Tokens"
-            : "原生独立采集 · 不依赖 Herdr";
+            : "本机独立采集";
     }
 
     private void AiQuotaRefresh_Click(object sender, RoutedEventArgs e) => _services.AiQuota.RefreshNow(force: true);
@@ -1329,7 +1329,7 @@ public partial class TopBarWindow : Window
     private void AiQuotaOpenSettings_Click(object sender, RoutedEventArgs e)
     {
         TaoMotion.ClosePopup(AiQuotaPopup, AiQuotaSurface);
-        _services.Shell.OpenSettings(SettingsTab.Widgets);
+        _services.Shell.OpenSettings(SettingsTab.Connections);
     }
 
     // ==================== Event Handlers ====================
@@ -1355,7 +1355,7 @@ public partial class TopBarWindow : Window
             string msg = action == WidgetsWindow.FluidOrbClickAction.PromptEnableWallpaper
                 ? "当前动态壁纸尚未启用，是否启用 Orbit Wave 动态壁纸？"
                 : "当前正在使用自定义静态/视频壁纸，是否切换回 Orbit Wave 动态壁纸？";
-            if (MessageBox.Show(msg, "启用动态壁纸", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            if (!TaoMessageDialog.Confirm(this, "启用动态壁纸", msg, "启用"))
                 return;
         }
 

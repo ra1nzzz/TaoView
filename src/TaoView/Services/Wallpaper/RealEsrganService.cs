@@ -166,15 +166,12 @@ public sealed class RealEsrganService : IRealEsrganService
             psi.ArgumentList.Add("-f");
             psi.ArgumentList.Add("png");
 
-            using var proc = Process.Start(psi);
-            if (proc == null) return (false, "超分进程启动失败");
-            using (ct.Register(() => { try { proc.Kill(entireProcessTree: true); } catch { } }))
-            {
-                await proc.WaitForExitAsync(ct);
-            }
+            var (exitCode, _, stderrTail) = await RunProcessBoundedAsync(psi, maxTailChars: 8192, ct).ConfigureAwait(false);
 
-            if (proc.ExitCode != 0 || !File.Exists(tmpOut))
+            if (exitCode != 0 || !File.Exists(tmpOut))
             {
+                if (!string.IsNullOrWhiteSpace(stderrTail))
+                    TaoLog.Error("realesrgan", $"exit={exitCode}: {stderrTail}");
                 return (false, "超分引擎运行失败（设备可能不支持 Vulkan）");
             }
 
@@ -197,6 +194,53 @@ public sealed class RealEsrganService : IRealEsrganService
         {
             try { if (File.Exists(tmpOut)) File.Delete(tmpOut); } catch { }
         }
+    }
+
+    internal static async Task<(int ExitCode, string StdoutTail, string StderrTail)> RunProcessBoundedAsync(
+        ProcessStartInfo psi,
+        int maxTailChars,
+        CancellationToken ct)
+    {
+        using var proc = Process.Start(psi);
+        if (proc is null)
+            throw new InvalidOperationException("进程启动失败");
+
+        Task<string> stdoutTask = psi.RedirectStandardOutput
+            ? DrainReaderBoundedAsync(proc.StandardOutput, maxTailChars)
+            : Task.FromResult(string.Empty);
+        Task<string> stderrTask = psi.RedirectStandardError
+            ? DrainReaderBoundedAsync(proc.StandardError, maxTailChars)
+            : Task.FromResult(string.Empty);
+
+        using (ct.Register(() => { try { proc.Kill(entireProcessTree: true); } catch { } }))
+        {
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+        }
+
+        string stdoutTail = await stdoutTask.ConfigureAwait(false);
+        string stderrTail = await stderrTask.ConfigureAwait(false);
+        return (proc.ExitCode, stdoutTail, stderrTail);
+    }
+
+    private static async Task<string> DrainReaderBoundedAsync(StreamReader reader, int maxTailChars)
+    {
+        var sb = new System.Text.StringBuilder();
+        char[] buf = new char[2048];
+        int read;
+        while ((read = await reader.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false)) > 0)
+        {
+            if (maxTailChars <= 0) continue;
+            sb.Append(buf, 0, read);
+            if (sb.Length > maxTailChars * 2)
+            {
+                sb.Remove(0, sb.Length - maxTailChars);
+            }
+        }
+        if (maxTailChars > 0 && sb.Length > maxTailChars)
+        {
+            return sb.ToString(sb.Length - maxTailChars, maxTailChars);
+        }
+        return sb.ToString();
     }
 }
 

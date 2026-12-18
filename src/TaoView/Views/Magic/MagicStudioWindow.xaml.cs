@@ -70,6 +70,7 @@ public partial class MagicStudioWindow : Window
         ModalNoiseLayer.Background = FrostedNoiseHelper.NoiseBrush;
         ApplyThemeVisuals(_services.Config.Current);
         TaoMotion.ApplyHighContrastFallback(StudioRootBorder);
+        InitializeStudioMotion();
 
         Loaded += (_, _) =>
         {
@@ -113,7 +114,7 @@ public partial class MagicStudioWindow : Window
         BtnCommit.IsEnabled = false;
         SkeletonShape.Width = 320;
         SkeletonShape.Height = 180;
-        SkeletonShape.CornerRadius = new CornerRadius(12);
+        SkeletonShape.CornerRadius = new CornerRadius(TaoTokens.RadiusLg);
         PrepareWallpaperPreviewVisual();
         SetPreviewGeneratingState(true, job.Message);
         ShowProgressBanner(job.Message + "（后台任务进行中，可随时关闭本窗口）", isWarning: false);
@@ -138,7 +139,10 @@ public partial class MagicStudioWindow : Window
                 case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Completed:
                     if (!_isGenerating) return;
                     FinishWallpaperUi();
-                    Close();
+                    if (state.Applied)
+                        Close();
+                    else
+                        ShowProgressBanner(state.Message, isWarning: true);
                     break;
                 case TaoView.Services.Wallpaper.WallpaperCraftJobStatus.Failed:
                     if (!_isGenerating) return;
@@ -248,7 +252,7 @@ public partial class MagicStudioWindow : Window
     private void ApplyThemeVisuals(TaoViewConfig cfg)
     {
         bool isLiquid = ThemeManager.IsLiquidGlass(cfg);
-        CornerRadius rootRadius = isLiquid ? new CornerRadius(24) : new CornerRadius(12);
+        CornerRadius rootRadius = isLiquid ? new CornerRadius(TaoTokens.RadiusCard) : new CornerRadius(TaoTokens.RadiusLg);
 
         StudioRootBorder.CornerRadius = rootRadius;
         ModalNoiseLayer.CornerRadius = rootRadius;
@@ -259,7 +263,7 @@ public partial class MagicStudioWindow : Window
         StudioGlisseRim.Visibility = isLiquid ? Visibility.Visible : Visibility.Collapsed;
         ModalNoiseLayer.Opacity = isLiquid ? 0.18 : 1.0;
 
-        StudioPreviewPaneBorder.CornerRadius = isLiquid ? new CornerRadius(16) : new CornerRadius(12);
+        StudioPreviewPaneBorder.CornerRadius = isLiquid ? new CornerRadius(TaoTokens.RadiusFloat) : new CornerRadius(TaoTokens.RadiusLg);
         StudioPreviewPaneBorder.Background = isLiquid
             ? Freeze(Color.FromArgb(0x22, 0x12, 0x16, 0x20))
             : Freeze(Color.FromArgb(0x0C, 0xFF, 0xFF, 0xFF));
@@ -267,12 +271,12 @@ public partial class MagicStudioWindow : Window
             ? Freeze(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF))
             : Freeze(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF));
 
-        PreviewGlassFrame.CornerRadius = isLiquid ? new CornerRadius(24) : new CornerRadius(20);
+        PreviewGlassFrame.CornerRadius = isLiquid ? new CornerRadius(TaoTokens.RadiusCard) : new CornerRadius(20);
         PreviewGlassFrame.Background = FrostedNoiseHelper.GetL1CardSurfaceBrush(isLiquid, cfg.General.GlassOpacity);
         PreviewGlassFrame.BorderBrush = FrostedNoiseHelper.GetL1RimBrush(isLiquid);
 
         PreviewTopBarFrame.Background = FrostedNoiseHelper.GetL2TopBarSurfaceBrush(isLiquid, cfg.General.GlassOpacity);
-        PreviewDockFrame.CornerRadius = isLiquid ? new CornerRadius(24) : new CornerRadius(18);
+        PreviewDockFrame.CornerRadius = isLiquid ? new CornerRadius(TaoTokens.RadiusCard) : new CornerRadius(18);
         PreviewDockFrame.Background = FrostedNoiseHelper.GetL2DockSurfaceBrush(isLiquid, cfg.General.GlassOpacity);
     }
 
@@ -287,7 +291,7 @@ public partial class MagicStudioWindow : Window
             {
                 Content = label,
                 Style = TryFindResource("MagicSubtleButtonStyle") as Style,
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Padding = new Thickness(10, 4, 10, 4),
                 Margin = new Thickness(0, 0, 7, 7)
             };
@@ -563,127 +567,6 @@ public partial class MagicStudioWindow : Window
         };
     }
 
-    private void SetPreviewGeneratingState(bool generating, string? phaseLabel = null)
-    {
-        if (generating)
-        {
-            ShapeSkeletonForTarget();
-            PreviewEmptyState.Visibility = Visibility.Collapsed;
-            PreviewSkeleton.Visibility = Visibility.Visible;
-            SkeletonPhaseText.Text = string.IsNullOrWhiteSpace(phaseLabel) ? "正在生成…" : phaseLabel;
-            SkeletonShimmer.Start();
-            if (TaoMotion.IsMotionEnabled)
-            {
-                var breathe = new DoubleAnimation(0.985, 1.0, TimeSpan.FromMilliseconds(1500))
-                {
-                    AutoReverse = true,
-                    RepeatBehavior = RepeatBehavior.Forever,
-                    EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
-                };
-                var scale = new System.Windows.Media.ScaleTransform(1.0, 1.0);
-                SkeletonShape.RenderTransformOrigin = new System.Windows.Point(0.5, 0.5);
-                SkeletonShape.RenderTransform = scale;
-                scale.BeginAnimation(System.Windows.Media.ScaleTransform.ScaleXProperty, breathe, HandoffBehavior.SnapshotAndReplace);
-                scale.BeginAnimation(System.Windows.Media.ScaleTransform.ScaleYProperty, breathe, HandoffBehavior.SnapshotAndReplace);
-            }
-        }
-        else
-        {
-            SkeletonShimmer.Stop();
-            PreviewSkeleton.Visibility = Visibility.Collapsed;
-            if (PreviewEmptyState.Visibility == Visibility.Collapsed && !HasAnyPreviewMounted())
-            {
-                PreviewEmptyState.Visibility = Visibility.Visible;
-            }
-            PreviewEmptyIcon.BeginAnimation(OpacityProperty, null);
-            PreviewEmptyIcon.Opacity = 1.0;
-            PreviewEmptyIcon.IconName = "LayoutGrid";
-            PreviewEmptyIcon.Foreground = Freeze(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF));
-            PreviewEmptyText.Text = "实时交互预览";
-        }
-    }
-
-    private bool HasAnyPreviewMounted() =>
-        PreviewStageScroll.Visibility == Visibility.Visible
-        || PreviewTopBarStage.Visibility == Visibility.Visible
-        || PreviewDockStage.Visibility == Visibility.Visible;
-
-    /// <summary>
-    /// Pre-renders the skeleton in the exact shape of the generation target so the user sees
-    /// WHERE and HOW BIG the result will be before any content exists (Task: pre-rendered placement).
-    /// </summary>
-    private void ShapeSkeletonForTarget()
-    {
-        if (IsWallpaperMode || _pendingWallpaperImagePath != null)
-        {
-            SkeletonShape.Width = 320;
-            SkeletonShape.Height = 180;
-            SkeletonShape.CornerRadius = new CornerRadius(12);
-            return;
-        }
-        var surface = GetSelectedSurface() ?? MagicSurface.Widget;
-        double u = Math.Clamp(_services.Config.Current.DesktopZones.MicroGridUnitDip, 14.0, 22.0);
-        switch (surface)
-        {
-            case MagicSurface.TopBar:
-                SkeletonShape.Width = 300;
-                SkeletonShape.Height = 32;
-                SkeletonShape.CornerRadius = new CornerRadius(8);
-                break;
-            case MagicSurface.Dock:
-                SkeletonShape.Width = 56;
-                SkeletonShape.Height = 56;
-                SkeletonShape.CornerRadius = new CornerRadius(RadDockRaw.IsChecked == true ? 6 : 14);
-                break;
-            default:
-                var size = GetSelectedSize() ?? MagicSize.Wide17x8;
-                var (cols, rows) = size.ToGridSpan();
-                SkeletonShape.Width = Math.Round(cols * u);
-                SkeletonShape.Height = Math.Round(rows * u);
-                SkeletonShape.CornerRadius = new CornerRadius(20);
-                break;
-        }
-    }
-
-    private static string FormatPhaseMessage(MagicPhase phase) => phase switch
-    {
-        MagicPhase.Discovering => "正在检测引擎…",
-        MagicPhase.DiscoveringApp => "正在检索本机应用…",
-        MagicPhase.ReaSetup => "正在配置分析工具…",
-        MagicPhase.ReaAnalyzing => "正在深度分析接口…",
-        MagicPhase.Starting => "正在启动生成引擎…",
-        MagicPhase.Generating => "正在生成组件结构…",
-        MagicPhase.Extracting => "正在解析生成结果…",
-        MagicPhase.Validating => "正在校验结构与安全…",
-        MagicPhase.Repairing => "正在微调结构…",
-        MagicPhase.FallingBack => "正在切换备用引擎…",
-        MagicPhase.PreviewReady => "预览已就绪",
-        MagicPhase.Cancelled => "已取消生成",
-        _ => "正在处理…"
-    };
-
-    private static string FormatOutcomeMessage(MagicOutcome outcome, string actionName) => outcome switch
-    {
-        MagicOutcome.Busy => "当前正在处理其他任务，请稍候重试",
-        MagicOutcome.Unavailable => "未检测到可用的 AI 生成引擎",
-        MagicOutcome.TimedOut => $"{actionName}超时，请稍后重试",
-        MagicOutcome.LimitReached => "已达到当前区域组件数量上限",
-        MagicOutcome.UnsupportedRequest => "暂不支持该指令，请尝试更具体的描述",
-        MagicOutcome.Invalid => "生成结果未通过校验，请重试或换一种描述",
-        MagicOutcome.StorageFailure => "写入本地存储失败，请检查磁盘权限",
-        MagicOutcome.NotFound => "未找到对应组件",
-        _ => $"{actionName}失败，请重试"
-    };
-
-    private void ShowProgressBanner(string message, bool isWarning)
-    {
-        TxtProgressStatus.Text = message;
-        ProgressBanner.Background = isWarning ? WarnBg : InfoBg;
-        ProgressBanner.BorderBrush = isWarning ? WarnBorder : InfoBorder;
-        TxtProgressStatus.Foreground = isWarning ? WarnFg : TextPrimary;
-        ProgressBanner.Visibility = Visibility.Visible;
-    }
-
     private async void GenerateBtn_Click(object sender, RoutedEventArgs e)
     {
         await RunGenerationFlowAsync(allowReaDeepAnalysis: false, allowSmtcOnlyFallback: false);
@@ -710,7 +593,7 @@ public partial class MagicStudioWindow : Window
         ShowProgressBanner("已接收图片，点击生成开始制作视差壁纸", isWarning: false);
     }
 
-    private void WallpaperDropZone_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    private void WallpaperDropZone_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new Microsoft.Win32.OpenFileDialog
         {
@@ -727,7 +610,7 @@ public partial class MagicStudioWindow : Window
         }
     }
 
-    private void WallpaperStagedClear_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    private void WallpaperStagedClear_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
         _pendingWallpaperImagePath = null;
@@ -772,7 +655,7 @@ public partial class MagicStudioWindow : Window
         // Wallpaper skeleton: 16:9 frame instead of the widget shape.
         SkeletonShape.Width = 320;
         SkeletonShape.Height = 180;
-        SkeletonShape.CornerRadius = new CornerRadius(12);
+        SkeletonShape.CornerRadius = new CornerRadius(TaoTokens.RadiusLg);
         PrepareWallpaperPreviewVisual();
 
         // Fire-and-forget: no window-owned CTS — the service owns the job lifecycle.
@@ -807,86 +690,9 @@ public partial class MagicStudioWindow : Window
             if (!_windowClosed)
             {
                 FinishWallpaperUi();
-                ShowProgressBanner("壁纸生成出现异常", isWarning: true);
-                ProgressBanner.ToolTip = ex.Message;
+                ShowProgressBanner(TaoErrorText.Compose("壁纸生成出现异常", ex), isWarning: true);
             }
         }
-    }
-
-    /// <summary>
-    /// Morphs the generate button into a determinate live progress bar driven by the craft
-    /// pipeline's real stage fractions. Text carries percent + current stage for at-a-glance truth.
-    /// </summary>
-    private void ShowWallpaperGenerationProgress(double fraction, string? stageMessage)
-    {
-        if (GenProgressBar == null) return;
-        GenProgressBar.Visibility = Visibility.Visible;
-        // The overlay is translucent by design, so the commit button beneath must be
-        // fully hidden rather than merely disabled — otherwise it bleeds through.
-        if (BtnCommit != null) BtnCommit.Visibility = Visibility.Collapsed;
-        double frac = Math.Clamp(fraction, 0.0, 1.0);
-        double track = GenProgressBar.ActualWidth;
-        if (track > 4)
-        {
-            GenProgressFill.Width = Math.Max(6, (track - 4) * frac);
-        }
-        int pct = (int)Math.Round(frac * 100);
-        GenProgressText.Text = string.IsNullOrWhiteSpace(stageMessage)
-            ? pct + "%"
-            : pct + "%  ·  " + stageMessage;
-    }
-
-    private void ResetWallpaperGenerationProgressVisual()
-    {
-        if (GenProgressBar == null) return;
-        GenProgressBar.Visibility = Visibility.Collapsed;
-        if (BtnCommit != null) BtnCommit.Visibility = Visibility.Visible;
-        GenProgressFill.Width = 0;
-    }
-
-    /// <summary>
-    /// Loads the dropped source image into the wallpaper skeleton so the user watches THEIR image
-    /// slowly materialize (subtle scale-breathe) beneath the shimmer — or pure shimmer when
-    /// generating from text only.
-    /// </summary>
-    private void PrepareWallpaperPreviewVisual()
-    {
-        if (SkeletonWallpaperImage == null) return;
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(_pendingWallpaperImagePath) && System.IO.File.Exists(_pendingWallpaperImagePath))
-            {
-                var bmp = new System.Windows.Media.Imaging.BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
-                bmp.DecodePixelWidth = 640;
-                bmp.UriSource = new Uri(_pendingWallpaperImagePath, UriKind.Absolute);
-                bmp.EndInit();
-                bmp.Freeze();
-                SkeletonWallpaperImage.Source = bmp;
-                SkeletonWallpaperImage.Opacity = 0.55;
-                SkeletonIcon.Visibility = Visibility.Collapsed;
-
-                // Slow breathing zoom — the "materializing" feel while layers are dreamt up.
-                if (SkeletonWallpaperImage.RenderTransform is ScaleTransform st)
-                {
-                    var anim = new System.Windows.Media.Animation.DoubleAnimation(1.0, 1.09, new Duration(TimeSpan.FromSeconds(3.2)))
-                    {
-                        AutoReverse = true,
-                        RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
-                        EasingFunction = new System.Windows.Media.Animation.SineEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseInOut }
-                    };
-                    st.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
-                    st.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
-                }
-            }
-            else
-            {
-                SkeletonWallpaperImage.Source = null;
-                SkeletonWallpaperImage.Opacity = 0;
-            }
-        }
-        catch { }
     }
 
     private async Task RunGenerationFlowAsync(bool allowReaDeepAnalysis, bool allowSmtcOnlyFallback)
@@ -903,7 +709,7 @@ public partial class MagicStudioWindow : Window
         }
 
         if (_isGenerating) return;
-        string reqText = TxtRequirement.Text.Trim();
+        string reqText = (TxtRequirement.Text ?? string.Empty).Trim();
         if (string.IsNullOrEmpty(reqText))
         {
             ShowProgressBanner("请先描述想要的效果", isWarning: true);
@@ -948,7 +754,7 @@ public partial class MagicStudioWindow : Window
 
         var progress = new Progress<MagicGenerationProgress>(p =>
         {
-            if (!_isGenerating) return;
+            if (!_isGenerating || _windowClosed) return;
             string msg = string.IsNullOrWhiteSpace(p.StatusMessage) ? FormatPhaseMessage(p.Phase) : p.StatusMessage;
             ShowProgressBanner(msg, isWarning: false);
             PreviewEmptyText.Text = msg;
@@ -959,15 +765,24 @@ public partial class MagicStudioWindow : Window
         try
         {
             var result = await _services.MagicWidgets.GenerateAsync(req, progress, _genCts.Token);
+            if (_windowClosed)
+            {
+                if (result.Outcome == MagicOutcome.Ok && result.Draft != null)
+                    _services.MagicWidgets.DiscardDraft(result.Draft.Ticket);
+                return;
+            }
+
             if (result.Outcome == MagicOutcome.Ok && result.Draft != null)
             {
                 _activeDraft = result.Draft;
                 ShowProgressBanner($"生成完成（{result.Draft.GeneratedBy.ToString().ToLowerInvariant()}）", isWarning: false);
                 await MountPreviewAsync(result.Draft);
+                if (_windowClosed) return;
 
                 // Auto-commit: the materialized widget emerges on the desktop directly — no manual confirmation.
                 // On failure we fall back to the manual commit button so nothing is lost.
                 await TryAutoCommitActiveDraftAsync();
+                if (_windowClosed) return;
             }
             else if (result.Outcome == MagicOutcome.NeedsReaConsent && result.ReaConsent != null && !allowReaDeepAnalysis)
             {
@@ -987,26 +802,29 @@ public partial class MagicStudioWindow : Window
         }
         catch (OperationCanceledException)
         {
-            ShowProgressBanner("已取消生成", isWarning: false);
+            if (!_windowClosed) ShowProgressBanner("已取消生成", isWarning: false);
         }
         catch (Exception ex)
         {
-            ShowProgressBanner("生成过程出现异常，请稍后重试", isWarning: true);
-            ProgressBanner.ToolTip = ex.Message;
+            if (!_windowClosed) ShowProgressBanner(TaoErrorText.Compose("生成过程出现异常，请稍后重试", ex), isWarning: true);
         }
         finally
         {
             _isGenerating = false;
             _elapsedTimer.Stop();
             _genWatch.Stop();
-            SetPreviewGeneratingState(false);
-            BtnCancel.Visibility = Visibility.Collapsed;
-            UpdateGenerateEnabled();
+            if (!_windowClosed)
+            {
+                SetPreviewGeneratingState(false);
+                BtnCancel.Visibility = Visibility.Collapsed;
+                UpdateGenerateEnabled();
+            }
         }
 
-        if (pendingReaConsent != null)
+        if (pendingReaConsent != null && !_windowClosed)
         {
             var choice = MagicReaConsentDialog.ShowPrompt(this, pendingReaConsent);
+            if (_windowClosed) return;
             if (choice == ReaConsentChoice.ProceedWithRea)
             {
                 await RunGenerationFlowAsync(allowReaDeepAnalysis: true, allowSmtcOnlyFallback: false);
@@ -1130,6 +948,7 @@ public partial class MagicStudioWindow : Window
             PreviewTopBarStage.Visibility = Visibility.Visible;
             TaoMotion.PlayEnter(PreviewTopBarStage, fromOffsetX: 0, fromOffsetY: 6, fromScale: 0.97, duration: TaoDuration.Snappy);
             await tbHost.AttachPreviewAsync(draft.Ticket);
+            if (_windowClosed) _ = tbHost.DetachAsync();
         }
         else if (draft.Surface == MagicSurface.Dock)
         {
@@ -1150,6 +969,7 @@ public partial class MagicStudioWindow : Window
             PreviewStageScroll.Visibility = Visibility.Visible;
             TaoMotion.PlayEnter(PreviewGlassFrame, fromOffsetX: 0, fromOffsetY: 6, fromScale: 0.97, duration: TaoDuration.Snappy);
             await host.AttachPreviewAsync(draft.Ticket);
+            if (_windowClosed) _ = host.DetachAsync();
         }
     }
 
@@ -1280,8 +1100,7 @@ public partial class MagicStudioWindow : Window
             }
             catch (Exception ex)
             {
-                ShowProgressBanner("启用宿主面板失败，请检查配置权限后重试", isWarning: true);
-                ProgressBanner.ToolTip = ex.Message;
+                ShowProgressBanner(TaoErrorText.Compose("启用宿主面板失败，请检查配置权限后重试", ex), isWarning: true);
                 BtnCommit.IsEnabled = true;
             }
             return;
@@ -1324,6 +1143,11 @@ public partial class MagicStudioWindow : Window
                 ApproveLoopbackGrants: true,
                 OverrideTopBarSlot: overrideSlot,
                 OverrideDockFrameStyle: overrideDockStyle));
+            if (_windowClosed)
+            {
+                if (res.Outcome == MagicOutcome.Ok) _activeDraft = null;
+                return;
+            }
             if (res.Outcome == MagicOutcome.Ok)
             {
                 // Ticket is consumed and widget is installed; clear draft before phase-2 host enable so retries never re-submit consumed ticket (R04).
@@ -1340,8 +1164,7 @@ public partial class MagicStudioWindow : Window
                     _pendingHostEnableSurface = draft.Surface;
                     UpdateCommitButtonLabel();
                     BtnCommit.IsEnabled = true;
-                    ShowProgressBanner("组件已安装，但启用面板失败，请点击按钮重试", isWarning: true);
-                    ProgressBanner.ToolTip = hostEx.Message;
+                    ShowProgressBanner(TaoErrorText.Compose("组件已安装，但启用面板失败，请点击按钮重试", hostEx), isWarning: true);
                 }
             }
             else
@@ -1352,8 +1175,7 @@ public partial class MagicStudioWindow : Window
         }
         catch (Exception ex)
         {
-            ShowProgressBanner("保存过程出现异常，请重试", isWarning: true);
-            ProgressBanner.ToolTip = ex.Message;
+            ShowProgressBanner(TaoErrorText.Compose("保存过程出现异常，请重试", ex), isWarning: true);
             BtnCommit.IsEnabled = true;
         }
     }
@@ -1400,10 +1222,10 @@ public partial class MagicStudioWindow : Window
     private static Border MakeBadge(string text, Brush fg, Brush bg) => new()
     {
         Background = bg,
-        CornerRadius = new CornerRadius(6),
+        CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
         Padding = new Thickness(7, 2, 7, 2),
         Margin = new Thickness(0, 0, 6, 0),
-        Child = new TextBlock { Text = text, FontSize = 10.5, FontWeight = FontWeights.Medium, Foreground = fg }
+        Child = new TextBlock { Text = text, FontSize = TaoTokens.TypeMicro, FontWeight = FontWeights.Medium, Foreground = fg }
     };
 
     private static ComboBoxItem BuildProviderComboItem(MagicProvider iconProvider, MagicProvider tagProvider, string label, bool enabled)

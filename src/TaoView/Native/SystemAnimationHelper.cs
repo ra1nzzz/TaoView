@@ -12,7 +12,19 @@ public sealed class SystemAnimationHelper : ISystemAnimationHelper
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, ref ANIMATIONINFO pvParam, uint fWinIni);
 
+    internal Func<int, bool> SetMinAnimateFunc { get; set; } = DefaultSetMinAnimate;
+
     public bool IsOverridden { get; private set; }
+
+    private static bool DefaultSetMinAnimate(int value)
+    {
+        var info = new ANIMATIONINFO
+        {
+            cbSize = (uint)Marshal.SizeOf<ANIMATIONINFO>(),
+            iMinAnimate = value
+        };
+        return SystemParametersInfoW(Win32Constants.SPI_SETANIMATION, info.cbSize, ref info, Win32Constants.SPIF_SENDCHANGE);
+    }
 
     public void BackupAndDisableMinimizeAnimation(string backupFilePath)
     {
@@ -40,36 +52,38 @@ public sealed class SystemAnimationHelper : ISystemAnimationHelper
 
     public void RestoreMinimizeAnimation(string backupFilePath)
     {
+        TryRestoreMinimizeAnimation(backupFilePath);
+    }
+
+    internal bool TryRestoreMinimizeAnimation(string backupFilePath)
+    {
         try
         {
             var backup = BackupStateStore.Load(backupFilePath);
             if (backup.OriginalMinAnimate.HasValue)
             {
-                var restore = new ANIMATIONINFO
+                if (!SetMinAnimateFunc(backup.OriginalMinAnimate.Value))
                 {
-                    cbSize = (uint)Marshal.SizeOf<ANIMATIONINFO>(),
-                    iMinAnimate = backup.OriginalMinAnimate.Value
-                };
-                SystemParametersInfoW(Win32Constants.SPI_SETANIMATION, restore.cbSize, ref restore, Win32Constants.SPIF_SENDCHANGE);
+                    return false;
+                }
                 BackupStateStore.Update(backupFilePath, s => s.OriginalMinAnimate = null);
+                IsOverridden = false;
+                return true;
             }
             else if (IsOverridden)
             {
-                var restore = new ANIMATIONINFO
+                if (!SetMinAnimateFunc(1))
                 {
-                    cbSize = (uint)Marshal.SizeOf<ANIMATIONINFO>(),
-                    iMinAnimate = 1
-                };
-                SystemParametersInfoW(Win32Constants.SPI_SETANIMATION, restore.cbSize, ref restore, Win32Constants.SPIF_SENDCHANGE);
+                    return false;
+                }
+                IsOverridden = false;
+                return true;
             }
+            return true;
         }
         catch
         {
-            // Best-effort restore
-        }
-        finally
-        {
-            IsOverridden = false;
+            return false;
         }
     }
 }

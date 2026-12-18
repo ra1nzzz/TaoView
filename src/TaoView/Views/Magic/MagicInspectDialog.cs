@@ -24,9 +24,9 @@ namespace TaoView.Views.Magic;
 /// </summary>
 public sealed class MagicInspectDialog : Window
 {
-    private static readonly Brush PrimaryText = Freeze(Color.FromRgb(0xFF, 0xFF, 0xFF));
-    private static readonly Brush SecondaryText = Freeze(Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF));
-    private static readonly Brush MutedText = Freeze(Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush PrimaryText = TaoBrushes.TextPrimary;
+    private static readonly Brush SecondaryText = TaoBrushes.TextSecondary;
+    private static readonly Brush MutedText = TaoBrushes.TextMuted;
     private static readonly Brush MintText = Freeze(Color.FromRgb(0x3A, 0xD2, 0x9F));
     private static readonly Brush MintBg = Freeze(Color.FromArgb(0x24, 0x3A, 0xD2, 0x9F));
     private static readonly Brush AccentText = Freeze(Color.FromRgb(0x59, 0xA4, 0xFF));
@@ -76,7 +76,7 @@ public sealed class MagicInspectDialog : Window
         titleStack.Children.Add(new TextBlock
         {
             Text = $"{info.Entry.Title} · 组件详情与权限",
-            FontSize = 14.5,
+            FontSize = TaoTokens.TypeTitle,
             FontWeight = FontWeights.SemiBold,
             Foreground = PrimaryText,
             VerticalAlignment = VerticalAlignment.Center
@@ -97,7 +97,7 @@ public sealed class MagicInspectDialog : Window
         {
             Text = $"生成引擎: {FormatProviderLabel(info.Entry.Provider)} · 位置: {surfaceText}",
             ToolTip = string.IsNullOrWhiteSpace(info.Digest) ? null : $"配置校验: {info.Digest}",
-            FontSize = 11.5,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = MutedText,
             Margin = new Thickness(0, 0, 0, 8)
         });
@@ -134,7 +134,7 @@ public sealed class MagicInspectDialog : Window
             metaPanel.Children.Add(new TextBlock
             {
                 Text = $"允许域名: {urls}",
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = SecondaryText,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 6, 0, 0)
@@ -147,7 +147,7 @@ public sealed class MagicInspectDialog : Window
             metaPanel.Children.Add(new TextBlock
             {
                 Text = $"本机白名单: {grants}",
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = SecondaryText,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 5, 0, 0)
@@ -162,7 +162,7 @@ public sealed class MagicInspectDialog : Window
             Text = info.FormattedManifestJson,
             IsReadOnly = true,
             FontFamily = TryFindResource("TaoMonoFontFamily") as System.Windows.Media.FontFamily,
-            FontSize = 11.5,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = SecondaryText,
             Background = Freeze(Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF)),
             BorderBrush = Freeze(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)),
@@ -284,10 +284,10 @@ public sealed class MagicInspectDialog : Window
     private static Border MakePill(string text, Brush fg, Brush bg) => new()
     {
         Background = bg,
-        CornerRadius = new CornerRadius(6),
+        CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
         Padding = new Thickness(8, 2.5, 8, 2.5),
         Margin = new Thickness(0, 0, 6, 4),
-        Child = new TextBlock { Text = text, FontSize = 10.5, FontWeight = FontWeights.Medium, Foreground = fg }
+        Child = new TextBlock { Text = text, FontSize = TaoTokens.TypeMicro, FontWeight = FontWeights.Medium, Foreground = fg }
     };
 
     private static SolidColorBrush Freeze(Color c)

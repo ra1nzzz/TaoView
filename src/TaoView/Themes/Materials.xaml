@@ -1,0 +1,37 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="Tokens.xaml" />
+    </ResourceDictionary.MergedDictionaries>
+
+    <!-- ==================== Optical Depth Brushes (Unified Light Model: Left-Biased Peak @ 0.38) ==================== -->
+    <SolidColorBrush x:Key="TaoDepthL1BottomShadeBrush" Color="#1F000000" />
+    <SolidColorBrush x:Key="TaoDepthL2BottomShadeBrush" Color="#26000000" />
+    <SolidColorBrush x:Key="TaoDepthL3BottomShadeBrush" Color="#33000000" />
+    <SolidColorBrush x:Key="TaoDepthL2OuterHairlineBrush" Color="#40000000" />
+    <SolidColorBrush x:Key="TaoDepthL3OuterHairlineBrush" Color="#59000000" />
+
+    <!-- ==================== LiquidGlass Legibility Scrim Plates (Gated via TaoGlisseOverlayVisibility) ==================== -->
+    <SolidColorBrush x:Key="TaoLegibilityPlateBrush" Color="#66000000" />
+    <SolidColorBrush x:Key="TaoLegibilityListPlateBrush" Color="#52000000" />
+
+    <!-- ==================== Two-Tone Focus Halo Brushes ==================== -->
+    <SolidColorBrush x:Key="TaoFocusOuterHaloBrush" Color="#CC000000" />
+
+    <!-- ==================== ToolTip & Opaque Preview Surface Materials ==================== -->
+    <SolidColorBrush x:Key="TaoToolTipSurfaceBrush" Color="#F218191E" />
+    <SolidColorBrush x:Key="TaoToolTipBorderBrush" Color="#33FFFFFF" />
+    <SolidColorBrush x:Key="TaoDockPreviewSurfaceBrush" Color="#FF1C1C20" />
+
+    <!-- ==================== Semantic Surface & Badge Tints ==================== -->
+    <SolidColorBrush x:Key="TaoDividerSubtleBrush" Color="#24FFFFFF" />
+    <SolidColorBrush x:Key="TaoDangerForegroundBrush" Color="#FFE0E2" />
+    <SolidColorBrush x:Key="TaoSuccessSoftBgBrush" Color="#243AD29F" />
+    <SolidColorBrush x:Key="TaoSuccessSubtleBgBrush" Color="#143AD29F" />
+    <SolidColorBrush x:Key="TaoSuccessSubtleBorderBrush" Color="#333AD29F" />
+    <SolidColorBrush x:Key="TaoSuccessTextSoftBrush" Color="#C8F7E5" />
+    <SolidColorBrush x:Key="TaoAccentBadgeBgBrush" Color="#1A3D7FFF" />
+    <SolidColorBrush x:Key="TaoAccentBadgeForegroundBrush" Color="#8CC4FF" />
+
+</ResourceDictionary>

@@ -31,9 +31,9 @@ public enum ReaConsentChoice
 /// </summary>
 public sealed class MagicReaConsentDialog : Window
 {
-    private static readonly Brush PrimaryText = Freeze(Color.FromRgb(0xFF, 0xFF, 0xFF));
-    private static readonly Brush SecondaryText = Freeze(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF));
-    private static readonly Brush MutedText = Freeze(Color.FromArgb(0x88, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush PrimaryText = TaoBrushes.TextPrimary;
+    private static readonly Brush SecondaryText = TaoBrushes.TextStrong;
+    private static readonly Brush MutedText = TaoBrushes.TextMuted;
     private static readonly Brush WarnText = Freeze(Color.FromRgb(0xF2, 0xBE, 0x00));
     private static readonly Brush WarnBg = Freeze(Color.FromArgb(0x22, 0xF2, 0xBE, 0x00));
     private static readonly Brush WarnBorder = Freeze(Color.FromArgb(0x66, 0xF2, 0xBE, 0x00));
@@ -83,7 +83,7 @@ public sealed class MagicReaConsentDialog : Window
         titleRow.Children.Add(new TextBlock
         {
             Text = "未发现现成接口",
-            FontSize = 14.5,
+            FontSize = TaoTokens.TypeTitle,
             FontWeight = FontWeights.SemiBold,
             Foreground = PrimaryText,
             VerticalAlignment = VerticalAlignment.Center
@@ -99,7 +99,7 @@ public sealed class MagicReaConsentDialog : Window
         root.Children.Add(new TextBlock
         {
             Text = actionHint,
-            FontSize = 12.5,
+            FontSize = TaoTokens.TypeBody,
             Foreground = SecondaryText,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 10)
@@ -114,7 +114,7 @@ public sealed class MagicReaConsentDialog : Window
             Background = CodeBg,
             BorderBrush = CodeBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(7),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
             Padding = new Thickness(11, 8, 11, 8),
             Margin = new Thickness(0, 0, 0, 10),
             ToolTip = string.IsNullOrWhiteSpace(request.TargetPath) ? null : request.TargetPath,
@@ -122,7 +122,7 @@ public sealed class MagicReaConsentDialog : Window
             {
                 Text = cmdText,
                 FontFamily = TryFindResource("TaoMonoFontFamily") as System.Windows.Media.FontFamily,
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = PrimaryText,
                 TextWrapping = TextWrapping.Wrap
             }
@@ -141,13 +141,13 @@ public sealed class MagicReaConsentDialog : Window
             Background = WarnBg,
             BorderBrush = WarnBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
             Padding = new Thickness(11, 8, 11, 8),
             Margin = new Thickness(0, 0, 0, 16),
             Child = new TextBlock
             {
                 Text = riskText,
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = WarnText,
                 TextWrapping = TextWrapping.Wrap
             }

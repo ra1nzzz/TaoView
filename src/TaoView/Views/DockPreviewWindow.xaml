@@ -4,7 +4,7 @@
         Title="TaoView Dock Preview"
         WindowStyle="None"
         AllowsTransparency="False"
-        Background="#1C1C20"
+        Background="{StaticResource TaoDockPreviewSurfaceBrush}"
         Topmost="True"
         ShowInTaskbar="False"
         ResizeMode="NoResize"
@@ -17,7 +17,7 @@
         SnapsToDevicePixels="True">
     <Border BorderBrush="{DynamicResource TaoGlassModalBorderBrush}"
             BorderThickness="1"
-            Background="#1C1C20"
+            Background="{StaticResource TaoDockPreviewSurfaceBrush}"
             Padding="8">
         <StackPanel x:Name="CardsPanel" Orientation="Horizontal" />
     </Border>

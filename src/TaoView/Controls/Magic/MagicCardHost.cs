@@ -24,7 +24,7 @@ namespace TaoView.Controls.Magic;
 public sealed class MagicCardHost : Grid
 {
     private static readonly Brush PrimaryBrush = Freeze(Color.FromRgb(0xFF, 0xFF, 0xFF));
-    private static readonly Brush MutedBrush = Freeze(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush MutedBrush = TaoBrushes.TextMuted;
     private static readonly Brush WarnBrush = Freeze(Color.FromRgb(0xF2, 0xBE, 0x00));
     private static readonly Brush BannerBg = Freeze(Color.FromArgb(0x28, 0xF2, 0xBE, 0x00));
     private static readonly Brush BannerBorder = Freeze(Color.FromArgb(0x66, 0xF2, 0xBE, 0x00));
@@ -261,13 +261,13 @@ public sealed class MagicCardHost : Grid
                     Background = BannerBg,
                     BorderBrush = BannerBorder,
                     BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(6),
+                    CornerRadius = new CornerRadius(TaoTokens.RadiusChip),
                     Padding = new Thickness(6, 2, 6, 2),
                     Margin = new Thickness(0, 4, 0, 0),
                     Child = new TextBlock
                     {
                         Text = notice,
-                        FontSize = 10,
+                        FontSize = TaoTokens.TypeMicro,
                         Foreground = WarnBrush,
                         TextTrimming = TextTrimming.CharacterEllipsis
                     }
@@ -431,7 +431,7 @@ public sealed class MagicCardHost : Grid
         Children.Add(new TextBlock
         {
             Text = "加载中…",
-            FontSize = 11.5,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = MutedBrush,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
@@ -466,7 +466,7 @@ public sealed class MagicCardHost : Grid
         header.Children.Add(new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(title) ? "魔法面板" : title,
-            FontSize = 12,
+            FontSize = TaoTokens.TypeBody,
             FontWeight = FontWeights.SemiBold,
             Foreground = PrimaryBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -477,7 +477,7 @@ public sealed class MagicCardHost : Grid
         sp.Children.Add(new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(reason) ? "已安全隔离" : $"已安全隔离 · {reason}",
-            FontSize = 10.5,
+            FontSize = TaoTokens.TypeMicro,
             Foreground = WarnBrush,
             HorizontalAlignment = HorizontalAlignment.Center,
             TextAlignment = TextAlignment.Center,
@@ -536,7 +536,7 @@ public sealed class MagicCardHost : Grid
             Style = TryFindResource("MagicSubtleButtonStyle") as Style,
             Padding = new Thickness(8, 3, 8, 3),
             Margin = new Thickness(2.5, 0, 2.5, 0),
-            FontSize = 11
+            FontSize = TaoTokens.TypeCaption
         };
         if (onClick != null)
         {

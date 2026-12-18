@@ -1,13 +1,18 @@
 #include <winresrc.h>
+#include "version.h"
 
 #define IDI_APP_ICON 101
 
 IDI_APP_ICON ICON "../../../src/TaoView/Assets/branding/taoview.ico"
+#ifdef TAOVIEW_MANIFEST_FILE
+1 RT_MANIFEST TAOVIEW_MANIFEST_FILE
+#else
 1 RT_MANIFEST "app.manifest"
+#endif
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 3,1,0,0
- PRODUCTVERSION 3,1,0,0
+ FILEVERSION TAOVIEW_VER_MAJOR,TAOVIEW_VER_MINOR,TAOVIEW_VER_PATCH,0
+ PRODUCTVERSION TAOVIEW_VER_MAJOR,TAOVIEW_VER_MINOR,TAOVIEW_VER_PATCH,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -20,11 +25,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "TaoView"
             VALUE "FileDescription", "TaoView Native Desktop Suite"
-            VALUE "FileVersion", "3.1.0.0"
+            VALUE "FileVersion", TAOVIEW_VER_FULL_STR
             VALUE "InternalName", "TaoView"
             VALUE "OriginalFilename", "TaoView.exe"
             VALUE "ProductName", "TaoView"
-            VALUE "ProductVersion", "3.1.0.0"
+            VALUE "ProductVersion", TAOVIEW_VER_STR
         END
     END
     BLOCK "VarFileInfo"

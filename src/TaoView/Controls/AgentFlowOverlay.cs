@@ -326,7 +326,7 @@ public sealed class AgentFlowOverlay : Canvas
     /// </summary>
     public void EmitReceiveGlow(Rect bounds, string accentHex, double cornerRadius = 21.0)
     {
-        if (!_isActivityEnabled || !IsLoaded || !TaoMotion.IsMotionEnabled) return;
+        if (!_isActivityEnabled || !IsLoaded || !TaoMotion.IsAmbientMotionEnabled) return;
         if (!double.IsFinite(bounds.X) || !double.IsFinite(bounds.Y) ||
             !double.IsFinite(bounds.Width) || !double.IsFinite(bounds.Height) ||
             bounds.Width <= 0 || bounds.Height <= 0)
@@ -380,7 +380,7 @@ public sealed class AgentFlowOverlay : Canvas
         double intensity = 0.85,
         Action? onArrive = null)
     {
-        if (!_isActivityEnabled || !IsLoaded || !TaoMotion.IsMotionEnabled) return;
+        if (!_isActivityEnabled || !IsLoaded || !TaoMotion.IsAmbientMotionEnabled) return;
         if (!double.IsFinite(startPt.X) || !double.IsFinite(startPt.Y) ||
             !double.IsFinite(endPt.X) || !double.IsFinite(endPt.Y))
             return;
@@ -573,7 +573,7 @@ public sealed class AgentFlowOverlay : Canvas
     private void OnMotionPreferenceChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (!string.IsNullOrEmpty(e.PropertyName) && e.PropertyName != nameof(TaoMotion.IsMotionEnabled)) return;
-        if (!TaoMotion.IsMotionEnabled)
+        if (!TaoMotion.IsAmbientMotionEnabled)
         {
             Dispatcher.BeginInvoke(ClearAllEffects);
         }
@@ -605,7 +605,7 @@ public sealed class AgentFlowOverlay : Canvas
 
     private void OnRendering(object? sender, EventArgs e)
     {
-        if (!_isActivityEnabled || !TaoMotion.IsMotionEnabled)
+        if (!_isActivityEnabled || !TaoMotion.IsAmbientMotionEnabled)
         {
             ClearAllEffects();
             return;

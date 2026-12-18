@@ -264,10 +264,10 @@ public sealed class MagicGifImage : Border
 
     private void SyncTimer()
     {
-        if (_disposed || _isPaused || !IsLoaded || !IsVisible || _frames.Length <= 1 || !TaoMotion.IsMotionEnabled)
+        if (_disposed || _isPaused || !IsLoaded || !IsVisible || _frames.Length <= 1 || !TaoMotion.IsAmbientMotionEnabled)
         {
             StopTimer();
-            if (_frames.Length > 0 && !TaoMotion.IsMotionEnabled)
+            if (_frames.Length > 0 && !TaoMotion.IsAmbientMotionEnabled)
             {
                 _frameIndex = 0;
                 _image.Source = _frames[0];
@@ -302,7 +302,7 @@ public sealed class MagicGifImage : Border
 
     private void OnFrameTick(object? sender, EventArgs e)
     {
-        if (_disposed || _isPaused || !IsLoaded || !IsVisible || _frames.Length <= 1 || !TaoMotion.IsMotionEnabled)
+        if (_disposed || _isPaused || !IsLoaded || !IsVisible || _frames.Length <= 1 || !TaoMotion.IsAmbientMotionEnabled)
         {
             StopTimer();
             return;

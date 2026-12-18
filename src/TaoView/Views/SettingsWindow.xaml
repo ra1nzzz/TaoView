@@ -19,18 +19,22 @@
     <!-- L3 Modal: Margin >= 28/22/28/38 prevents TaoCardShadow (Blur=22, Depth=6) bottom/side clipping -->
     <Border x:Name="SettingsRootBorder"
             Margin="28,22,28,38"
-            CornerRadius="12"
-            Background="#EC161618"
-            BorderBrush="#38FFFFFF"
+            CornerRadius="{StaticResource TaoRadius12}"
+            Background="{DynamicResource TaoGlassElevatedBrush}"
+            BorderBrush="{DynamicResource TaoGlassModalBorderBrush}"
             BorderThickness="1"
-            Effect="{StaticResource TaoCardShadow}">
+            ClipToBounds="False">
         <Grid>
             <!-- Subtle frosted monochrome noise layer -->
-            <Border x:Name="ModalNoiseLayer" CornerRadius="12" IsHitTestVisible="False" />
+            <controls:TaoShadowPlate Elevation="Card" CornerRadius="12" Margin="-1" />
+            <Border x:Name="ModalNoiseLayer" CornerRadius="{StaticResource TaoRadius12}" IsHitTestVisible="False" />
+            <controls:GlassDepthOverlay Layer="L3" CornerRadius="12" Margin="-1" Panel.ZIndex="98" />
 
             <!-- Glissé Liquid Glass Optical Rim Overlay -->
             <controls:GlisseRimOverlay x:Name="SettingsGlisseRim"
                                        Panel.ZIndex="99"
+                                       GlassLayer="L3"
+                                       CaptureWindowBackdrop="True"
                                        CornerRadius="24"
                                        Exponent="2.8"
                                        Shine="0.48"
@@ -48,8 +52,8 @@
                 <!-- ==================== LEFT SIDEBAR (#0CFFFFFF subtle overlay) ==================== -->
                 <Border x:Name="SettingsSidebarBorder"
                         Grid.Column="0"
-                        Background="#0CFFFFFF"
-                        BorderBrush="#1AFFFFFF"
+                        Background="{DynamicResource TaoGlassSubtleFillBrush}"
+                        BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}"
                         BorderThickness="0,0,1,0"
                         CornerRadius="12,0,0,12"
                         Padding="14,16,14,14">
@@ -68,8 +72,8 @@
                                        Margin="0,0,10,0"
                                        RenderOptions.BitmapScalingMode="HighQuality" />
                                 <StackPanel VerticalAlignment="Center">
-                                    <TextBlock Text="TAOVIEW" FontSize="15.5" FontWeight="Bold" Foreground="#FFFFFFFF" />
-                                    <TextBlock Text="桌面空间设置中心" FontSize="11" Foreground="#73FFFFFF" />
+                                    <TextBlock Text="TAOVIEW" FontSize="{StaticResource TaoTypeTitle}" FontWeight="Bold" Foreground="{StaticResource TaoTextPrimaryBrush}" />
+                                    <TextBlock Text="桌面空间设置中心" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" />
                                 </StackPanel>
                             </StackPanel>
                         </StackPanel>
@@ -79,68 +83,74 @@
                             <StackPanel x:Name="SidebarNavPanel">
                                 <RadioButton x:Name="NavGeneral" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="General">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:MorphIcon IconName="SlidersHorizontal" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
+                                        <controls:MorphIcon IconName="SlidersHorizontal" IconSize="14.5" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,10,0" />
                                         <TextBlock Text="常规与启动" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
-                                <RadioButton x:Name="NavTopBar" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="TopBar">
+                                <RadioButton x:Name="NavShell" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="TopBar">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:MorphIcon IconName="Layers" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
-                                        <TextBlock Text="顶部状态栏" VerticalAlignment="Center" />
+                                        <controls:MorphIcon IconName="Layers" IconSize="14.5" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,10,0" />
+                                        <TextBlock Text="顶栏" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
-                                <RadioButton x:Name="NavDock" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Dock">
+                                                                <RadioButton x:Name="NavDock" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Dock">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:MorphIcon IconName="Monitor" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
-                                        <TextBlock Text="底部 Dock 与托盘" VerticalAlignment="Center" />
+                                        <controls:MorphIcon IconName="Layers" IconSize="14.5" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,10,0" />
+                                        <TextBlock Text="Dock" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
                                 <RadioButton x:Name="NavWidgets" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Widgets">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:MorphIcon IconName="LayoutGrid" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
+                                        <controls:MorphIcon IconName="LayoutGrid" IconSize="14.5" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,10,0" />
                                         <TextBlock Text="桌面与小组件" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                                                <RadioButton x:Name="NavDesktopZones" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="DesktopZones">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <controls:MorphIcon IconName="PanelLeft" IconSize="14.5" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,10,0" />
+                                        <TextBlock Text="桌面分区" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
                                 <RadioButton x:Name="NavMagicWidgets" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="MagicWidgets">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:MorphIcon IconName="Sparkles" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
+                                        <controls:MorphIcon IconName="Sparkles" IconSize="14.5" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,10,0" />
                                         <TextBlock Text="魔法面板" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
-                                <RadioButton x:Name="NavZones" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="DesktopZones">
+                                <RadioButton x:Name="NavVisual" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Wallpaper">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:MorphIcon IconName="Folder" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
-                                        <TextBlock Text="图标网格与收纳" VerticalAlignment="Center" />
+                                        <controls:MorphIcon IconName="image" IconSize="14.5" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,10,0" />
+                                        <TextBlock Text="壁纸" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
-                                <RadioButton x:Name="NavGenie" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Genie">
+                                                                <RadioButton x:Name="NavGenie" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Genie">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:MorphIcon IconName="Sparkles" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
-                                        <TextBlock Text="窗口收放动画" VerticalAlignment="Center" />
+                                        <controls:MorphIcon IconName="Play" IconSize="14.5" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,10,0" />
+                                        <TextBlock Text="精灵" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
-                                <RadioButton x:Name="NavWallpaper" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Wallpaper">
+                                <RadioButton x:Name="NavConnections" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Connections">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:MorphIcon IconName="Play" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
-                                        <TextBlock Text="动态壁纸" VerticalAlignment="Center" />
+                                        <controls:MorphIcon IconName="cloud" IconSize="14.5" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,10,0" />
+                                        <TextBlock Text="同步与连接" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
                                 <RadioButton x:Name="NavHotkeys" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Hotkeys">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:MorphIcon IconName="Keyboard" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
-                                        <TextBlock Text="快捷键管理" VerticalAlignment="Center" />
+                                        <controls:MorphIcon IconName="Key" IconSize="14.5" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,10,0" />
+                                        <TextBlock Text="快捷键" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
-                                <RadioButton x:Name="NavExtensions" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Extensions">
+                                                                <RadioButton x:Name="NavExtensions" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="Extensions">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:MorphIcon IconName="Package" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
-                                        <TextBlock Text="扩展与图标包" VerticalAlignment="Center" />
+                                        <controls:MorphIcon IconName="Plus" IconSize="14.5" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,10,0" />
+                                        <TextBlock Text="扩展" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
-                                <RadioButton x:Name="NavAbout" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="About">
+                                                                <RadioButton x:Name="NavSystem" Style="{StaticResource TaoSidebarNavStyle}" GroupName="SettingsNav" Checked="NavRadio_Checked" Tag="About">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:MorphIcon IconName="Cpu" IconSize="14.5" Foreground="#B3FFFFFF" Margin="0,0,10,0" />
-                                        <TextBlock Text="运行状态与关于" VerticalAlignment="Center" />
+                                        <controls:MorphIcon IconName="Cpu" IconSize="14.5" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,10,0" />
+                                        <TextBlock Text="系统与关于" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
                             </StackPanel>
@@ -148,11 +158,11 @@
 
                         <!-- Single Prominent Safe Exit & Restore Button (No duplicate in right pane!) -->
                         <StackPanel Grid.Row="2" Margin="0,12,0,0">
-                            <Border Height="1" Background="#1AFFFFFF" Margin="4,0,4,12" />
+                            <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="4,0,4,12" />
                             <Button x:Name="SidebarSafeExitBtn"
                                     Style="{StaticResource TaoDangerButtonStyle}"
                                     Height="38"
-                                    FontSize="12.5"
+                                    FontSize="{StaticResource TaoTypeBody}"
                                     Click="SafeExitButton_Click">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <controls:MorphIcon IconName="Power" IconSize="13.5" Foreground="#FFE0E2" Margin="0,0,8,0" />
@@ -171,19 +181,21 @@
                     </Grid.RowDefinitions>
 
                     <!-- Custom Draggable Title Bar -->
+                    <!-- LiquidGlass legibility plate behind text-dense settings content (Collapsed in MagicTheme) -->
+                    <Border Grid.RowSpan="2" CornerRadius="0,12,12,0" Background="{StaticResource TaoLegibilityPlateBrush}" IsHitTestVisible="False" Visibility="{DynamicResource TaoGlisseOverlayVisibility}" />
                     <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown" Margin="26,0,16,0">
                         <TextBlock x:Name="PageHeaderTitle"
                                    Text="常规与启动"
-                                   FontSize="17"
+                                   FontSize="{StaticResource TaoTypeTitleL}"
                                    FontWeight="SemiBold"
-                                   Foreground="#FFFFFFFF"
+                                   Foreground="{StaticResource TaoTextPrimaryBrush}"
                                    VerticalAlignment="Center" />
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                             <Button Style="{StaticResource TaoTopBarButtonStyle}" Width="30" Height="28" Padding="0" Click="MinimizeBtn_Click">
                                 <Border Width="10" Height="1.5" Background="#B3FFFFFF" CornerRadius="1" />
                             </Button>
                             <Button Style="{StaticResource TaoCloseButtonStyle}" Width="30" Height="28" Padding="0" Margin="4,0,0,0" Click="CloseBtn_Click">
-                                <controls:MorphIcon IconName="X" IconSize="13" Foreground="#FFFFFFFF" />
+                                <controls:MorphIcon IconName="X" IconSize="13" Foreground="{StaticResource TaoTextPrimaryBrush}" />
                             </Button>
                         </StackPanel>
                     </Grid>
@@ -193,48 +205,63 @@
                         <Grid>
                             <!-- ==================== TAB 1: GENERAL ==================== -->
                             <StackPanel x:Name="TabGeneral" Visibility="Visible">
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,20">
                                     <StackPanel>
-                                        <TextBlock Text="启动与系统集成" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" Margin="0,0,0,10" />
+                                        <TextBlock Text="启动与系统集成" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" Margin="0,0,0,10" />
                                         <DockPanel Margin="0,7" ToolTip="登录 Windows 时自动启动 TaoView">
                                             <CheckBox x:Name="ChkAutoStart" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="ChkAutoStart_Click" />
-                                            <TextBlock Text="开机自动启动" FontSize="13" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="开机自动启动" FontSize="{StaticResource TaoTypeBodyL}" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
-                                        <Border Height="1" Background="#16FFFFFF" Margin="0,6" />
+                                        <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="0,6" />
                                         <DockPanel Margin="0,7" ToolTip="全屏或最大化窗口时自动暂停动态壁纸">
                                             <CheckBox x:Name="ChkPauseFullscreen" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveGeneral_Click" />
-                                            <TextBlock Text="全屏时暂停动态壁纸" FontSize="13" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="全屏时暂停动态壁纸" FontSize="{StaticResource TaoTypeBodyL}" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
-                                        <Border Height="1" Background="#16FFFFFF" Margin="0,6" />
+                                        <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="0,6" />
                                         <DockPanel Margin="0,7" ToolTip="退出或异常时自动恢复原生任务栏">
                                             <CheckBox x:Name="ChkHideNativeTaskbar" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="ChkHideNativeTaskbar_Click" />
-                                            <TextBlock Text="隐藏原生任务栏" FontSize="13" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="隐藏原生任务栏" FontSize="{StaticResource TaoTypeBodyL}" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
-                                        <Border Height="1" Background="#16FFFFFF" Margin="0,6" />
+                                        <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="0,6" />
                                         <DockPanel Margin="0,7" ToolTip="默认仅清理系统临时目录与过期缓存；开启后同步清空回收站">
                                             <CheckBox x:Name="ChkCleanRecycleBin" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveGeneral_Click" />
-                                            <TextBlock Text="磁盘清理时清空回收站" FontSize="13" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="磁盘清理时清空回收站" FontSize="{StaticResource TaoTypeBodyL}" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
                                     </StackPanel>
                                 </Border>
 
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,20">
                                     <StackPanel>
-                                        <TextBlock Text="外观与流光色板" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" Margin="0,0,0,12" />
+                                        <TextBlock Text="外观与流光色板" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" Margin="0,0,0,12" />
                                         <DockPanel Margin="0,4,0,2">
-                                            <TextBlock Text="界面主题" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="界面主题" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                             <ComboBox x:Name="CmbAppTheme" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbAppTheme_SelectionChanged">
-                                                <ComboBoxItem Content="MagicTheme（经典深炭 · 默认）" Tag="MagicTheme" />
-                                                <ComboBoxItem Content="LiquidGlass（Glissé 液态玻璃）" Tag="LiquidGlass" />
+                                                <ComboBoxItem Content="经典深炭 · 磨砂（默认）" Tag="MagicTheme" />
+                                                <ComboBoxItem Content="液态玻璃 · 通透折光" Tag="LiquidGlass" />
                                             </ComboBox>
                                         </DockPanel>
                                         <TextBlock x:Name="LblAppThemeHint"
-                                                   Text="MagicTheme：经典中性深炭磨砂玻璃与单点流光高亮"
-                                                   FontSize="11"
-                                                   Foreground="#8CFFFFFF"
+                                                   Text="经典深炭：中性磨砂玻璃与单点流光高亮"
+                                                   FontSize="{StaticResource TaoTypeCaption}"
+                                                   Foreground="{StaticResource TaoTextMutedBrush}"
                                                    Margin="130,3,0,10" />
                                         <DockPanel Margin="0,2,0,2">
-                                            <TextBlock Text="图标风格" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="界面动效" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                            <ComboBox x:Name="CmbMotionLevel" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbMotionLevel_SelectionChanged">
+                                                <ComboBoxItem Content="跟随系统（默认）" Tag="auto" />
+                                                <ComboBoxItem Content="完整" Tag="full" />
+                                                <ComboBoxItem Content="精简 · 无氛围循环" Tag="reduced" />
+                                                <ComboBoxItem Content="关闭" Tag="off" />
+                                            </ComboBox>
+                                        </DockPanel>
+                                        <TextBlock x:Name="LblMotionLevelHint"
+                                                   Text="精简保留交互弹簧与快速淡入淡出，停止持续循环的氛围动画；关闭后全部硬切为 75ms 微淡入"
+                                                   FontSize="{StaticResource TaoTypeCaption}"
+                                                   Foreground="{StaticResource TaoTextMutedBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="130,3,0,10" />
+                                        <DockPanel Margin="0,2,0,2">
+                                            <TextBlock Text="图标风格" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                             <ComboBox x:Name="CmbIconStyle" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbIconStyle_SelectionChanged">
                                                 <ComboBoxItem Content="液态玻璃底座（默认 · 磨砂折光）" Tag="LiquidGlass" />
                                                 <ComboBoxItem Content="深色黑曜石底座（iOS 18 深色风 · 推荐）" Tag="DarkObsidian" />
@@ -243,16 +270,16 @@
                                         </DockPanel>
                                         <TextBlock x:Name="LblIconStyleHint"
                                                    Text="全局作用于所有本机与第三方应用图标（可与图标包叠加或独立使用）"
-                                                   FontSize="11"
-                                                   Foreground="#8CFFFFFF"
+                                                   FontSize="{StaticResource TaoTypeCaption}"
+                                                   Foreground="{StaticResource TaoTextMutedBrush}"
                                                    Margin="130,3,0,10" />
                                         <DockPanel Margin="0,4">
-                                            <TextBlock x:Name="LblGlassOpacity" DockPanel.Dock="Right" Text="72%" Width="44" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                                            <TextBlock Text="玻璃不透明度" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="LblGlassOpacity" DockPanel.Dock="Right" Text="72%" Width="44" TextAlignment="Right" Style="{StaticResource TaoTextNumericStyle}" FontSize="{StaticResource TaoTypeBody}" VerticalAlignment="Center" />
+                                            <TextBlock Text="玻璃不透明度" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                             <Slider x:Name="SldGlassOpacity" Minimum="0.45" Maximum="0.95" TickFrequency="0.02" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldGeneral_ValueChanged" />
                                         </DockPanel>
                                         <DockPanel Margin="0,12,0,4">
-                                            <TextBlock Text="流光球色板" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="流光球色板" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                             <ComboBox x:Name="CmbOrbPalette" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbOrbPalette_SelectionChanged">
                                                 <ComboBoxItem Content="极光蓝青 (Aurora)" Tag="aurora" />
                                                 <ComboBoxItem Content="深空星云 (Nebula)" Tag="nebula" />
@@ -261,51 +288,51 @@
                                                 <ComboBoxItem Content="随心随机 (Random)" Tag="random" />
                                             </ComboBox>
                                         </DockPanel>
-                                        <Border Height="1" Background="#16FFFFFF" Margin="0,12,0,10" />
+                                        <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="0,12,0,10" />
                                         <DockPanel Margin="0,2">
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Button Content="管理扩展…" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="11.5" Margin="0,0,10,0" Click="OpenExtensionsTab_Click" />
+                                                <Button Content="管理扩展…" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="{StaticResource TaoTypeCaption}" Margin="0,0,10,0" Click="OpenExtensionsTab_Click" />
                                                 <CheckBox x:Name="ChkGeneralIconPack" Style="{StaticResource TaoToggleSwitchStyle}" Click="GeneralIconPackToggle_Click" />
                                             </StackPanel>
                                             <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                                                <TextBlock Text="图标包" FontSize="13" Foreground="#FFFFFFFF" />
-                                                <TextBlock x:Name="LblGeneralIconPackStatus" Text="未启用 · 默认按需从发布仓库下载" FontSize="11" Foreground="#8CFFFFFF" Margin="0,2,0,0" />
+                                                <TextBlock Text="图标包" FontSize="{StaticResource TaoTypeBodyL}" Foreground="{StaticResource TaoTextPrimaryBrush}" />
+                                                <TextBlock x:Name="LblGeneralIconPackStatus" Text="未启用 · 默认按需从发布仓库下载" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" Margin="0,2,0,0" />
                                             </StackPanel>
                                         </DockPanel>
                                     </StackPanel>
                                 </Border>
 
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,20">
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,8">
                                             <CheckBox x:Name="ChkSilentConsoles" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="ChkSilentConsoles_Click" />
                                             <StackPanel VerticalAlignment="Center">
-                                                <TextBlock Text="0 闪屏静默终端与计划任务静音" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
-                                                <TextBlock Text="自动隔离计划任务 / 常驻脚本 / 系统后台黑框，保留手动打开的终端与 CMD" FontSize="11.5" Foreground="#8CFFFFFF" Margin="0,2,0,0" />
+                                                <TextBlock Text="后台终端与计划任务静默" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" />
+                                                <TextBlock Text="自动隔离计划任务 / 常驻脚本 / 系统后台黑框，保留手动打开的终端与 CMD" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" Margin="0,2,0,0" />
                                             </StackPanel>
                                         </DockPanel>
-                                        <Border Height="1" Background="#16FFFFFF" Margin="0,8,0,10" />
+                                        <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="0,8,0,10" />
                                         <DockPanel Margin="0,0,0,8">
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                                <Button x:Name="BtnScanFlashTasks" Content="扫描计划任务" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="ScanFlashTasks_Click" />
-                                                <Button x:Name="BtnSilenceAllTasks" Content="一键全部 0 闪屏静音" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="SilenceAllTasks_Click" />
-                                                <Button x:Name="BtnRestoreAllTasks" Content="一键还原" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="11.5" Click="RestoreAllTasks_Click" />
+                                                <Button x:Name="BtnScanFlashTasks" Content="扫描计划任务" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="{StaticResource TaoTypeCaption}" Margin="0,0,6,0" Click="ScanFlashTasks_Click" />
+                                                <Button x:Name="BtnSilenceAllTasks" Content="一键全部静默" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="10,4" FontSize="{StaticResource TaoTypeCaption}" Margin="0,0,6,0" Click="SilenceAllTasks_Click" />
+                                                <Button x:Name="BtnRestoreAllTasks" Content="一键还原" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="{StaticResource TaoTypeCaption}" Click="RestoreAllTasks_Click" />
                                             </StackPanel>
-                                            <TextBlock x:Name="LblSilentTasksStatus" Text="点击扫描检查本机会闪黑框的计划任务" FontSize="11.5" Foreground="#B3FFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="LblSilentTasksStatus" Text="点击扫描检查本机会闪黑框的计划任务" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextSecondaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <StackPanel x:Name="SilentTasksListPanel" Margin="0,2,0,6" />
-                                        <Border Height="1" Background="#14FFFFFF" Margin="0,6,0,8" />
+                                        <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="0,6,0,8" />
                                         <DockPanel Margin="0,0,0,6">
-                                            <Button DockPanel.Dock="Right" Content="全部显形" Style="{StaticResource TaoGlassButtonStyle}" Padding="9,3" FontSize="11" Click="RestoreAllSilencedConsoles_Click" />
-                                            <TextBlock x:Name="LblSilencedConsolesCount" Text="运行期已静默收纳的后台终端 (0)" FontSize="11.5" Foreground="#B3FFFFFF" VerticalAlignment="Center" />
+                                            <Button DockPanel.Dock="Right" Content="全部恢复" Style="{StaticResource TaoGlassButtonStyle}" Padding="9,3" FontSize="{StaticResource TaoTypeCaption}" Click="RestoreAllSilencedConsoles_Click" />
+                                            <TextBlock x:Name="LblSilencedConsolesCount" Text="运行期已静默收纳的后台终端 (0)" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextSecondaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <StackPanel x:Name="SilencedConsolesListPanel" />
                                     </StackPanel>
                                 </Border>
 
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16">
                                     <StackPanel>
-                                        <TextBlock Text="桌面维护" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" Margin="0,0,0,12" />
+                                        <TextBlock Text="桌面维护" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" Margin="0,0,0,12" />
                                         <WrapPanel>
                                             <Button x:Name="BtnReattachLayers" Content="刷新桌面图层" Style="{StaticResource TaoGlassButtonStyle}" Margin="0,0,10,4" Click="ReattachLayers_Click" />
                                             <Button x:Name="BtnGeneralResetLayout" Content="重置默认布局" Style="{StaticResource TaoGlassButtonStyle}" Margin="0,0,10,4" Click="ResetLayout_Click" />
@@ -317,78 +344,83 @@
 
                             <!-- ==================== TAB 2: TOPBAR ==================== -->
                             <StackPanel x:Name="TabTopBar" Visibility="Collapsed">
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,20">
                                     <StackPanel>
                                         <DockPanel Margin="0,4">
                                             <CheckBox x:Name="ChkTopBarEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" />
-                                            <TextBlock Text="启用顶部状态栏" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="启用顶部状态栏" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <StackPanel x:Name="PanelTopBarOptions">
-                                            <Border Height="1" Background="#16FFFFFF" Margin="0,12" />
+                                            <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="0,12" />
                                             <DockPanel Margin="0,6">
-                                                <Button x:Name="BtnApplyBrandText" DockPanel.Dock="Right" Content="应用" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="14,5" Margin="8,0,0,0" Click="ApplyBrandText_Click" />
-                                                <TextBlock Text="左上角品牌字标" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock Text="左上角品牌字标" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                 <TextBox x:Name="TxtBrandText" Style="{StaticResource TaoGlassTextBoxStyle}" Text="TAOVIEW" LostKeyboardFocus="TxtBrandText_AutoSave" KeyDown="TxtBrandText_KeyDown" />
                                             </DockPanel>
                                             <DockPanel Margin="0,12,0,4">
-                                                <TextBlock x:Name="LblTopBarHeight" DockPanel.Dock="Right" Text="32 px" Width="46" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                                                <TextBlock Text="状态栏高度" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="LblTopBarHeight" DockPanel.Dock="Right" Text="32 px" Width="46" TextAlignment="Right" Style="{StaticResource TaoTextNumericStyle}" FontSize="{StaticResource TaoTypeBody}" VerticalAlignment="Center" />
+                                                <TextBlock Text="状态栏高度" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                 <Slider x:Name="SldTopBarHeight" Minimum="28" Maximum="44" IsSnapToTickEnabled="True" TickFrequency="1" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldTopBar_ValueChanged" />
                                             </DockPanel>
                                             <DockPanel Margin="0,10,0,4" ToolTip="最大化窗口时避开顶部状态栏区域">
                                                 <CheckBox x:Name="ChkTopBarReserve" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" />
-                                                <TextBlock Text="预留顶部工作区" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock Text="预留顶部工作区" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                             </DockPanel>
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
 
-                                <Border x:Name="PanelTopBarComponentsCard" Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
+                                <Border x:Name="PanelTopBarComponentsCard" Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16">
                                     <StackPanel>
-                                        <TextBlock Text="显示组件" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" Margin="0,0,0,10" />
-                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbActiveWin" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="活动窗口标题" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
-                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbClock" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="日期与时钟" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
+                                        <TextBlock Text="显示组件" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" Margin="0,0,0,10" />
+                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbActiveWin" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="活动窗口标题" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
+                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbClock" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="日期与时钟" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
                                         <StackPanel x:Name="PanelTopBarClockSub" Margin="14,0,0,0">
-                                            <DockPanel Margin="0,6"><CheckBox x:Name="ChkTb24Hour" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="24 小时制" Foreground="#CCFFFFFF" VerticalAlignment="Center" /></DockPanel>
-                                            <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbSeconds" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="显示秒数" Foreground="#CCFFFFFF" VerticalAlignment="Center" /></DockPanel>
+                                            <DockPanel Margin="0,6"><CheckBox x:Name="ChkTb24Hour" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="24 小时制" Foreground="{StaticResource TaoTextStrongBrush}" VerticalAlignment="Center" /></DockPanel>
+                                            <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbSeconds" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="显示秒数" Foreground="{StaticResource TaoTextStrongBrush}" VerticalAlignment="Center" /></DockPanel>
                                         </StackPanel>
-                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbStats" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="CPU / 内存占用" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
-                                        <DockPanel Margin="0,6" ToolTip="不依赖 Herdr，读取本机 CLI 或加密 API Key 显示订阅剩余额度"><CheckBox x:Name="ChkTbAiQuota" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="AI 订阅额度（原生本地）" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
-                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbNetwork" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="网络状态" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
-                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbBluetooth" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="蓝牙状态" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
-                                        <DockPanel Margin="0,6" ToolTip="支持滚轮调节音量、中键静音"><CheckBox x:Name="ChkTbVolume" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="快捷音量" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
-                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbIme" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="输入法指示" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
-                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbQuickPanel" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="快捷面板" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
-                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbNotifications" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="通知中心" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
+                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbStats" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="CPU / 内存占用" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
+                                        <DockPanel Margin="0,6" ToolTip="读取本机 CLI 凭证或加密保存的 API Key，显示订阅剩余额度"><CheckBox x:Name="ChkTbAiQuota" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="AI 订阅额度（原生本地）" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
+                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbNetwork" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="网络状态" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
+                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbBluetooth" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="蓝牙状态" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
+                                        <DockPanel Margin="0,6" ToolTip="支持滚轮调节音量、中键静音"><CheckBox x:Name="ChkTbVolume" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="快捷音量" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
+                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbIme" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="输入法指示" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
+                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbQuickPanel" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="快捷面板" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
+                                        <DockPanel Margin="0,6"><CheckBox x:Name="ChkTbNotifications" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveTopBar_Click" /><TextBlock Text="通知中心" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
 
                             <!-- ==================== TAB 3: DOCK & SYSTEM TRAY ==================== -->
                             <StackPanel x:Name="TabDock" Visibility="Collapsed">
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,20">
                                     <StackPanel>
                                         <DockPanel Margin="0,4">
                                             <CheckBox x:Name="ChkDockEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveDock_Click" />
-                                            <TextBlock Text="启用底部悬浮 Dock" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="启用底部悬浮 Dock" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <StackPanel x:Name="PanelDockOptions">
-                                            <Border Height="1" Background="#16FFFFFF" Margin="0,12" />
-                                            <DockPanel Margin="0,6"><CheckBox x:Name="ChkDockStartBtn" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveDock_Click" /><TextBlock Text="显示开始菜单按钮" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
-                                            <DockPanel Margin="0,6" ToolTip="展开 Windows 系统托盘后台图标"><CheckBox x:Name="ChkDockTrayBtn" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveDock_Click" /><TextBlock Text="显示系统托盘入口" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
+                                            <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="0,12" />
+                                            <DockPanel Margin="0,6"><CheckBox x:Name="ChkDockStartBtn" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveDock_Click" /><TextBlock Text="显示开始菜单按钮" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
+                                            <DockPanel Margin="0,6" ToolTip="展开 Windows 系统托盘后台图标"><CheckBox x:Name="ChkDockTrayBtn" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveDock_Click" /><TextBlock Text="显示系统托盘入口" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
                                             <DockPanel Margin="0,8">
-                                                <TextBlock x:Name="LblDockIconSize" DockPanel.Dock="Right" Text="48 px" Width="46" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                                                <TextBlock Text="图标尺寸" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="LblDockIconSize" DockPanel.Dock="Right" Text="48 px" Width="46" TextAlignment="Right" Style="{StaticResource TaoTextNumericStyle}" FontSize="{StaticResource TaoTypeBody}" VerticalAlignment="Center" />
+                                                <TextBlock Text="图标尺寸" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                 <Slider x:Name="SldDockIconSize" Minimum="36" Maximum="64" IsSnapToTickEnabled="True" TickFrequency="2" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldDock_ValueChanged" />
                                             </DockPanel>
-                                            <DockPanel Margin="0,8"><CheckBox x:Name="ChkDockMag" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveDock_Click" /><TextBlock Text="悬停放大动效" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
+                                            <DockPanel Margin="0,8"><CheckBox x:Name="ChkDockMag" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveDock_Click" /><TextBlock Text="悬停放大动效" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
                                             <DockPanel x:Name="PanelDockMagScale" Margin="14,6,0,6">
-                                                <TextBlock x:Name="LblDockMagScale" DockPanel.Dock="Right" Text="1.25x" Width="46" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                                                <TextBlock Text="最大放大倍率" Width="116" Foreground="#CCFFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="LblDockMagScale" DockPanel.Dock="Right" Text="1.25x" Width="46" TextAlignment="Right" Style="{StaticResource TaoTextNumericStyle}" FontSize="{StaticResource TaoTypeBody}" VerticalAlignment="Center" />
+                                                <TextBlock Text="最大放大倍率" Width="116" Foreground="{StaticResource TaoTextStrongBrush}" VerticalAlignment="Center" />
                                                 <Slider x:Name="SldDockMagScale" Minimum="1.10" Maximum="1.35" TickFrequency="0.05" IsSnapToTickEnabled="True" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldDock_ValueChanged" />
                                             </DockPanel>
+                                            <TextBlock x:Name="LblDockMotionSuppressedHint"
+                                                       Visibility="Collapsed"
+                                                       FontSize="{StaticResource TaoTypeCaption}"
+                                                       Foreground="{StaticResource TaoWarningBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,2,0,6" />
                                             <DockPanel Margin="0,8">
-                                                <TextBlock Text="自动隐藏" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock Text="自动隐藏" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                 <ComboBox x:Name="CmbDockAutoHide" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbDockAutoHide_SelectionChanged">
                                                     <ComboBoxItem Content="从不隐藏" Tag="Never" />
                                                     <ComboBoxItem Content="窗口重叠时隐藏" Tag="OnOverlap" />
@@ -396,21 +428,21 @@
                                                 </ComboBox>
                                             </DockPanel>
                                             <DockPanel Margin="0,8">
-                                                <TextBlock x:Name="LblDockBottomMargin" DockPanel.Dock="Right" Text="6 px" Width="46" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                                                <TextBlock Text="底部间距" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="LblDockBottomMargin" DockPanel.Dock="Right" Text="6 px" Width="46" TextAlignment="Right" Style="{StaticResource TaoTextNumericStyle}" FontSize="{StaticResource TaoTypeBody}" VerticalAlignment="Center" />
+                                                <TextBlock Text="底部间距" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                 <Slider x:Name="SldDockBottomMargin" Minimum="4" Maximum="24" IsSnapToTickEnabled="True" TickFrequency="1" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldDock_ValueChanged" />
                                             </DockPanel>
-                                            <DockPanel Margin="0,6"><CheckBox x:Name="ChkDockRunningDot" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveDock_Click" /><TextBlock Text="显示运行状态指示点" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
-                                            <DockPanel Margin="0,6"><CheckBox x:Name="ChkDockSysShortcuts" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveDock_Click" /><TextBlock Text="显示此电脑与回收站" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
+                                            <DockPanel Margin="0,6"><CheckBox x:Name="ChkDockRunningDot" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveDock_Click" /><TextBlock Text="显示运行状态指示点" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
+                                            <DockPanel Margin="0,6"><CheckBox x:Name="ChkDockSysShortcuts" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveDock_Click" /><TextBlock Text="显示此电脑与回收站" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
 
-                                <Border x:Name="PanelDockPinnedCard" Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
+                                <Border x:Name="PanelDockPinnedCard" Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16">
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,12">
-                                            <Button DockPanel.Dock="Right" Content="+ 添加应用" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" FontSize="12" Click="AddPinnedApp_Click" />
-                                            <TextBlock Text="固定应用管理" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <Button DockPanel.Dock="Right" Content="+ 添加应用" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" FontSize="{StaticResource TaoTypeBody}" Click="AddPinnedApp_Click" />
+                                            <TextBlock Text="固定应用管理" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <StackPanel x:Name="PinnedAppsListPanel" />
                                     </StackPanel>
@@ -419,207 +451,48 @@
 
                             <!-- ==================== TAB 4: WIDGETS CARD CENTER ==================== -->
                             <StackPanel x:Name="TabWidgets" Visibility="Collapsed">
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,20">
                                     <StackPanel>
-                                        <DockPanel Margin="0,4"><CheckBox x:Name="ChkWidgetsEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveWidgets_Click" /><TextBlock Text="启用桌面小组件" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
+                                        <DockPanel Margin="0,4"><CheckBox x:Name="ChkWidgetsEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveWidgets_Click" /><TextBlock Text="启用桌面小组件" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
                                         <StackPanel x:Name="PanelWidgetsOptions">
-                                            <DockPanel Margin="0,10,0,4"><CheckBox x:Name="ChkWidgetsLocked" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveWidgets_Click" /><TextBlock Text="锁定小组件位置" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
+                                            <DockPanel Margin="0,10,0,4"><CheckBox x:Name="ChkWidgetsLocked" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveWidgets_Click" /><TextBlock Text="锁定小组件位置" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
                                             <DockPanel Margin="0,10,0,4" ToolTip="留空自动定位，或输入城市名">
-                                                <Button x:Name="BtnSaveWeatherCity" DockPanel.Dock="Right" Content="保存" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" Margin="8,0,0,0" Click="ApplyWeatherCity_Click" />
-                                                <TextBlock Text="天气城市" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock Text="天气城市" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                 <Grid>
                                                     <TextBox x:Name="TxtWeatherCity" Style="{StaticResource TaoGlassTextBoxStyle}" Text="" TextChanged="TxtWeatherCity_TextChanged" LostKeyboardFocus="TxtWeatherCity_AutoSave" KeyDown="TxtWeatherCity_KeyDown" />
-                                                    <TextBlock x:Name="TxtWeatherCityWatermark" Text="留空自动定位，或输入城市名" FontSize="12" Foreground="#5CFFFFFF" IsHitTestVisible="False" VerticalAlignment="Center" Margin="11,0,8,0" />
+                                                    <TextBlock x:Name="TxtWeatherCityWatermark" Text="留空自动定位，或输入城市名" FontSize="{StaticResource TaoTypeBody}" Foreground="{StaticResource TaoTextMutedBrush}" IsHitTestVisible="False" VerticalAlignment="Center" Margin="11,0,8,0" />
                                                 </Grid>
                                             </DockPanel>
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
 
-                                <Border x:Name="PanelWidgetsCardsCard" Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
+                                <Border x:Name="PanelWidgetsCardsCard" Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,20">
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,12">
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                                <Button Content="魔法面板" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" MinHeight="28" FontSize="12" Margin="0,0,10,0" Click="OpenMagicStudio_Click" />
-                                                <Button x:Name="BtnWidgetsResetLayout" Content="重置布局" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" MinHeight="28" FontSize="12" Click="ResetLayout_Click" />
+                                                <Button Content="魔法面板" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" MinHeight="28" FontSize="{StaticResource TaoTypeBody}" Margin="0,0,10,0" Click="OpenMagicStudio_Click" />
+                                                <Button x:Name="BtnWidgetsResetLayout" Content="重置布局" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" MinHeight="28" FontSize="{StaticResource TaoTypeBody}" Click="ResetLayout_Click" />
                                             </StackPanel>
-                                            <TextBlock Text="内置小组件" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="内置小组件" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <StackPanel x:Name="WidgetCardsListPanel" />
                                     </StackPanel>
                                 </Border>
 
                                 <!-- Native + Local AI Subscription Quota (Zero Herdr Dependency) -->
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
-                                    <StackPanel>
-                                        <DockPanel Margin="0,2,0,4">
-                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Button x:Name="BtnAiQuotaRefreshNow" Content="立即刷新" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="11.5" Margin="0,0,8,0" Click="AiQuotaRefreshNow_Click" />
-                                                <CheckBox x:Name="ChkAiQuotaEnabled" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveAiQuotaToggle_Click" />
-                                            </StackPanel>
-                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                                                <TextBlock Text="原生 AI 订阅额度（不依赖 Herdr）" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
-                                                <TextBlock Text="参考 OpenTaskbar 实现：自动发现本机 Claude / Codex / Copilot / OpenCode 凭证，或在本机 DPAPI 加密保存 API Key" FontSize="11" Foreground="#8CFFFFFF" TextWrapping="Wrap" Margin="0,2,0,0" />
-                                            </StackPanel>
-                                        </DockPanel>
-
-                                        <DockPanel Margin="0,10,0,6">
-                                            <CheckBox x:Name="ChkAiQuotaTopBar" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveAiQuotaTopBarMirror_Click" />
-                                            <TextBlock Text="在顶部状态栏显示 AI 额度组件" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                        </DockPanel>
-
-                                        <Grid Margin="0,6,0,10">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="130" />
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="14" />
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="*" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="显示模式" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                            <ComboBox x:Name="CmbAiQuotaDisplayMode" Grid.Column="1" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbAiQuotaOptions_SelectionChanged">
-                                                <ComboBoxItem Content="显示剩余额度 (%)" Tag="Remaining" />
-                                                <ComboBoxItem Content="显示已用额度 (%)" Tag="Used" />
-                                            </ComboBox>
-                                            <TextBlock Grid.Column="3" Text="轮询周期" Foreground="#B3FFFFFF" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                            <ComboBox x:Name="CmbAiQuotaPollInterval" Grid.Column="4" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbAiQuotaOptions_SelectionChanged">
-                                                <ComboBoxItem Content="3 分钟" Tag="180" />
-                                                <ComboBoxItem Content="5 分钟（推荐）" Tag="300" />
-                                                <ComboBoxItem Content="10 分钟" Tag="600" />
-                                            </ComboBox>
-                                        </Grid>
-
-                                        <StackPanel x:Name="AiQuotaProvidersPanel" />
-                                    </StackPanel>
-                                </Border>
-
-                                <!-- QuickNotes GitHub Private Repo Sync -->
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
-                                    <StackPanel>
-                                        <DockPanel Margin="0,2,0,4" ToolTip="默认走本机网络，不通时自动测速切换至最低延迟通道">
-                                            <CheckBox x:Name="ChkNotesSyncEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveNotesSyncToggle_Click" />
-                                            <TextBlock Text="便签 · GitHub 私有仓库同步" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                        </DockPanel>
-
-                                        <StackPanel x:Name="PanelNotesSyncBody" Margin="0,8,0,0">
-                                            <WrapPanel Margin="0,0,0,10">
-                                                <Button Style="{StaticResource TaoGlassButtonStyle}" Padding="11,5" Margin="0,0,8,4" Click="NotesOpenCreateRepo_Click" ToolTip="打开 GitHub 新建私有仓库页">
-                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                        <controls:MorphIcon IconName="ExternalLink" IconSize="12.5" Foreground="#3D7FFF" Margin="0,0,6,0" />
-                                                        <TextBlock Text="创建私有仓库" FontSize="12" />
-                                                    </StackPanel>
-                                                </Button>
-                                                <Button Style="{StaticResource TaoGlassButtonStyle}" Padding="11,5" Margin="0,0,8,4" Click="NotesOpenCreateToken_Click" ToolTip="建议仅授予目标仓库 Contents 读写权限">
-                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                        <controls:MorphIcon IconName="Key" IconSize="12.5" Foreground="#3D7FFF" Margin="0,0,6,0" />
-                                                        <TextBlock Text="创建访问令牌 ↗" FontSize="12" />
-                                                    </StackPanel>
-                                                </Button>
-                                            </WrapPanel>
-
-                                            <Border Height="1" Background="#16FFFFFF" Margin="0,0,0,12" />
-
-                                            <DockPanel Margin="0,0,0,8">
-                                                <Button x:Name="BtnSaveNotesRepo" DockPanel.Dock="Right" Content="保存配置" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" Margin="8,0,0,0" Click="SaveNotesSyncConfig_Click" />
-                                                <TextBlock Text="私有仓库" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                                <TextBox x:Name="TxtNotesRepo" Style="{StaticResource TaoGlassTextBoxStyle}" ToolTip="格式：owner/repo（修改后点击保存配置）" />
-                                            </DockPanel>
-
-                                            <Grid Margin="0,0,0,10">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="130" />
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="14" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="*" />
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock Grid.Column="0" Text="分支 / 路径" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                                <TextBox x:Name="TxtNotesBranch" Grid.Column="1" Style="{StaticResource TaoGlassTextBoxStyle}" Text="main" ToolTip="分支名（默认 main，修改后点击保存配置）" />
-                                                <TextBlock Grid.Column="3" Text="路径" Foreground="#B3FFFFFF" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                                <TextBox x:Name="TxtNotesFilePath" Grid.Column="4" Style="{StaticResource TaoGlassTextBoxStyle}" Text="taoview-notes.json" ToolTip="仓库内 JSON 文件路径（修改后点击保存配置）" />
-                                            </Grid>
-
-                                            <DockPanel Margin="0,0,0,6">
-                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
-                                                    <Button x:Name="BtnSaveNotesToken" Content="保存密钥" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="11,5" Click="SaveNotesToken_Click" />
-                                                    <Button x:Name="BtnClearNotesToken" Content="清除" Style="{StaticResource TaoGlassButtonStyle}" Padding="9,5" Margin="6,0,0,0" Click="ClearNotesToken_Click" />
-                                                </StackPanel>
-                                                <TextBlock Text="访问密钥" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                                <PasswordBox x:Name="PwdNotesToken"
-                                                             Style="{StaticResource TaoGlassPasswordBoxStyle}"
-                                                             ToolTip="本机加密保存，不明文存储" />
-                                            </DockPanel>
-                                            <TextBlock x:Name="LblNotesTokenStatus" Text="未配置密钥" FontSize="11" Foreground="#73FFFFFF" Margin="130,0,0,10" />
-
-                                            <DockPanel Margin="0,2,0,10">
-                                                <CheckBox x:Name="ChkNotesAutoSync" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveNotesSyncToggle_Click" />
-                                                <TextBlock Text="编辑后自动同步" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                            </DockPanel>
-
-                                            <DockPanel Margin="0,0,0,8">
-                                                <TextBlock Text="同步通道" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                                <ComboBox x:Name="CmbNotesSyncRoute" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbNotesSyncRoute_SelectionChanged">
-                                                    <ComboBoxItem Content="自动择优（推荐）" Tag="auto" />
-                                                    <ComboBoxItem Content="系统默认网络" Tag="default" />
-                                                    <ComboBoxItem Content="本机代理" Tag="local-proxy" />
-                                                    <ComboBoxItem Content="加密 DNS 直连" Tag="doh-resolve" />
-                                                    <ComboBoxItem Content="多节点自动测速" Tag="official-edge-race" />
-                                                    <ComboBoxItem Content="自定义镜像地址" Tag="custom-proxy" />
-                                                </ComboBox>
-                                            </DockPanel>
-
-                                            <DockPanel x:Name="PanelNotesCustomProxy" Margin="0,0,0,12" Visibility="Collapsed">
-                                                <Button x:Name="BtnSaveNotesProxy" DockPanel.Dock="Right" Content="确认镜像" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="11,5" Margin="8,0,0,0" Click="SaveNotesSyncConfig_Click" />
-                                                <TextBlock Text="镜像地址" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                                <TextBox x:Name="TxtNotesCustomProxy" Style="{StaticResource TaoGlassTextBoxStyle}" ToolTip="仅填写个人可信 HTTPS 镜像地址，点击“确认镜像”后生效" />
-                                            </DockPanel>
-
-                                            <WrapPanel Margin="0,2,0,10">
-                                                <Button x:Name="BtnNotesTestProbe" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,6" Margin="0,0,8,4" Click="NotesTestAndProbe_Click">
-                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                        <controls:MorphIcon IconName="Gauge" IconSize="13" Foreground="#B3FFFFFF" Margin="0,0,6,0" />
-                                                        <TextBlock Text="测速连接" FontSize="12" />
-                                                    </StackPanel>
-                                                </Button>
-                                                <Button x:Name="BtnNotesSyncNow" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="14,6" Margin="0,0,0,4" Click="NotesSyncNow_Click">
-                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                        <controls:MorphIcon x:Name="NotesSyncSpinIcon" IconName="RefreshCw" IconSize="13" Foreground="#FFFFFFFF" Margin="0,0,6,0" />
-                                                        <TextBlock Text="立即同步" FontSize="12" />
-                                                    </StackPanel>
-                                                </Button>
-                                            </WrapPanel>
-
-                                            <Border x:Name="NotesSyncStatusBanner"
-                                                    Visibility="Collapsed"
-                                                    Background="#14FFFFFF"
-                                                    BorderBrush="#24FFFFFF"
-                                                    BorderThickness="1"
-                                                    CornerRadius="8"
-                                                    Padding="12,8"
-                                                    Margin="0,0,0,8">
-                                                <TextBlock x:Name="TxtNotesSyncStatus"
-                                                           Text=""
-                                                           FontSize="11.5"
-                                                           Foreground="#B3FFFFFF"
-                                                           TextWrapping="Wrap" />
-                                            </Border>
-
-                                            <StackPanel x:Name="NotesRouteProbesPanel" />
-                                        </StackPanel>
-                                    </StackPanel>
-                                </Border>
                             </StackPanel>
 
                             <!-- ==================== TAB 4B: MAGIC WIDGETS (AI DIY) ==================== -->
                             <StackPanel x:Name="TabMagicWidgets" Visibility="Collapsed">
                                 <!-- Agent CLI Engine Card -->
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,16">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,16">
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,12">
-                                            <Button x:Name="BtnMagicRefreshClis" DockPanel.Dock="Right" Content="重新检测" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" MinHeight="28" FontSize="12" Margin="12,0,0,0" Click="MagicRefreshClis_Click" />
+                                            <Button x:Name="BtnMagicRefreshClis" DockPanel.Dock="Right" Content="重新检测" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" MinHeight="28" FontSize="{StaticResource TaoTypeBody}" Margin="12,0,0,0" Click="MagicRefreshClis_Click" />
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="AI 生成引擎" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                                <TextBlock Text="自动选择可用引擎" FontSize="11.5" Foreground="#73FFFFFF" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                                <TextBlock Text="AI 生成引擎" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                <TextBlock Text="自动选择可用引擎" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" Margin="8,0,0,0" VerticalAlignment="Center" />
                                             </StackPanel>
                                         </DockPanel>
 
@@ -628,15 +501,15 @@
                                                 Background="#24F2BE00"
                                                 BorderBrush="#7AF2BE00"
                                                 BorderThickness="1"
-                                                CornerRadius="8"
+                                                CornerRadius="{StaticResource TaoRadius8}"
                                                 Padding="12,9"
                                                 Margin="0,0,0,10">
                                             <StackPanel>
-                                                <TextBlock Text="未检测到可用的 AI 工具，请先安装任一引擎" FontSize="12" FontWeight="SemiBold" Foreground="#F2BE00" TextWrapping="Wrap" />
+                                                <TextBlock Text="未检测到可用的 AI 工具，请先安装任一引擎" FontSize="{StaticResource TaoTypeBody}" FontWeight="SemiBold" Foreground="{StaticResource TaoWarningBrush}" TextWrapping="Wrap" />
                                                 <WrapPanel Margin="0,8,0,0">
-                                                    <Button Content="安装 agy ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="11.5" Padding="10,4" Margin="0,0,8,4" Click="MagicInstallAgy_Click" />
-                                                    <Button Content="Codex ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="11.5" Padding="10,4" Margin="0,0,8,4" Click="MagicInstallCodex_Click" />
-                                                    <Button Content="Claude ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="11.5" Padding="10,4" Margin="0,0,0,4" Click="MagicInstallClaude_Click" />
+                                                    <Button Content="安装 agy ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="{StaticResource TaoTypeCaption}" Padding="10,4" Margin="0,0,8,4" Click="MagicInstallAgy_Click" />
+                                                    <Button Content="Codex ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="{StaticResource TaoTypeCaption}" Padding="10,4" Margin="0,0,8,4" Click="MagicInstallCodex_Click" />
+                                                    <Button Content="Claude ↗" Style="{StaticResource MagicSubtleButtonStyle}" FontSize="{StaticResource TaoTypeCaption}" Padding="10,4" Margin="0,0,0,4" Click="MagicInstallClaude_Click" />
                                                 </WrapPanel>
                                             </StackPanel>
                                         </Border>
@@ -644,7 +517,7 @@
                                         <WrapPanel x:Name="MagicClisBadgesPanel" Margin="0,0,0,10" />
 
                                         <DockPanel>
-                                            <TextBlock Text="默认生成引擎" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="默认生成引擎" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                             <ComboBox x:Name="CmbMagicProvider" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbMagicProvider_SelectionChanged">
                                                 <ComboBoxItem Tag="auto">
                                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -688,34 +561,34 @@
                                 </Border>
 
                                 <!-- Quick Create & Ideas -->
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,16">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,16">
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,12">
                                             <Button DockPanel.Dock="Right" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="14,6" MinHeight="30" Margin="12,0,0,0" Click="OpenMagicStudio_Click">
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <controls:MorphIcon IconName="Plus" IconSize="13" Foreground="#FFFFFFFF" Margin="0,0,6,0" />
-                                                    <TextBlock Text="新建魔法组件" FontSize="12.5" FontWeight="SemiBold" />
+                                                    <controls:MorphIcon IconName="Plus" IconSize="13" Foreground="{StaticResource TaoTextPrimaryBrush}" Margin="0,0,6,0" />
+                                                    <TextBlock Text="新建魔法组件" FontSize="{StaticResource TaoTypeBody}" FontWeight="SemiBold" />
                                                 </StackPanel>
                                             </Button>
-                                            <TextBlock Text="快速创作" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="快速创作" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <WrapPanel x:Name="MagicSettingsIdeasPanel" />
                                     </StackPanel>
                                 </Border>
 
                                 <!-- Installed Magic Items List (Desktop / TopBar / Dock) -->
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,16">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,16">
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,10">
-                                            <TextBlock x:Name="LblMagicInstalledCount" DockPanel.Dock="Right" Text="0 个" FontSize="11.5" Foreground="#73FFFFFF" VerticalAlignment="Center" />
-                                            <TextBlock Text="已安装组件" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="LblMagicInstalledCount" DockPanel.Dock="Right" Text="0 个" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" VerticalAlignment="Center" />
+                                            <TextBlock Text="已安装组件" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <StackPanel x:Name="MagicInstalledListPanel" />
                                     </StackPanel>
                                 </Border>
 
                                 <!-- Local Host API Card -->
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16">
                                     <StackPanel>
                                         <Grid Margin="0,0,0,4">
                                             <Grid.ColumnDefinitions>
@@ -723,14 +596,14 @@
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="本机联动接口" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock Text="本机联动接口" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                 <Border x:Name="LocalApiStatusBadge"
                                                         Background="#243AD29F"
-                                                        CornerRadius="6"
+                                                        CornerRadius="{StaticResource TaoRadius6}"
                                                         Padding="7,2"
                                                         Margin="8,0,0,0"
                                                         VerticalAlignment="Center">
-                                                    <TextBlock x:Name="LocalApiStatusBadgeText" Text="已就绪" FontSize="10.5" Foreground="#3AD29F" Typography.NumeralAlignment="Tabular" />
+                                                    <TextBlock x:Name="LocalApiStatusBadgeText" Text="已就绪" FontSize="{StaticResource TaoTypeMicro}" Foreground="{DynamicResource TaoSuccessBrush}" Typography.NumeralAlignment="Tabular" />
                                                 </Border>
                                             </StackPanel>
                                             <CheckBox x:Name="ChkLocalApiEnabled"
@@ -746,113 +619,244 @@
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
                                             <Border Grid.Column="0"
-                                                    Background="#12FFFFFF"
-                                                    BorderBrush="#1EFFFFFF"
+                                                    Background="{DynamicResource TaoGlassSubtleFillBrush}"
+                                                    BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}"
                                                     BorderThickness="1"
-                                                    CornerRadius="8"
+                                                    CornerRadius="{StaticResource TaoRadius8}"
                                                     Padding="10,6"
                                                     Margin="0,0,10,0"
                                                     VerticalAlignment="Center">
                                                 <TextBlock x:Name="TxtLocalApiAddress"
                                                            Text="http://127.0.0.1:29760/api/v1"
                                                            FontFamily="{StaticResource TaoMonoFontFamily}"
-                                                           FontSize="11.5"
-                                                           Foreground="#CCFFFFFF"
+                                                           FontSize="{StaticResource TaoTypeCaption}"
+                                                           Foreground="{StaticResource TaoTextStrongBrush}"
                                                            TextTrimming="CharacterEllipsis"
                                                            VerticalAlignment="Center" />
                                             </Border>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Button x:Name="BtnCopyApiAddr" Content="复制地址" Style="{StaticResource TaoGlassButtonStyle}" Padding="11,5" MinHeight="28" FontSize="11.5" Margin="0,0,8,0" Click="CopyLocalApiAddr_Click" />
-                                                <Button x:Name="BtnCopyApiToken" Content="复制令牌" Style="{StaticResource TaoGlassButtonStyle}" Padding="11,5" MinHeight="28" FontSize="11.5" Margin="0,0,8,0" Click="CopyLocalApiToken_Click" />
-                                                <Button x:Name="BtnRotateApiToken" Content="重置" Style="{StaticResource TaoGlassButtonStyle}" Padding="11,5" MinHeight="28" FontSize="11.5" ToolTip="重新生成访问令牌" Click="RotateLocalApiToken_Click" />
+                                                <Button x:Name="BtnCopyApiAddr" Content="复制地址" Style="{StaticResource TaoGlassButtonStyle}" Padding="11,5" MinHeight="28" FontSize="{StaticResource TaoTypeCaption}" Margin="0,0,8,0" Click="CopyLocalApiAddr_Click" />
+                                                <Button x:Name="BtnCopyApiToken" Content="复制令牌" Style="{StaticResource TaoGlassButtonStyle}" Padding="11,5" MinHeight="28" FontSize="{StaticResource TaoTypeCaption}" Margin="0,0,8,0" Click="CopyLocalApiToken_Click" />
+                                                <Button x:Name="BtnRotateApiToken" Content="重置" Style="{StaticResource TaoGlassButtonStyle}" Padding="11,5" MinHeight="28" FontSize="{StaticResource TaoTypeCaption}" ToolTip="重新生成访问令牌" Click="RotateLocalApiToken_Click"  AutomationProperties.Name="重新生成访问令牌"/>
                                             </StackPanel>
                                         </Grid>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
 
+
+                            <!-- ==================== TAB 4C: CONNECTIONS & SYNC ==================== -->
+                            <StackPanel x:Name="TabConnections" Visibility="Collapsed">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,20">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,2,0,4">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button x:Name="BtnAiQuotaRefreshNow" Content="立即刷新" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="{StaticResource TaoTypeCaption}" Margin="0,0,8,0" Click="AiQuotaRefreshNow_Click" />
+                                                <CheckBox x:Name="ChkAiQuotaEnabled" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveAiQuotaToggle_Click" />
+                                            </StackPanel>
+                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="AI 订阅额度" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" />
+                                                <TextBlock Text="自动发现本机 Claude / Codex / Copilot / OpenCode 凭证，API Key 仅在本机加密保存" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                            </StackPanel>
+                                        </DockPanel>
+
+                                        <DockPanel Margin="0,10,0,6">
+                                            <CheckBox x:Name="ChkAiQuotaTopBar" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveAiQuotaTopBarMirror_Click" />
+                                            <TextBlock Text="在顶部状态栏显示 AI 额度组件" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                        </DockPanel>
+
+                                        <Grid Margin="0,6,0,10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="130" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="14" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="显示模式" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                            <ComboBox x:Name="CmbAiQuotaDisplayMode" Grid.Column="1" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbAiQuotaOptions_SelectionChanged">
+                                                <ComboBoxItem Content="显示剩余额度 (%)" Tag="Remaining" />
+                                                <ComboBoxItem Content="显示已用额度 (%)" Tag="Used" />
+                                            </ComboBox>
+                                            <TextBlock Grid.Column="3" Text="轮询周期" Foreground="{StaticResource TaoTextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <ComboBox x:Name="CmbAiQuotaPollInterval" Grid.Column="4" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbAiQuotaOptions_SelectionChanged">
+                                                <ComboBoxItem Content="3 分钟" Tag="180" />
+                                                <ComboBoxItem Content="5 分钟（推荐）" Tag="300" />
+                                                <ComboBoxItem Content="10 分钟" Tag="600" />
+                                            </ComboBox>
+                                        </Grid>
+
+                                        <StackPanel x:Name="AiQuotaProvidersPanel" />
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- QuickNotes GitHub Private Repo Sync -->
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,2,0,4" ToolTip="默认走本机网络，不通时自动测速切换至最低延迟通道">
+                                            <CheckBox x:Name="ChkNotesSyncEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveNotesSyncToggle_Click" />
+                                            <TextBlock Text="便签 · GitHub 私有仓库同步" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                        </DockPanel>
+
+                                        <StackPanel x:Name="PanelNotesSyncBody" Margin="0,8,0,0">
+                                            <WrapPanel Margin="0,0,0,10">
+                                                <Button Style="{StaticResource TaoGlassButtonStyle}" Padding="11,5" Margin="0,0,8,4" Click="NotesOpenCreateRepo_Click" ToolTip="打开 GitHub 新建私有仓库页" AutomationProperties.Name="打开 GitHub 新建私有仓库页">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <controls:MorphIcon IconName="ExternalLink" IconSize="12.5" Foreground="{DynamicResource TaoAccentBrush}" Margin="0,0,6,0" />
+                                                        <TextBlock Text="创建私有仓库" FontSize="{StaticResource TaoTypeBody}" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button Style="{StaticResource TaoGlassButtonStyle}" Padding="11,5" Margin="0,0,8,4" Click="NotesOpenCreateToken_Click" ToolTip="建议仅授予目标仓库 Contents 读写权限" AutomationProperties.Name="建议仅授予目标仓库 Contents 读写权限">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <controls:MorphIcon IconName="Key" IconSize="12.5" Foreground="{DynamicResource TaoAccentBrush}" Margin="0,0,6,0" />
+                                                        <TextBlock Text="创建访问令牌 ↗" FontSize="{StaticResource TaoTypeBody}" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </WrapPanel>
+
+                                            <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="0,0,0,12" />
+
+                                            <DockPanel Margin="0,0,0,8">
+                                                <TextBlock Text="私有仓库" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                <TextBox x:Name="TxtNotesRepo" Style="{StaticResource TaoGlassTextBoxStyle}" ToolTip="格式：owner/repo（修改后自动保存）" LostKeyboardFocus="NotesConfigField_AutoSave" KeyDown="NotesConfigField_KeyDown" />
+                                            </DockPanel>
+
+                                            <Grid Margin="0,0,0,10">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="130" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="14" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="分支 / 路径" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                <TextBox x:Name="TxtNotesBranch" Grid.Column="1" Style="{StaticResource TaoGlassTextBoxStyle}" Text="main" ToolTip="分支名（默认 main，修改后自动保存）" LostKeyboardFocus="NotesConfigField_AutoSave" KeyDown="NotesConfigField_KeyDown" />
+                                                <TextBlock Grid.Column="3" Text="路径" Foreground="{StaticResource TaoTextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                <TextBox x:Name="TxtNotesFilePath" Grid.Column="4" Style="{StaticResource TaoGlassTextBoxStyle}" Text="taoview-notes.json" ToolTip="仓库内 JSON 文件路径（修改后自动保存）" LostKeyboardFocus="NotesConfigField_AutoSave" KeyDown="NotesConfigField_KeyDown" />
+                                            </Grid>
+
+                                            <DockPanel Margin="0,0,0,6">
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+                                                    <Button x:Name="BtnSaveNotesToken" Content="保存密钥" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="11,5" Click="SaveNotesToken_Click" />
+                                                    <Button x:Name="BtnClearNotesToken" Content="清除" Style="{StaticResource TaoGlassButtonStyle}" Padding="9,5" Margin="6,0,0,0" Click="ClearNotesToken_Click" />
+                                                </StackPanel>
+                                                <TextBlock Text="访问密钥" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                <PasswordBox x:Name="PwdNotesToken"
+                                                             Style="{StaticResource TaoGlassPasswordBoxStyle}"
+                                                             ToolTip="本机加密保存，不明文存储" />
+                                            </DockPanel>
+                                            <TextBlock x:Name="LblNotesTokenStatus" Text="未配置密钥" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" Margin="130,0,0,10" />
+
+                                            <DockPanel Margin="0,2,0,10">
+                                                <CheckBox x:Name="ChkNotesAutoSync" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveNotesSyncToggle_Click" />
+                                                <TextBlock Text="编辑后自动同步" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                            </DockPanel>
+
+                                            <DockPanel Margin="0,0,0,8">
+                                                <TextBlock Text="同步通道" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                <ComboBox x:Name="CmbNotesSyncRoute" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbNotesSyncRoute_SelectionChanged">
+                                                    <ComboBoxItem Content="自动择优（推荐）" Tag="auto" />
+                                                    <ComboBoxItem Content="系统默认网络" Tag="default" />
+                                                    <ComboBoxItem Content="本机代理" Tag="local-proxy" />
+                                                    <ComboBoxItem Content="加密 DNS 直连" Tag="doh-resolve" />
+                                                    <ComboBoxItem Content="多节点自动测速" Tag="official-edge-race" />
+                                                    <ComboBoxItem Content="自定义镜像地址" Tag="custom-proxy" />
+                                                </ComboBox>
+                                            </DockPanel>
+
+                                            <DockPanel x:Name="PanelNotesCustomProxy" Margin="0,0,0,12" Visibility="Collapsed">
+                                                <Button x:Name="BtnSaveNotesProxy" DockPanel.Dock="Right" Content="确认镜像" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="11,5" Margin="8,0,0,0" Click="SaveNotesSyncConfig_Click" />
+                                                <TextBlock Text="镜像地址" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                <TextBox x:Name="TxtNotesCustomProxy" Style="{StaticResource TaoGlassTextBoxStyle}" ToolTip="仅填写个人可信 HTTPS 镜像地址，点击“确认镜像”后生效" />
+                                            </DockPanel>
+
+                                            <WrapPanel Margin="0,2,0,10">
+                                                <Button x:Name="BtnNotesTestProbe" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,6" Margin="0,0,8,4" Click="NotesTestAndProbe_Click">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <controls:MorphIcon IconName="Gauge" IconSize="13" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,0,6,0" />
+                                                        <TextBlock Text="测速连接" FontSize="{StaticResource TaoTypeBody}" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button x:Name="BtnNotesSyncNow" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="14,6" Margin="0,0,0,4" Click="NotesSyncNow_Click">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <controls:MorphIcon x:Name="NotesSyncSpinIcon" IconName="RefreshCw" IconSize="13" Foreground="{StaticResource TaoTextPrimaryBrush}" Margin="0,0,6,0" />
+                                                        <TextBlock Text="立即同步" FontSize="{StaticResource TaoTypeBody}" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </WrapPanel>
+
+                                            <Border x:Name="NotesSyncStatusBanner"
+                                                    Visibility="Collapsed"
+                                                    Background="{DynamicResource TaoGlassControlFillBrush}"
+                                                    BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}"
+                                                    BorderThickness="1"
+                                                    CornerRadius="{StaticResource TaoRadius8}"
+                                                    Padding="12,8"
+                                                    Margin="0,0,0,8">
+                                                <TextBlock x:Name="TxtNotesSyncStatus"
+                                                           Text=""
+                                                           FontSize="{StaticResource TaoTypeCaption}"
+                                                           Foreground="{StaticResource TaoTextSecondaryBrush}"
+                                                           TextWrapping="Wrap" />
+                                            </Border>
+
+                                            <StackPanel x:Name="NotesRouteProbesPanel" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
                             <!-- ==================== TAB 5: DESKTOP OPEN MICRO-GRID & FILECARDS ==================== -->
                             <StackPanel x:Name="TabDesktopZones" Visibility="Collapsed">
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,20">
                                     <StackPanel>
-                                        <DockPanel Margin="0,4"><CheckBox x:Name="ChkZonesEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveZones_Click" /><TextBlock Text="启用桌面图标网格" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
+                                        <DockPanel Margin="0,4"><CheckBox x:Name="ChkZonesEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveZones_Click" /><TextBlock Text="启用桌面图标网格" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
                                         <StackPanel x:Name="PanelZonesOptions">
-                                            <Border Height="1" Background="#16FFFFFF" Margin="0,10" />
+                                            <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="0,10" />
                                             <DockPanel Margin="0,6" ToolTip="退出或异常时自动恢复系统原生图标">
                                                 <CheckBox x:Name="ChkHideNativeIcons" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="ChkHideNativeIcons_Click" />
-                                                <TextBlock Text="隐藏原生桌面图标" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock Text="隐藏原生桌面图标" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                             </DockPanel>
-                                            <DockPanel Margin="0,8"><CheckBox x:Name="ChkZonesLocked" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveZones_Click" /><TextBlock Text="锁定图标位置" Foreground="#FFFFFFFF" VerticalAlignment="Center" /></DockPanel>
+                                            <DockPanel Margin="0,8"><CheckBox x:Name="ChkZonesLocked" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveZones_Click" /><TextBlock Text="锁定图标位置" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" /></DockPanel>
                                             <DockPanel Margin="0,8">
-                                                <TextBlock x:Name="LblZoneIconSize" DockPanel.Dock="Right" Text="48 px" Width="46" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                                                <TextBlock Text="图标尺寸" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="LblZoneIconSize" DockPanel.Dock="Right" Text="48 px" Width="46" TextAlignment="Right" Style="{StaticResource TaoTextNumericStyle}" FontSize="{StaticResource TaoTypeBody}" VerticalAlignment="Center" />
+                                                <TextBlock Text="图标尺寸" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                 <Slider x:Name="SldZoneIconSize" Minimum="36" Maximum="56" IsSnapToTickEnabled="True" TickFrequency="2" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldZoneIconSize_ValueChanged" />
                                             </DockPanel>
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
 
-                                <Border x:Name="PanelZonesCardsCard" Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
+                                <Border x:Name="PanelZonesCardsCard" Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16">
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,10" ToolTip="超过 35 个文件自动收纳，也可按需新建自定义收纳卡">
-                                            <Button DockPanel.Dock="Right" Content="+ 新建收纳卡" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" FontSize="12" Click="AddFileCard_Click" />
-                                            <TextBlock Text="自定义收纳卡" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <Button DockPanel.Dock="Right" Content="+ 新建收纳卡" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" FontSize="{StaticResource TaoTypeBody}" Click="AddFileCard_Click" />
+                                            <TextBlock Text="自定义收纳卡" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <StackPanel x:Name="ZonesListPanel" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
 
-                            <!-- ==================== TAB 6: GENIE ==================== -->
-                            <StackPanel x:Name="TabGenie" Visibility="Collapsed">
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
-                                    <StackPanel>
-                                        <DockPanel Margin="0,4" ToolTip="窗口最小化与还原动画">
-                                            <CheckBox x:Name="ChkGenieEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveGenie_Click" />
-                                            <TextBlock Text="启用窗口收放动画" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                        </DockPanel>
-                                        <StackPanel x:Name="PanelGenieOptions">
-                                            <Border Height="1" Background="#16FFFFFF" Margin="0,12" />
-                                            <DockPanel Margin="0,8">
-                                                <TextBlock x:Name="LblGenieMinMs" DockPanel.Dock="Right" Text="450 ms" Width="56" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                                                <TextBlock Text="最小化时长" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                                <Slider x:Name="SldGenieMinMs" Minimum="240" Maximum="720" IsSnapToTickEnabled="True" TickFrequency="10" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldGenie_ValueChanged" />
-                                            </DockPanel>
-                                            <DockPanel Margin="0,8">
-                                                <TextBlock x:Name="LblGenieRestoreMs" DockPanel.Dock="Right" Text="420 ms" Width="56" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                                                <TextBlock Text="还原时长" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                                <Slider x:Name="SldGenieRestoreMs" Minimum="240" Maximum="720" IsSnapToTickEnabled="True" TickFrequency="10" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldGenie_ValueChanged" />
-                                            </DockPanel>
-                                            <DockPanel Margin="0,8">
-                                                <TextBlock x:Name="LblGenieMesh" DockPanel.Dock="Right" Text="16 × 24" Width="56" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                                                <TextBlock Text="网格密度" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                                <Slider x:Name="SldGenieRows" Minimum="12" Maximum="36" IsSnapToTickEnabled="True" TickFrequency="4" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldGenie_ValueChanged" />
-                                            </DockPanel>
-                                        </StackPanel>
-                                    </StackPanel>
-                                </Border>
-                            </StackPanel>
-
                             <!-- ==================== TAB 7: WALLPAPER ==================== -->
                             <StackPanel x:Name="TabWallpaper" Visibility="Collapsed">
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,20">
                                     <StackPanel>
                                         <DockPanel Margin="0,4" ToolTip="OLED 动态丝带 / WebGL 流体桌面壁纸，锁屏与全屏时自动暂停">
                                             <CheckBox x:Name="ChkWallpaperEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="ChkWallpaperEnabled_Click" />
-                                            <TextBlock Text="启用动态壁纸" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                            <TextBlock Text="启用动态壁纸" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <StackPanel x:Name="PanelWallpaperOptions">
-                                            <Border Height="1" Background="#16FFFFFF" Margin="0,12" />
+                                            <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="0,12" />
                                             <StackPanel x:Name="PanelWallpaperFluidOnly">
                                                 <DockPanel Margin="0,8">
-                                                    <TextBlock Text="壁纸样式" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                    <TextBlock Text="壁纸样式" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                     <ComboBox x:Name="CmbWallpaperPreset" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbWallpaperPreset_SelectionChanged">
                                                         <ComboBoxItem Content="Orbit Wave · OLED 动态丝带" Tag="orbit-wave" />
                                                         <ComboBoxItem Content="流体极光 · WebGL 流体" Tag="webgl-fluid" />
                                                     </ComboBox>
                                                 </DockPanel>
                                                 <DockPanel Margin="0,8" ToolTip="与 TaoView 全局主题及流光球色板实时同步">
-                                                    <TextBlock Text="色彩主题" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                    <TextBlock Text="色彩主题" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                     <ComboBox x:Name="CmbWallpaperPalette" Style="{StaticResource TaoGlassComboBoxStyle}" SelectionChanged="CmbWallpaperPalette_SelectionChanged">
                                                         <ComboBoxItem Content="极光蓝青 (Aurora)" Tag="aurora" />
                                                         <ComboBoxItem Content="深空星云 (Nebula)" Tag="nebula" />
@@ -863,37 +867,37 @@
                                                 </DockPanel>
                                                 <DockPanel Margin="0,8" ToolTip="开启后鼠标移动会对丝带或流体产生引力扰动（默认关闭）">
                                                     <CheckBox x:Name="ChkWpMouse" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveWallpaper_Click" />
-                                                    <TextBlock Text="鼠标引力扰动" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                    <TextBlock Text="鼠标引力扰动" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                 </DockPanel>
                                                 <DockPanel Margin="0,8">
-                                                    <TextBlock x:Name="LblWpSpeed" DockPanel.Dock="Right" Text="1.0x" Width="48" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                                                    <TextBlock Text="动画速度" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                    <TextBlock x:Name="LblWpSpeed" DockPanel.Dock="Right" Text="1.0x" Width="48" TextAlignment="Right" Style="{StaticResource TaoTextNumericStyle}" FontSize="{StaticResource TaoTypeBody}" VerticalAlignment="Center" />
+                                                    <TextBlock Text="动画速度" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                     <Slider x:Name="SldWpSpeed" Minimum="0.10" Maximum="2.50" TickFrequency="0.10" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldWallpaper_ValueChanged" />
                                                 </DockPanel>
                                                 <DockPanel Margin="0,8">
-                                                    <TextBlock x:Name="LblWpRenderScale" DockPanel.Dock="Right" Text="1.00x" Width="48" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                                                    <TextBlock Text="渲染倍率" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                    <TextBlock x:Name="LblWpRenderScale" DockPanel.Dock="Right" Text="1.00x" Width="48" TextAlignment="Right" Style="{StaticResource TaoTextNumericStyle}" FontSize="{StaticResource TaoTypeBody}" VerticalAlignment="Center" />
+                                                    <TextBlock Text="渲染倍率" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                     <Slider x:Name="SldWpRenderScale" Minimum="0.50" Maximum="1.00" IsSnapToTickEnabled="True" TickFrequency="0.10" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldWallpaper_ValueChanged" />
                                                 </DockPanel>
                                             </StackPanel>
                                             <DockPanel Margin="0,8">
-                                                <TextBlock x:Name="LblWpBrightness" DockPanel.Dock="Right" Text="100%" Width="48" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                                                <TextBlock Text="壁纸亮度" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="LblWpBrightness" DockPanel.Dock="Right" Text="100%" Width="48" TextAlignment="Right" Style="{StaticResource TaoTextNumericStyle}" FontSize="{StaticResource TaoTypeBody}" VerticalAlignment="Center" />
+                                                <TextBlock Text="壁纸亮度" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                 <Slider x:Name="SldWpBrightness" Minimum="0.30" Maximum="1.30" TickFrequency="0.05" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldWallpaper_ValueChanged" />
                                             </DockPanel>
                                             <DockPanel Margin="0,8">
-                                                <TextBlock x:Name="LblWpFps" DockPanel.Dock="Right" Text="60 FPS" Width="54" TextAlignment="Right" Foreground="#B3FFFFFF" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
-                                                <TextBlock Text="帧率上限" Width="130" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="LblWpFps" DockPanel.Dock="Right" Text="60 FPS" Width="54" TextAlignment="Right" Style="{StaticResource TaoTextNumericStyle}" FontSize="{StaticResource TaoTypeBody}" VerticalAlignment="Center" />
+                                                <TextBlock Text="帧率上限" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
                                                 <Slider x:Name="SldWpFps" Minimum="24" Maximum="120" IsSnapToTickEnabled="True" TickFrequency="6" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldWallpaper_ValueChanged" />
                                             </DockPanel>
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
 
-                                <Border x:Name="PanelWallpaperMediaCard" Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
+                                <Border x:Name="PanelWallpaperMediaCard" Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16">
                                     <StackPanel>
-                                        <TextBlock Text="本地壁纸" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" Margin="0,0,0,8" ToolTip="支持 MP4 / WebM / 图片" />
-                                        <TextBlock x:Name="LblCustomMediaPath" Text="内置壁纸: Orbit Wave (OLED 动态丝带)" FontSize="12" Foreground="#73FFFFFF" TextTrimming="CharacterEllipsis" Margin="0,0,0,10" />
+                                        <TextBlock Text="本地壁纸" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" Margin="0,0,0,8" ToolTip="支持 MP4 / WebM / 图片" />
+                                        <TextBlock x:Name="LblCustomMediaPath" Text="内置壁纸: Orbit Wave (OLED 动态丝带)" FontSize="{StaticResource TaoTypeBody}" Foreground="{StaticResource TaoTextMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,0,10" />
                                         <StackPanel Orientation="Horizontal">
                                             <Button Content="选择本地文件..." Style="{StaticResource TaoGlassButtonStyle}" Click="PickWallpaperMedia_Click" />
                                             <Button x:Name="BtnUseWebGlFluid" Content="切回内置壁纸" Style="{StaticResource TaoGlassButtonStyle}" Margin="10,0,0,0" Click="UseWebGlFluid_Click" />
@@ -902,117 +906,52 @@
                                 </Border>
 
                                 <!-- 3D Parallax Wallpaper Library: generated wallpapers management & switching -->
-                                <Border x:Name="PanelParallaxLibrary" Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,18,0,20" Visibility="Collapsed">
+                                <Border x:Name="PanelParallaxLibrary" Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,18,0,20" Visibility="Collapsed">
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,10">
-                                            <TextBlock Text="3D 视差壁纸库" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                            <TextBlock x:Name="LblParallaxCount" DockPanel.Dock="Right" Text="" FontSize="11.5" Foreground="#80FFFFFF" VerticalAlignment="Center" Margin="12,0,0,0" />
+                                            <TextBlock Text="3D 视差壁纸库" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="LblParallaxCount" DockPanel.Dock="Right" Text="" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" VerticalAlignment="Center" Margin="12,0,0,0" />
                                         </DockPanel>
-                                        <TextBlock Text="由魔法面板生成的分层视差壁纸。点击应用，悬停可删除。" FontSize="11.5" Foreground="#80FFFFFF" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                        <TextBlock Text="由魔法面板生成的分层视差壁纸。点击应用，悬停可删除。" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,10" />
                                         <WrapPanel x:Name="ParallaxGalleryHost" />
                                         <StackPanel x:Name="ParallaxAdjustHost" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
 
-                            <!-- ==================== TAB 8: HOTKEYS ==================== -->
-                            <StackPanel x:Name="TabHotkeys" Visibility="Collapsed">
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,16" ToolTip="全局系统快捷键，退出自动释放">
-                                    <DockPanel>
-                                        <Button x:Name="BtnResetHotkeys"
-                                                DockPanel.Dock="Right"
-                                                Content="恢复默认"
-                                                Style="{StaticResource TaoGlassButtonStyle}"
-                                                Padding="12,6"
-                                                FontSize="12"
-                                                VerticalAlignment="Center"
-                                                Click="ResetHotkeys_Click" />
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
-                                            <TextBlock Text="全局快捷键" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                            <TextBlock Text="点击按键录制 · Esc 取消" FontSize="11.5" Foreground="#73FFFFFF" Margin="10,0,0,0" VerticalAlignment="Center" />
+                            <!-- ==================== TAB 6: GENIE ==================== -->
+                            <StackPanel x:Name="TabGenie" Visibility="Collapsed">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,4" ToolTip="窗口最小化与还原动画">
+                                            <CheckBox x:Name="ChkGenieEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="SaveGenie_Click" />
+                                            <TextBlock Text="启用窗口收放动画" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                        <StackPanel x:Name="PanelGenieOptions">
+                                            <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="0,12" />
+                                            <DockPanel Margin="0,8">
+                                                <TextBlock x:Name="LblGenieMinMs" DockPanel.Dock="Right" Text="450 ms" Width="56" TextAlignment="Right" Style="{StaticResource TaoTextNumericStyle}" FontSize="{StaticResource TaoTypeBody}" VerticalAlignment="Center" />
+                                                <TextBlock Text="最小化时长" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                <Slider x:Name="SldGenieMinMs" Minimum="240" Maximum="720" IsSnapToTickEnabled="True" TickFrequency="10" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldGenie_ValueChanged" />
+                                            </DockPanel>
+                                            <DockPanel Margin="0,8">
+                                                <TextBlock x:Name="LblGenieRestoreMs" DockPanel.Dock="Right" Text="420 ms" Width="56" TextAlignment="Right" Style="{StaticResource TaoTextNumericStyle}" FontSize="{StaticResource TaoTypeBody}" VerticalAlignment="Center" />
+                                                <TextBlock Text="还原时长" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                <Slider x:Name="SldGenieRestoreMs" Minimum="240" Maximum="720" IsSnapToTickEnabled="True" TickFrequency="10" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldGenie_ValueChanged" />
+                                            </DockPanel>
+                                            <DockPanel Margin="0,8">
+                                                <TextBlock x:Name="LblGenieMesh" DockPanel.Dock="Right" Text="16 × 24" Width="56" TextAlignment="Right" Style="{StaticResource TaoTextNumericStyle}" FontSize="{StaticResource TaoTypeBody}" VerticalAlignment="Center" />
+                                                <TextBlock Text="网格密度" Width="130" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                <Slider x:Name="SldGenieRows" Minimum="12" Maximum="36" IsSnapToTickEnabled="True" TickFrequency="4" Style="{StaticResource TaoGlassSliderStyle}" ValueChanged="SldGenie_ValueChanged" />
+                                            </DockPanel>
                                         </StackPanel>
-                                    </DockPanel>
-                                </Border>
-
-                                <Border x:Name="HotkeyFeedbackBanner"
-                                        Visibility="Collapsed"
-                                        Background="#1F3D7FFF"
-                                        BorderBrush="#663D7FFF"
-                                        BorderThickness="1"
-                                        CornerRadius="8"
-                                        Padding="14,10"
-                                        Margin="0,0,0,14">
-                                    <TextBlock x:Name="HotkeyFeedbackText"
-                                               FontSize="12"
-                                               Foreground="#FFFFFFFF"
-                                               TextWrapping="Wrap" />
-                                </Border>
-
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
-                                    <StackPanel>
-                                        <TextBlock Text="快捷键列表" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" Margin="0,0,0,12" />
-                                        <StackPanel x:Name="HotkeysListPanel" />
-                                    </StackPanel>
-                                </Border>
-                            </StackPanel>
-
-                            <!-- ==================== TAB 8B: EXTENSIONS & ICON PACKS ==================== -->
-                            <StackPanel x:Name="TabExtensions" Visibility="Collapsed">
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,16">
-                                    <StackPanel>
-                                        <DockPanel Margin="0,0,0,8">
-                                            <Button DockPanel.Dock="Right" Content="加速通道设置" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="11.5" Click="OpenNotesRouteSettings_Click" />
-                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                                                <TextBlock Text="扩展中心（按需下载 · 本地直装）" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
-                                                <TextBlock Text="图标包与原生扩展工具默认不随安装包携带，启用时从 ra1nzzz/TaoView-RC 或已标注的开源上游仓库（如 Ray-lea/Argus）校验下载，全程复用便签 GitHub 加速通道" FontSize="11.5" Foreground="#8CFFFFFF" TextWrapping="Wrap" Margin="0,3,0,0" />
-                                            </StackPanel>
-                                        </DockPanel>
-                                        <TextBlock x:Name="LblExtensionsRouteInfo" Text="当前加速策略：自动择优（默认优先）" FontSize="11.5" Foreground="#B3FFFFFF" Margin="0,2,0,10" />
-                                        <WrapPanel Margin="0,0,0,6">
-                                            <Button x:Name="BtnRefreshExtensionsCatalog" Content="刷新目录" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" FontSize="12" Margin="0,0,8,4" Click="RefreshExtensionsCatalog_Click" />
-                                            <Button x:Name="BtnInstallLocalExtension" Content="本地安装扩展…" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" FontSize="12" Margin="0,0,8,4" Click="InstallLocalExtension_Click" />
-                                            <Button Content="打开扩展目录" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" FontSize="12" Margin="0,0,0,4" Click="OpenExtensionsFolder_Click" />
-                                        </WrapPanel>
-                                        <ProgressBar x:Name="ExtensionsProgressBar" Height="5" Minimum="0" Maximum="100" Value="0" Visibility="Collapsed"
-                                                     Foreground="{DynamicResource TaoAccentBrush}" Background="#20FFFFFF" BorderThickness="0" Margin="0,6,0,6" />
-                                        <Border x:Name="ExtensionsStatusBanner" Visibility="Collapsed" Background="#14FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1" CornerRadius="8" Padding="11,8" Margin="0,4,0,0">
-                                            <TextBlock x:Name="TxtExtensionsStatus" Text="" FontSize="11.5" Foreground="#CCFFFFFF" TextWrapping="Wrap" />
-                                        </Border>
-                                    </StackPanel>
-                                </Border>
-
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,16">
-                                    <StackPanel>
-                                        <DockPanel Margin="0,0,0,10">
-                                            <CheckBox x:Name="ChkExtensionsIconPackEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="ExtensionsIconPackToggle_Click" />
-                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                                                <TextBlock Text="图标包（Icon Packs）" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
-                                                <TextBlock Text="统一替换 Dock 栏、桌面图标与系统入口图标，支持实时切换无需重启" FontSize="11.5" Foreground="#8CFFFFFF" Margin="0,2,0,0" />
-                                            </StackPanel>
-                                        </DockPanel>
-                                        <StackPanel x:Name="IconPacksListPanel" />
-                                    </StackPanel>
-                                </Border>
-
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
-                                    <StackPanel>
-                                        <DockPanel Margin="0,0,0,10">
-                                            <Border DockPanel.Dock="Right" Background="#16FFFFFF" CornerRadius="6" Padding="8,2.5" VerticalAlignment="Center">
-                                                <TextBlock Text="能力扩展架构" FontSize="10.5" Foreground="#B3FFFFFF" />
-                                            </Border>
-                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                                                <TextBlock Text="原生扩展工具（Native Tools）" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
-                                                <TextBlock Text="支持按需下载或本地安装独立原生工具（如 Rust 文件管理器、任务管理器等），启用后自动接管对应入口" FontSize="11.5" Foreground="#8CFFFFFF" TextWrapping="Wrap" Margin="0,2,0,0" />
-                                            </StackPanel>
-                                        </DockPanel>
-                                        <StackPanel x:Name="NativeToolsListPanel" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
 
                             <!-- ==================== TAB 9: ABOUT ==================== -->
                             <StackPanel x:Name="TabAbout" Visibility="Collapsed">
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="20,18" Margin="0,0,0,20">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="20,18" Margin="0,0,0,20">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
@@ -1026,128 +965,247 @@
                                                RenderOptions.BitmapScalingMode="HighQuality" />
 
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                            <TextBlock Text="TAOVIEW" FontSize="22" FontWeight="Bold" Foreground="#FFFFFFFF" />
-                                            <TextBlock x:Name="AboutVersionText" Text="版本 2.4.18" FontSize="12.5" Foreground="#B3FFFFFF" Margin="0,4,0,0" />
+                                            <TextBlock Text="TAOVIEW" Style="{StaticResource TaoTextHeadlineStyle}" />
+                                            <TextBlock x:Name="AboutVersionText" Text="版本 2.6.1" FontSize="{StaticResource TaoTypeBody}" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,4,0,0" />
                                             <TextBlock Text="原生 Windows 11 轻量桌面套件"
-                                                       FontSize="12" Foreground="#73FFFFFF" Margin="0,6,0,0" />
+                                                       FontSize="{StaticResource TaoTypeBody}" Foreground="{StaticResource TaoTextMutedBrush}" Margin="0,6,0,0" />
                                         </StackPanel>
 
                                         <StackPanel Grid.Column="2" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="14,0,0,0">
                                             <controls:FluidOrbControl x:Name="AboutFluidOrb" Width="68" Height="68" IsAnimating="False" Cursor="Hand" MouseLeftButtonUp="AboutFluidOrb_Click" ToolTip="点击随机切换 Orbit Wave 动态壁纸与随机配色" />
-                                            <TextBlock Text="流光球" FontSize="10.5" Foreground="#73FFFFFF" HorizontalAlignment="Center" Margin="0,6,0,0" />
+                                            <TextBlock Text="流光球" FontSize="{StaticResource TaoTypeMicro}" Foreground="{StaticResource TaoTextMutedBrush}" HorizontalAlignment="Center" Margin="0,6,0,0" />
                                         </StackPanel>
                                     </Grid>
                                 </Border>
 
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,20">
                                     <DockPanel>
                                         <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" HorizontalAlignment="Right">
                                             <Button x:Name="BtnAuthorGitHub"
                                                     Style="{StaticResource TaoGlassButtonStyle}"
-                                                    Padding="11,5" FontSize="12" Margin="0,2,8,2"
+                                                    Padding="11,5" FontSize="{StaticResource TaoTypeBody}" Margin="0,2,8,2"
                                                     ToolTip="https://github.com/ra1nzzz"
-                                                    Click="AuthorGitHub_Click">
+                                                    Click="AuthorGitHub_Click" AutomationProperties.Name="https://github.com/ra1nzzz">
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <controls:MorphIcon IconName="ExternalLink" IconSize="12" Foreground="#CCFFFFFF" Margin="0,0,6,0" />
+                                                    <controls:MorphIcon IconName="ExternalLink" IconSize="12" Foreground="{StaticResource TaoTextStrongBrush}" Margin="0,0,6,0" />
                                                     <TextBlock Text="GitHub" VerticalAlignment="Center" />
                                                 </StackPanel>
                                             </Button>
                                             <Button x:Name="BtnAuthorX"
                                                     Style="{StaticResource TaoGlassButtonStyle}"
-                                                    Padding="11,5" FontSize="12" Margin="0,2,8,2"
+                                                    Padding="11,5" FontSize="{StaticResource TaoTypeBody}" Margin="0,2,8,2"
                                                     ToolTip="https://x.com/yitaoreal"
-                                                    Click="AuthorX_Click">
+                                                    Click="AuthorX_Click" AutomationProperties.Name="https://x.com/yitaoreal">
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <controls:MorphIcon IconName="ExternalLink" IconSize="12" Foreground="#CCFFFFFF" Margin="0,0,6,0" />
+                                                    <controls:MorphIcon IconName="ExternalLink" IconSize="12" Foreground="{StaticResource TaoTextStrongBrush}" Margin="0,0,6,0" />
                                                     <TextBlock Text="X · @yitaoreal" VerticalAlignment="Center" />
                                                 </StackPanel>
                                             </Button>
                                             <Button x:Name="BtnAuthorWebsite"
                                                     Style="{StaticResource TaoGlassButtonStyle}"
-                                                    Padding="11,5" FontSize="12" Margin="0,2,0,2"
+                                                    Padding="11,5" FontSize="{StaticResource TaoTypeBody}" Margin="0,2,0,2"
                                                     ToolTip="https://ytaiv.com"
-                                                    Click="AuthorWebsite_Click">
+                                                    Click="AuthorWebsite_Click" AutomationProperties.Name="https://ytaiv.com">
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <controls:MorphIcon IconName="Globe" IconSize="12" Foreground="#CCFFFFFF" Margin="0,0,6,0" />
+                                                    <controls:MorphIcon IconName="Globe" IconSize="12" Foreground="{StaticResource TaoTextStrongBrush}" Margin="0,0,6,0" />
                                                     <TextBlock Text="ytaiv.com" VerticalAlignment="Center" />
                                                 </StackPanel>
                                             </Button>
                                         </WrapPanel>
                                         <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
-                                            <TextBlock Text="作者" FontSize="11.5" Foreground="#73FFFFFF" />
-                                            <TextBlock Text="弈韬" FontSize="15" FontWeight="SemiBold" Foreground="#FFFFFFFF" Margin="0,3,0,0" />
+                                            <TextBlock Text="作者" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" />
+                                            <TextBlock Text="弈韬" FontSize="{StaticResource TaoTypeTitle}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" Margin="0,3,0,0" />
                                         </StackPanel>
                                     </DockPanel>
                                 </Border>
 
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16" Margin="0,0,0,20">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,20">
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,8">
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="启动时自动检查" FontSize="12" Foreground="#B3FFFFFF" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                <TextBlock Text="启动时自动检查" FontSize="{StaticResource TaoTypeBody}" Foreground="{StaticResource TaoTextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
                                                 <CheckBox x:Name="ChkAutoCheckUpdates" Style="{StaticResource TaoToggleSwitchStyle}" Click="ChkAutoCheckUpdates_Click" />
                                             </StackPanel>
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="软件更新" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                                <Border x:Name="UpdateStatusBadge" Background="#1FFFFFFF" CornerRadius="6" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center">
-                                                    <TextBlock x:Name="UpdateStatusBadgeText" Text="未检查" FontSize="10.5" Foreground="#B3FFFFFF" />
+                                                <TextBlock Text="软件更新" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                <Border x:Name="UpdateStatusBadge" Background="{DynamicResource TaoGlassHoverBrush}" CornerRadius="{StaticResource TaoRadius6}" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock x:Name="UpdateStatusBadgeText" Text="未检查" FontSize="{StaticResource TaoTypeMicro}" Foreground="{StaticResource TaoTextSecondaryBrush}" />
                                                 </Border>
                                             </StackPanel>
                                         </DockPanel>
-                                        <TextBlock x:Name="LblUpdateStatus" Text="点击检查新版本" FontSize="12.5" Foreground="#CCFFFFFF" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                        <TextBlock x:Name="LblUpdateStatus" Text="点击检查新版本" FontSize="{StaticResource TaoTypeBody}" Foreground="{StaticResource TaoTextStrongBrush}" TextWrapping="Wrap" Margin="0,0,0,10" />
                                         <ProgressBar x:Name="UpdateProgressBar" Height="5" Minimum="0" Maximum="100" Value="0" Visibility="Collapsed"
-                                                     Foreground="{DynamicResource TaoAccentBrush}" Background="#20FFFFFF" BorderThickness="0" Margin="0,0,0,10" />
-                                        <Border x:Name="UpdateNotesBox" Visibility="Collapsed" Background="#0AFFFFFF" BorderBrush="#1AFFFFFF" BorderThickness="1" CornerRadius="8" Padding="10,8" MaxHeight="110" Margin="0,0,0,12">
+                                                     Foreground="{DynamicResource TaoAccentBrush}" Background="{DynamicResource TaoGlassHoverBrush}" BorderThickness="0" Margin="0,0,0,10" />
+                                        <Border x:Name="UpdateNotesBox" Visibility="Collapsed" Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius8}" Padding="10,8" MaxHeight="110" Margin="0,0,0,12">
                                             <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                                <TextBlock x:Name="TxtUpdateNotes" FontSize="11.5" Foreground="#B3FFFFFF" TextWrapping="Wrap" LineHeight="18" />
+                                                <TextBlock x:Name="TxtUpdateNotes" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextSecondaryBrush}" TextWrapping="Wrap" LineHeight="18" />
                                             </ScrollViewer>
                                         </Border>
                                         <WrapPanel>
-                                            <Button x:Name="BtnCheckUpdates" Content="检查更新" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" FontSize="12" Margin="0,0,8,4" Click="CheckUpdates_Click" />
-                                            <Button x:Name="BtnDownloadInstallUpdate" Content="下载并安装" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" FontSize="12" Margin="0,0,8,4" Visibility="Collapsed" Click="DownloadInstallUpdate_Click" />
-                                            <Button x:Name="BtnOpenReleasePage" Content="查看发布页" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" FontSize="12" Margin="0,0,0,4" Click="OpenReleasePage_Click" />
+                                            <Button x:Name="BtnCheckUpdates" Content="检查更新" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" FontSize="{StaticResource TaoTypeBody}" Margin="0,0,8,4" Click="CheckUpdates_Click" />
+                                            <Button x:Name="BtnDownloadInstallUpdate" Content="下载并安装" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" FontSize="{StaticResource TaoTypeBody}" Margin="0,0,8,4" Visibility="Collapsed" Click="DownloadInstallUpdate_Click" />
+                                            <Button x:Name="BtnOpenReleasePage" Content="查看发布页" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" FontSize="{StaticResource TaoTypeBody}" Margin="0,0,0,4" Click="OpenReleasePage_Click" />
                                         </WrapPanel>
                                     </StackPanel>
                                 </Border>
 
-                                <Border Background="#0EFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,16">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16">
                                     <StackPanel>
                                         <DockPanel>
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Button Content="刷新状态" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="11.5" Margin="0,0,8,0" Click="RefreshStatus_Click" />
-                                                <Button x:Name="BtnToggleDiagnostics" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="11.5" Click="ToggleDiagnostics_Click">
+                                                <Button Content="刷新状态" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="{StaticResource TaoTypeCaption}" Margin="0,0,8,0" Click="RefreshStatus_Click" />
+                                                <Button x:Name="BtnToggleDiagnostics" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="{StaticResource TaoTypeCaption}" Click="ToggleDiagnostics_Click">
                                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                         <TextBlock x:Name="DiagnosticsToggleText" Text="展开详情" VerticalAlignment="Center" />
-                                                        <controls:MorphIcon x:Name="DiagnosticsToggleIcon" IconName="ChevronDown" IconSize="12" Foreground="#B3FFFFFF" Margin="5,0,0,0" />
+                                                        <controls:MorphIcon x:Name="DiagnosticsToggleIcon" IconName="ChevronDown" IconSize="12" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="5,0,0,0" />
                                                     </StackPanel>
                                                 </Button>
                                             </StackPanel>
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="实时运行诊断" FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
-                                                <Border Background="#18FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1" CornerRadius="6" Padding="8,2.5" Margin="10,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="实时运行诊断" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                <Border Background="{DynamicResource TaoGlassControlFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius6}" Padding="8,2.5" Margin="10,0,0,0" VerticalAlignment="Center">
                                                     <TextBlock x:Name="DiagnosticsMemorySummaryText"
                                                                Text="内存 -- MB"
                                                                FontFamily="{StaticResource TaoMonoFontFamily}"
-                                                               FontSize="11.5"
-                                                               Foreground="#E6FFFFFF"
-                                                               Typography.NumeralAlignment="Tabular" />
+                                                               FontSize="{StaticResource TaoTypeCaption}"
+                                                               Foreground="{StaticResource TaoTextStrongBrush}"
+                                                               Typography.NumeralAlignment="Tabular" Typography.NumeralStyle="Lining" />
                                                 </Border>
                                             </StackPanel>
                                         </DockPanel>
                                         <StackPanel x:Name="DiagnosticsDetailsHost" Visibility="Collapsed" Margin="0,12,0,0">
-                                            <Border Height="1" Background="#18FFFFFF" Margin="0,0,0,10" />
+                                            <Border Height="1" Background="{StaticResource TaoStrokeDividerBrush}" Margin="0,0,0,10" />
                                             <TextBlock x:Name="DiagnosticsTextBlock"
                                                        FontFamily="{StaticResource TaoMonoFontFamily}"
-                                                       FontSize="12"
-                                                       Foreground="#B3FFFFFF"
+                                                       FontSize="{StaticResource TaoTypeBody}"
+                                                       Foreground="{StaticResource TaoTextSecondaryBrush}"
                                                        TextWrapping="Wrap"
                                                        LineHeight="20" />
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
+
+                            <!-- ==================== TAB 8: HOTKEYS ==================== -->
+                            <StackPanel x:Name="TabHotkeys" Visibility="Collapsed">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,16" ToolTip="全局系统快捷键，退出自动释放">
+                                    <DockPanel>
+                                        <Button x:Name="BtnResetHotkeys"
+                                                DockPanel.Dock="Right"
+                                                Content="恢复默认"
+                                                Style="{StaticResource TaoGlassButtonStyle}"
+                                                Padding="12,6"
+                                                FontSize="{StaticResource TaoTypeBody}"
+                                                VerticalAlignment="Center"
+                                                Click="ResetHotkeys_Click" />
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock Text="全局快捷键" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" VerticalAlignment="Center" />
+                                            <TextBlock Text="点击按键录制 · Esc 取消" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" Margin="10,0,0,0" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+
+                                <Border x:Name="HotkeyFeedbackBanner"
+                                        Visibility="Collapsed"
+                                        Background="#1F3D7FFF"
+                                        BorderBrush="#663D7FFF"
+                                        BorderThickness="1"
+                                        CornerRadius="{StaticResource TaoRadius8}"
+                                        Padding="14,10"
+                                        Margin="0,0,0,14">
+                                    <TextBlock x:Name="HotkeyFeedbackText"
+                                               FontSize="{StaticResource TaoTypeBody}"
+                                               Foreground="{StaticResource TaoTextPrimaryBrush}"
+                                               TextWrapping="Wrap" />
+                                </Border>
+
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16">
+                                    <StackPanel>
+                                        <TextBlock Text="快捷键列表" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" Margin="0,0,0,12" />
+                                        <StackPanel x:Name="HotkeysListPanel" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- ==================== TAB 8B: EXTENSIONS & ICON PACKS ==================== -->
+                            <StackPanel x:Name="TabExtensions" Visibility="Collapsed">
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,16">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,8">
+                                            <Button DockPanel.Dock="Right" Content="加速通道设置" Style="{StaticResource TaoGlassButtonStyle}" Padding="10,4" FontSize="{StaticResource TaoTypeCaption}" Click="OpenNotesRouteSettings_Click" />
+                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="扩展中心（按需下载 · 本地直装）" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" />
+                                                <TextBlock Text="图标包与原生扩展工具默认不随安装包携带，启用时从 ra1nzzz/TaoView-RC 或已标注的开源上游仓库（如 Ray-lea/Argus）校验下载，全程复用便签 GitHub 加速通道" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <TextBlock x:Name="LblExtensionsRouteInfo" Text="当前加速策略：自动择优（默认优先）" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextSecondaryBrush}" Margin="0,2,0,10" />
+                                        <WrapPanel Margin="0,0,0,6">
+                                            <Button x:Name="BtnRefreshExtensionsCatalog" Content="刷新目录" Style="{StaticResource TaoPrimaryButtonStyle}" Padding="12,5" FontSize="{StaticResource TaoTypeBody}" Margin="0,0,8,4" Click="RefreshExtensionsCatalog_Click" />
+                                            <Button x:Name="BtnInstallLocalExtension" Content="本地安装扩展…" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" FontSize="{StaticResource TaoTypeBody}" Margin="0,0,8,4" Click="InstallLocalExtension_Click" />
+                                            <Button Content="打开扩展目录" Style="{StaticResource TaoGlassButtonStyle}" Padding="12,5" FontSize="{StaticResource TaoTypeBody}" Margin="0,0,0,4" Click="OpenExtensionsFolder_Click" />
+                                        </WrapPanel>
+                                        <ProgressBar x:Name="ExtensionsProgressBar" Height="5" Minimum="0" Maximum="100" Value="0" Visibility="Collapsed"
+                                                     Foreground="{DynamicResource TaoAccentBrush}" Background="{DynamicResource TaoGlassHoverBrush}" BorderThickness="0" Margin="0,6,0,6" />
+                                        <Border x:Name="ExtensionsStatusBanner" Visibility="Collapsed" Background="{DynamicResource TaoGlassControlFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius8}" Padding="11,8" Margin="0,4,0,0">
+                                            <TextBlock x:Name="TxtExtensionsStatus" Text="" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextStrongBrush}" TextWrapping="Wrap" />
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16" Margin="0,0,0,16">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,10">
+                                            <CheckBox x:Name="ChkExtensionsIconPackEnabled" DockPanel.Dock="Right" Style="{StaticResource TaoToggleSwitchStyle}" Click="ExtensionsIconPackToggle_Click" />
+                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="图标包（Icon Packs）" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" />
+                                                <TextBlock Text="统一替换 Dock 栏、桌面图标与系统入口图标，支持实时切换无需重启" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" Margin="0,2,0,0" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <StackPanel x:Name="IconPacksListPanel" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Background="{DynamicResource TaoGlassSubtleFillBrush}" BorderBrush="{DynamicResource TaoGlassBorderSubtleBrush}" BorderThickness="1" CornerRadius="{StaticResource TaoRadius12}" Padding="18,16">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,10">
+                                            <Border DockPanel.Dock="Right" Background="{DynamicResource TaoGlassControlFillBrush}" CornerRadius="{StaticResource TaoRadius6}" Padding="8,2.5" VerticalAlignment="Center">
+                                                <TextBlock Text="能力扩展架构" FontSize="{StaticResource TaoTypeMicro}" Foreground="{StaticResource TaoTextSecondaryBrush}" />
+                                            </Border>
+                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="原生扩展工具（Native Tools）" FontSize="{StaticResource TaoTypeBodyL}" FontWeight="SemiBold" Foreground="{StaticResource TaoTextPrimaryBrush}" />
+                                                <TextBlock Text="支持按需下载或本地安装独立原生工具（如 Rust 文件管理器、任务管理器等），启用后自动接管对应入口" FontSize="{StaticResource TaoTypeCaption}" Foreground="{StaticResource TaoTextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <StackPanel x:Name="NativeToolsListPanel" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
                         </Grid>
                     </ScrollViewer>
+
+                    <!-- Window-level notice strip: failed actions state their reason here -->
+                    <Border x:Name="SettingsNoticeBanner"
+                            Grid.Row="1"
+                            Visibility="Collapsed"
+                            VerticalAlignment="Bottom"
+                            Margin="26,0,26,16"
+                            Padding="14,9,8,9"
+                            BorderThickness="1"
+                            CornerRadius="{StaticResource TaoRadius8}"
+                            AutomationProperties.LiveSetting="Assertive">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Style="{StaticResource TaoTopBarButtonStyle}" Width="26" Height="24" Padding="0" Margin="8,0,0,0"
+                                    AutomationProperties.Name="关闭提示" ToolTip="关闭提示" Click="SettingsNoticeDismiss_Click">
+                                <controls:MorphIcon IconName="X" IconSize="12" Foreground="{StaticResource TaoTextSecondaryBrush}" />
+                            </Button>
+                            <TextBlock x:Name="SettingsNoticeText"
+                                       FontSize="{StaticResource TaoTypeBody}"
+                                       Foreground="{StaticResource TaoTextSecondaryBrush}"
+                                       TextWrapping="Wrap"
+                                       VerticalAlignment="Center" />
+                        </DockPanel>
+                    </Border>
                 </Grid>
             </Grid>
         </Grid>

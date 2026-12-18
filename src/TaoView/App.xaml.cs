@@ -11,6 +11,8 @@ public partial class App : System.Windows.Application
     private const string SingleInstanceMutexName = @"Local\TaoView_DesktopSuite_SingleInstance";
     private Mutex? _singleInstanceMutex;
     private TaoViewServices? _services;
+    private string _backupFilePath = string.Empty;
+    private bool _startupCompleted;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -27,11 +29,7 @@ public partial class App : System.Windows.Application
         _singleInstanceMutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
         if (!createdNew)
         {
-            System.Windows.MessageBox.Show(
-                "TaoView 已在运行中，请在系统托盘查看图标。",
-                "TaoView",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
+            Views.TaoMessageDialog.Inform(null, "TaoView", "TaoView 已在运行中，请在系统托盘查看图标。");
             Shutdown(0);
             return;
         }
@@ -42,10 +40,27 @@ public partial class App : System.Windows.Application
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
         SessionEnding += OnSessionEnding;
 
-        TaoLog.Initialize(ConfigService.ResolveDefaultDataDirectory());
+        string dataDir = ConfigService.ResolveDefaultDataDirectory();
+        _backupFilePath = Path.Combine(dataDir, "backup.json");
+        TaoLog.Initialize(dataDir);
         TaoLog.Info("App", $"TaoView starting (v{typeof(App).Assembly.GetName().Version}, pid={Environment.ProcessId})");
 
-        _services = new TaoViewServices();
+        try
+        {
+            _services = new TaoViewServices();
+            _services.Start();
+            _startupCompleted = true;
+        }
+        catch (Exception ex)
+        {
+            LogExceptionSafe("StartupFailure", ex);
+            SafeRestoreAndDispose();
+            Views.TaoMessageDialog.Inform(
+                null,
+                "TaoView 启动失败",
+                $"TaoView 初始化过程中发生异常，已自动恢复 Windows 原生桌面状态。\n\n详情：{ex.Message}");
+            Shutdown(1);
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -70,10 +85,15 @@ public partial class App : System.Windows.Application
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         LogExceptionSafe("DispatcherUnhandledException", e.Exception);
-        // Keep app alive on minor UI exceptions; restore native OS state if fatal
-        if (e.Exception is OutOfMemoryException or AccessViolationException)
+        // Never swallow exceptions during startup or fatal OOM/AV; always restore native desktop state
+        if (!_startupCompleted || e.Exception is OutOfMemoryException or AccessViolationException)
         {
             SafeRestoreAndDispose();
+            if (!_startupCompleted)
+            {
+                e.Handled = true;
+                Shutdown(1);
+            }
             return;
         }
         e.Handled = true;
@@ -109,6 +129,10 @@ public partial class App : System.Windows.Application
         try { _services?.RestoreAllNativeStateSafe(); } catch { }
         try { _services?.Dispose(); } catch { }
         _services = null;
+        if (!string.IsNullOrWhiteSpace(_backupFilePath))
+        {
+            try { TaoView.Native.NativeStateRecovery.RestoreFromBackupSafe(_backupFilePath); } catch { }
+        }
 
         if (_singleInstanceMutex is not null)
         {

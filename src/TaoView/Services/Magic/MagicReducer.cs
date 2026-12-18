@@ -18,7 +18,7 @@ internal sealed record MagicReduceEffects(
 /// <summary>
 /// Pure transactional state reducer and immutable MagicViewNode snapshot projector.
 /// </summary>
-internal static class MagicReducer
+internal static partial class MagicReducer
 {
     public static MagicWidgetStateBag CreateDefaultState(MagicCompiledPlan plan, DateTimeOffset nowUtc)
     {
@@ -107,7 +107,7 @@ internal static class MagicReducer
     /// - External Local API /state push `active: false` -> immediately false.
     /// - Explicit manifest `activeWhen` expression -> evaluated via MagicExpressionEngine.
     /// - Smart auto-inference: SMTC playing, loopback source online + playing + non-idle text,
-    ///   running timer, or non-empty non-placeholder dynamic text.
+    ///   running timer, or non-empty non-placeholder rendered text.
     /// </summary>
     public static bool EvaluateIsActiveWorking(
         MagicCompiledPlan plan,
@@ -123,16 +123,14 @@ internal static class MagicReducer
         if (externalActiveOverride == false)
             return false;
 
-        // 1. Explicit activeWhen expression in manifest takes precedence
         if (plan.ActiveWhen is not null)
         {
             var evalCtx = new MagicEvalContext(state, sources, nowUtc);
-            if (TryEvalDynamic(plan.ActiveWhen, evalCtx, out var val, out _))
-                return MagicExpressionEngine.ToBool(val);
+            if (TryEvalComputedValue(plan.ActiveWhen, evalCtx, out var val, out _))
+                return MagicExpressionEngine.ToBool(in val);
             return false;
         }
 
-        // 2. Explicit boolean active/playing state keys if declared in state
         foreach (var kv in state.Values)
         {
             if (kv.Value is bool b && (
@@ -145,7 +143,6 @@ internal static class MagicReducer
             }
         }
 
-        // 3. Builtin SMTC media source -> must be actively playing
         bool hasSmtc = false;
         bool hasLoopback = false;
         bool hasPublic = false;
@@ -175,7 +172,6 @@ internal static class MagicReducer
             if (!smtcPlaying) return false;
         }
 
-        // 4. Loopback local app source (e.g. FomoPlay 127.0.0.1:8899) -> must be online & active/playing
         if (hasLoopback)
         {
             bool anyLoopbackOnline = false;
@@ -211,20 +207,26 @@ internal static class MagicReducer
             return true;
         }
 
-        // 5. Local timer widgets -> active only while a timer is running
         if (plan.HasTimers)
             return HasActiveRunningTimer(state);
 
-        // 6. Explicit external active=true push (e.g. Local API /state)
         if (externalActiveOverride == true)
             return true;
 
-        // 7. Public HTTPS or pure state / Local API push widget -> active when rendered text has meaningful non-idle content
         if (hasPublic)
         {
-            bool anyPublicOnline = plan.DataSources.Values
-                .Where(s => s.Kind == MagicDataSourceKind.PublicHttps)
-                .Any(s => sources.TryGetValue(s.Id, out var snap) && snap.LastSuccessUtc.HasValue && snap.ConsecutiveFailures == 0);
+            bool anyPublicOnline = false;
+            foreach (var s in plan.DataSources.Values)
+            {
+                if (s.Kind == MagicDataSourceKind.PublicHttps &&
+                    sources.TryGetValue(s.Id, out var snap) &&
+                    snap.LastSuccessUtc.HasValue &&
+                    snap.ConsecutiveFailures == 0)
+                {
+                    anyPublicOnline = true;
+                    break;
+                }
+            }
             if (!anyPublicOnline) return false;
         }
 
@@ -242,16 +244,23 @@ internal static class MagicReducer
 
         if (!node.Children.IsDefaultOrEmpty)
         {
-            foreach (var child in node.Children)
+            for (int i = 0; i < node.Children.Length; i++)
             {
-                if (HasAnyNonIdleRenderedText(child)) return true;
+                if (HasAnyNonIdleRenderedText(node.Children[i])) return true;
             }
         }
         return false;
     }
 
-    public static bool HasActiveRunningTimer(MagicWidgetStateBag state) =>
-        state.Values.Values.Any(v => v is MagicTimerValue { IsRunning: true });
+    public static bool HasActiveRunningTimer(MagicWidgetStateBag state)
+    {
+        foreach (var v in state.Values.Values)
+        {
+            if (v is MagicTimerValue { IsRunning: true })
+                return true;
+        }
+        return false;
+    }
 
     public static (MagicWidgetStateBag NextState, MagicReduceEffects Effects) Reduce(
         MagicCompiledPlan plan,
@@ -286,7 +295,14 @@ internal static class MagicReducer
             working.Values.TryGetValue(node.ItemsStateKey, out var listObj) &&
             listObj is List<MagicListRow> listRows)
         {
-            activeRow = listRows.FirstOrDefault(r => r.RowId == input.RowId.Value);
+            for (int i = 0; i < listRows.Count; i++)
+            {
+                if (listRows[i].RowId == input.RowId.Value)
+                {
+                    activeRow = listRows[i];
+                    break;
+                }
+            }
         }
 
         bool stateChanged = false;
@@ -312,7 +328,7 @@ internal static class MagicReducer
             {
                 case MagicActionOp.Set:
                 {
-                    if (!TryEvalDynamic(act.Value, evalCtx, out var newVal, out var err))
+                    if (!TryEvalComputed(act.Value, evalCtx, out var newVal, out var err))
                         return Fault(currentState, err);
                     if (SetTargetValue(plan, working, act.Target, act.TargetField, newVal))
                         stateChanged = true;
@@ -321,9 +337,9 @@ internal static class MagicReducer
 
                 case MagicActionOp.Increment:
                 {
-                    if (!TryEvalDynamic(act.By, evalCtx, out var byObj, out var err))
+                    if (!TryEvalComputedValue(act.By, evalCtx, out var byVal, out var err))
                         return Fault(currentState, err);
-                    double delta = MagicExpressionEngine.ToDouble(byObj, 1);
+                    double delta = MagicExpressionEngine.ToDouble(in byVal, 1);
                     if (GetTargetValue(working, act.Target, act.TargetField, out var cur))
                     {
                         double next = Math.Clamp(MagicExpressionEngine.ToDouble(cur) + delta, -1e12, 1e12);
@@ -398,7 +414,7 @@ internal static class MagicReducer
                             object fieldVal = fSpec.DefaultValue;
                             if (act.Fields is not null && act.Fields.TryGetValue(fSpec.Name, out var dyn))
                             {
-                                if (!TryEvalDynamic(dyn, evalCtx, out var evaluated, out var err))
+                                if (!TryEvalComputed(dyn, evalCtx, out var evaluated, out var err))
                                     return Fault(currentState, err);
                                 fieldVal = MagicValidator.CoerceScalar(evaluated ?? fSpec.DefaultValue, fSpec.Kind);
                                 if (fSpec.Name == "label" && string.IsNullOrWhiteSpace(fieldVal as string))
@@ -414,7 +430,7 @@ internal static class MagicReducer
                     }
                     else
                     {
-                        if (!TryEvalDynamic(act.Value, evalCtx, out var evaluated, out var err))
+                        if (!TryEvalComputed(act.Value, evalCtx, out var evaluated, out var err))
                             return Fault(currentState, err);
                         object coerced = MagicValidator.CoerceScalar(evaluated ?? string.Empty, spec.ListElementKind ?? MagicValueKind.String);
                         if (coerced is not string s || !string.IsNullOrWhiteSpace(s))
@@ -506,9 +522,9 @@ internal static class MagicReducer
                 case MagicActionOp.TimerSet:
                     if (GetTimer(working, act.Target) is { } tset)
                     {
-                        if (!TryEvalDynamic(act.Seconds, evalCtx, out var secVal, out var err))
+                        if (!TryEvalComputedValue(act.Seconds, evalCtx, out var secVal, out var err))
                             return Fault(currentState, err);
-                        tset.DurationSeconds = Math.Clamp((int)Math.Round(MagicExpressionEngine.ToDouble(secVal, 1500)), 1, 86_400);
+                        tset.DurationSeconds = Math.Clamp((int)Math.Round(MagicExpressionEngine.ToDouble(in secVal, 1500)), 1, 86_400);
                         tset.AccumulatedSeconds = 0;
                         tset.IsRunning = false;
                         tset.StartedUtcUnixMs = null;
@@ -522,9 +538,9 @@ internal static class MagicReducer
                     break;
 
                 case MagicActionOp.CopyText:
-                    if (!TryEvalDynamic(act.Text, evalCtx, out var copyObj, out var cErr))
+                    if (!TryEvalComputedValue(act.Text, evalCtx, out var copyVal, out var cErr))
                         return Fault(currentState, cErr);
-                    copyText = MagicExpressionEngine.ToDisplayString(copyObj);
+                    copyText = MagicExpressionEngine.ToDisplayString(in copyVal);
                     break;
 
                 case MagicActionOp.OpenUrl:
@@ -561,340 +577,7 @@ internal static class MagicReducer
             openXLogin));
     }
 
-    public static (MagicViewNode? Root, ImmutableArray<MagicIssue> Issues) ProjectViewTree(
-        MagicCompiledPlan plan,
-        MagicWidgetStateBag state,
-        IReadOnlyDictionary<string, MagicSourceDataSnapshot> sources,
-        DateTimeOffset nowUtc)
-    {
-        var issues = ImmutableArray.CreateBuilder<MagicIssue>();
-        var ctx = new MagicEvalContext(state, sources, nowUtc);
-        var root = ProjectNode(plan.Root, ctx, issues);
-        return (root, issues.ToImmutable());
-    }
-
-    private static MagicViewNode ProjectNode(
-        MagicNodePlan node,
-        MagicEvalContext ctx,
-        ImmutableArray<MagicIssue>.Builder issues)
-    {
-        string text = EvalString(node.Text, ctx, node.Id, issues);
-        string? subtext = node.Subtext is null ? null : EvalString(node.Subtext, ctx, node.Id, issues);
-        string? unit = node.Unit is null ? null : EvalString(node.Unit, ctx, node.Id, issues);
-        string? icon = node.Icon is null ? null : EvalString(node.Icon, ctx, node.Id, issues);
-        if (!string.IsNullOrEmpty(icon) && !MagicIconCatalog.Supported.Contains(icon))
-            icon = "Sparkles";
-
-        MagicTone tone = ParseDynamicTone(node.Tone, ctx, node.Id, issues);
-        string? placeholder = node.Placeholder;
-        double valNum = 0;
-        double maxNum = 100;
-        bool isChecked = false;
-        var rows = ImmutableArray<MagicRowView>.Empty;
-        var series = ImmutableArray<double>.Empty;
-        var feedItems = ImmutableArray<MagicFeedItemView>.Empty;
-        int rotateSeconds = node.RotateSeconds;
-
-        switch (node.Kind)
-        {
-            case MagicNodeKind.Metric:
-                {
-                    object? rawMetricVal = EvalObject(node.Value, ctx, node.Id, issues);
-                    string formattedVal = MagicExpressionEngine.ToDisplayString(rawMetricVal);
-                    valNum = MagicExpressionEngine.ToDouble(rawMetricVal);
-                    placeholder = text; // Label
-                    text = formattedVal; // Primary value text
-                    break;
-                }
-
-            case MagicNodeKind.ProgressBar:
-            case MagicNodeKind.ProgressRing:
-                valNum = MagicExpressionEngine.ToDouble(EvalObject(node.Value, ctx, node.Id, issues));
-                maxNum = MagicExpressionEngine.ToDouble(EvalObject(node.Max, ctx, node.Id, issues), 100);
-                break;
-
-            case MagicNodeKind.Toggle:
-                isChecked = MagicExpressionEngine.ToBool(EvalObject(node.Checked, ctx, node.Id, issues));
-                break;
-
-            case MagicNodeKind.TextInput:
-                text = node.Value is null ? string.Empty : EvalString(node.Value, ctx, node.Id, issues);
-                placeholder = node.Placeholder;
-                break;
-
-            case MagicNodeKind.Checklist:
-            {
-                placeholder = node.EmptyText ?? "暂无事项";
-                if (!string.IsNullOrEmpty(node.ItemsStateKey) &&
-                    ctx.State.Values.TryGetValue(node.ItemsStateKey, out var lo) &&
-                    lo is List<MagicListRow> listRows)
-                {
-                    var rb = ImmutableArray.CreateBuilder<MagicRowView>(listRows.Count);
-                    foreach (var r in listRows)
-                    {
-                        string label = r.Fields is not null && r.Fields.TryGetValue("label", out var lv)
-                            ? MagicExpressionEngine.ToDisplayString(lv)
-                            : MagicExpressionEngine.ToDisplayString(r.ScalarValue);
-                        bool done = r.Fields is not null && r.Fields.TryGetValue("done", out var dv) && MagicExpressionEngine.ToBool(dv);
-                        rb.Add(new MagicRowView(r.RowId, label, null, done));
-                    }
-                    rows = rb.ToImmutable();
-                }
-                break;
-            }
-
-            case MagicNodeKind.List:
-            {
-                placeholder = node.EmptyText ?? "暂无记录";
-                if (!string.IsNullOrEmpty(node.ItemsStateKey) &&
-                    ctx.State.Values.TryGetValue(node.ItemsStateKey, out var lo) &&
-                    lo is List<MagicListRow> listRows)
-                {
-                    var rb = ImmutableArray.CreateBuilder<MagicRowView>(listRows.Count);
-                    foreach (var r in listRows)
-                    {
-                        var rowCtx = ctx with { Item = r };
-                        string rowText = EvalString(node.RowText, rowCtx, node.Id, issues);
-                        string? rightText = node.RightText is null ? null : EvalString(node.RightText, rowCtx, node.Id, issues);
-                        rb.Add(new MagicRowView(r.RowId, rowText, rightText, false));
-                    }
-                    rows = rb.ToImmutable();
-                }
-                break;
-            }
-
-            case MagicNodeKind.Feed:
-            {
-                placeholder = node.EmptyText ?? "暂无资讯";
-                feedItems = BuildMergedFeedItems(
-                    node.FeedSources,
-                    ctx.Sources,
-                    node.WithinHours,
-                    ctx.NowUtc,
-                    pinnedItems: node.FeedPinnable ? ctx.State.PinnedFeedItems : null,
-                    maxItems: node.FeedMaxItems);
-                break;
-            }
-
-            case MagicNodeKind.Sparkline:
-            {
-                var rawSeries = EvalObject(node.SparklineValues, ctx, node.Id, issues);
-                if (rawSeries is ImmutableArray<double> arr)
-                {
-                    series = arr;
-                }
-                else if (rawSeries is List<MagicListRow> numRows)
-                {
-                    series = numRows
-                        .Select(r => MagicExpressionEngine.ToDouble(r.ScalarValue))
-                        .Where(double.IsFinite)
-                        .Take(64)
-                        .ToImmutableArray();
-                }
-                break;
-            }
-        }
-
-        var childrenBuilder = node.Children.IsDefaultOrEmpty
-            ? ImmutableArray<MagicViewNode>.Empty
-            : node.Children.Select(c => ProjectNode(c, ctx, issues)).ToImmutableArray();
-
-        return new MagicViewNode(
-            Id: node.Id,
-            Kind: node.Kind,
-            Gap: node.Gap,
-            Padding: node.Padding,
-            Columns: node.Columns,
-            Align: node.Align,
-            Grow: node.Grow,
-            Text: text,
-            Subtext: subtext,
-            Unit: unit,
-            Icon: icon,
-            Role: node.Role,
-            Tone: tone,
-            ButtonVariant: node.ButtonVariant,
-            MaxLines: node.MaxLines,
-            Value: valNum,
-            Max: maxNum,
-            Size: node.Size,
-            Checked: isChecked,
-            Placeholder: placeholder ?? node.Placeholder,
-            MaxLength: node.MaxLength,
-            ClearOnSubmit: node.ClearOnSubmit,
-            Rows: rows,
-            Series: series,
-            CanClick: !node.OnClick.IsDefaultOrEmpty,
-            CanChange: !node.OnChange.IsDefaultOrEmpty,
-            CanSubmit: !node.OnSubmit.IsDefaultOrEmpty,
-            CanToggleRow: !node.OnToggle.IsDefaultOrEmpty,
-            CanRemoveRow: !node.OnRemove.IsDefaultOrEmpty,
-            Children: childrenBuilder,
-            FeedItems: feedItems,
-            RotateSeconds: rotateSeconds,
-            FeedPinnable: node.FeedPinnable,
-            FeedItemsPerPage: node.FeedItemsPerPage);
-    }
-
-    internal static ImmutableArray<MagicFeedItemView> BuildMergedFeedItems(
-        ImmutableArray<string> sourceIds,
-        IReadOnlyDictionary<string, MagicSourceDataSnapshot> sources,
-        int withinHours,
-        DateTimeOffset nowUtc,
-        IReadOnlyList<MagicPinnedFeedItem>? pinnedItems = null,
-        int maxItems = 20)
-    {
-        if (sourceIds.IsDefaultOrEmpty) return ImmutableArray<MagicFeedItemView>.Empty;
-        int effectiveMax = Math.Clamp(maxItems, 3, 30);
-
-        var localNowDate = nowUtc.ToLocalTime().Date;
-        var builder = ImmutableArray.CreateBuilder<MagicFeedItemView>(effectiveMax);
-        var pinnedKeySet = new HashSet<string>(StringComparer.Ordinal);
-        var pinnedTitleSet = new HashSet<string>(StringComparer.Ordinal);
-
-        // 1. Pinned items ALWAYS stay preserved (never evicted by rolling refreshes!)
-        if (pinnedItems is not null && pinnedItems.Count > 0)
-        {
-            foreach (var pin in pinnedItems.OrderByDescending(p => p.PinnedAtUtc))
-            {
-                if (!sourceIds.Contains(pin.SourceId, StringComparer.Ordinal)) continue;
-                if (!pinnedKeySet.Add(pin.ItemKey)) continue;
-                string normPin = NormalizeTitleForDedup(pin.Title);
-                if (normPin.Length > 0) pinnedTitleSet.Add(normPin);
-
-                Uri? pinUri = !string.IsNullOrWhiteSpace(pin.Url) && Uri.TryCreate(pin.Url, UriKind.Absolute, out var pu) ? pu : null;
-                builder.Add(new MagicFeedItemView(
-                    SourceId: pin.SourceId,
-                    ItemKey: pin.ItemKey,
-                    Title: pin.Title,
-                    TimeText: FormatFeedTime(pin.PublishedUtc, localNowDate),
-                    SourceName: pin.SourceName,
-                    UrlHost: pinUri?.IdnHost,
-                    CanOpen: pinUri is not null,
-                    IsPinned: true));
-            }
-        }
-
-        var dedup = new Dictionary<string, (MagicFeedItemRecord Item, int Order)>(StringComparer.Ordinal);
-        int order = 0;
-        foreach (string sid in sourceIds)
-        {
-            if (!sources.TryGetValue(sid, out var snap) || snap.Items.IsDefaultOrEmpty) continue;
-            foreach (var item in snap.Items)
-            {
-                if (pinnedKeySet.Contains(item.ItemKey)) continue;
-                string normTitle = NormalizeTitleForDedup(item.Title);
-                if (normTitle.Length == 0 || pinnedTitleSet.Contains(normTitle)) continue;
-
-                if (dedup.TryGetValue(normTitle, out var existing))
-                {
-                    var exTime = existing.Item.PublishedUtc ?? DateTimeOffset.MinValue;
-                    var curTime = item.PublishedUtc ?? DateTimeOffset.MinValue;
-                    if (curTime > exTime || (curTime == exTime && existing.Item.ValidatedUrl is null && item.ValidatedUrl is not null))
-                    {
-                        dedup[normTitle] = (item, existing.Order);
-                    }
-                }
-                else
-                {
-                    dedup[normTitle] = (item, order++);
-                }
-            }
-        }
-
-        int remainingSlots = Math.Max(0, effectiveMax - builder.Count);
-        if (dedup.Count > 0 && remainingSlots > 0)
-        {
-            var sorted = dedup.Values
-                .OrderByDescending(x => x.Item.PublishedUtc ?? DateTimeOffset.MinValue)
-                .ThenBy(x => x.Order)
-                .Select(x => x.Item)
-                .ToList();
-
-            List<MagicFeedItemRecord> selected;
-            if (withinHours > 0)
-            {
-                var cutoff = nowUtc.AddHours(-withinHours);
-                var recent = sorted.Where(i => i.PublishedUtc.HasValue && i.PublishedUtc.Value >= cutoff).ToList();
-                // #205 non-empty fallback: if <3 items within window (e.g. dawn/weekend/no timestamp), keep latest 8
-                selected = recent.Count >= 3
-                    ? recent.Take(remainingSlots).ToList()
-                    : sorted.Take(Math.Min(8, remainingSlots)).ToList();
-            }
-            else
-            {
-                selected = sorted.Take(remainingSlots).ToList();
-            }
-
-            foreach (var item in selected)
-            {
-                string? timeText = FormatFeedTime(item.PublishedUtc, localNowDate);
-                builder.Add(new MagicFeedItemView(
-                    SourceId: item.SourceId,
-                    ItemKey: item.ItemKey,
-                    Title: item.Title,
-                    TimeText: timeText,
-                    SourceName: item.SourceName,
-                    UrlHost: item.ValidatedUrl?.IdnHost,
-                    CanOpen: item.ValidatedUrl is not null,
-                    IsPinned: false));
-            }
-        }
-
-        return builder.ToImmutable();
-    }
-
-    private static string NormalizeTitleForDedup(string title)
-    {
-        if (string.IsNullOrWhiteSpace(title)) return string.Empty;
-        var sb = new System.Text.StringBuilder(title.Length);
-        foreach (char c in title)
-        {
-            if (char.IsLetterOrDigit(c))
-                sb.Append(char.ToLowerInvariant(c));
-        }
-        return sb.ToString();
-    }
-
-    private static string? FormatFeedTime(DateTimeOffset? publishedUtc, DateTime localNowDate)
-    {
-        if (!publishedUtc.HasValue) return null;
-        var local = publishedUtc.Value.ToLocalTime();
-        return local.Date == localNowDate
-            ? local.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture)
-            : local.ToString("MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-    }
-
-    private static object? EvalObject(MagicDynamicValue? dyn, MagicEvalContext ctx, string nodeId, ImmutableArray<MagicIssue>.Builder issues)
-    {
-        if (dyn is null) return null;
-        if (!dyn.IsExpression) return dyn.LiteralValue;
-        if (dyn.Expr is null) return null;
-        if (MagicExpressionEngine.TryEvaluate(dyn.Expr, ctx, out var res, out var err))
-            return res;
-        issues.Add(new MagicIssue("EVAL_ERROR", nodeId, err));
-        return null;
-    }
-
-    private static string EvalString(MagicDynamicValue? dyn, MagicEvalContext ctx, string nodeId, ImmutableArray<MagicIssue>.Builder issues)
-        => MagicExpressionEngine.ToDisplayString(EvalObject(dyn, ctx, nodeId, issues));
-
-    private static MagicTone ParseDynamicTone(MagicDynamicValue? dyn, MagicEvalContext ctx, string nodeId, ImmutableArray<MagicIssue>.Builder issues)
-    {
-        if (dyn is null) return MagicTone.Primary;
-        string s = EvalString(dyn, ctx, nodeId, issues).ToLowerInvariant();
-        return s switch
-        {
-            "muted" => MagicTone.Muted,
-            "accent" => MagicTone.Accent,
-            "success" => MagicTone.Success,
-            "warning" => MagicTone.Warning,
-            "danger" => MagicTone.Danger,
-            _ => MagicTone.Primary
-        };
-    }
-
-    private static bool TryEvalDynamic(MagicDynamicValue? dyn, MagicEvalContext ctx, out object? val, out string error)
+    private static bool TryEvalComputed(MagicDynamicValue? dyn, MagicEvalContext ctx, out object? val, out string error)
     {
         val = null;
         error = string.Empty;
@@ -902,6 +585,16 @@ internal static class MagicReducer
         if (!dyn.IsExpression) { val = dyn.LiteralValue; return true; }
         if (dyn.Expr is null) return true;
         return MagicExpressionEngine.TryEvaluate(dyn.Expr, ctx, out val, out error);
+    }
+
+    private static bool TryEvalComputedValue(MagicDynamicValue? dyn, MagicEvalContext ctx, out MagicExprValue val, out string error)
+    {
+        val = MagicExprValue.Null;
+        error = string.Empty;
+        if (dyn is null) return true;
+        if (!dyn.IsExpression) { val = MagicExprValue.FromObject(dyn.LiteralValue); return true; }
+        if (dyn.Expr is null) return true;
+        return MagicExpressionEngine.TryEvaluateValue(dyn.Expr, ctx, out val, out error);
     }
 
     private static (MagicWidgetStateBag, MagicReduceEffects) Fault(MagicWidgetStateBag original, string detail) =>

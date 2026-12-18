@@ -151,6 +151,11 @@ public interface IDesktopItemsService
     bool OpenItem(string fullPath);
     bool RevealInExplorer(string fullPath);
     bool RenameItem(string fullPath, string newFileName);
+    bool TryRenameItem(string fullPath, string newFileName, out string? errorMessage)
+    {
+        errorMessage = null;
+        return RenameItem(fullPath, newFileName);
+    }
     bool MoveToRecycleBin(string fullPath);
     void AssignItemToZone(string fullPath, string zoneId);
     void SaveZoneLayout(string zoneId, double x, double y, double width, double height, bool? collapsed = null);
@@ -303,17 +308,24 @@ public interface INotesService
     QuickNoteEntry ActiveNote { get; }
     IReadOnlyList<QuickNoteEntry> HistoryNotes { get; }
     NotesSyncState SyncState { get; }
+    NotesStorageStatus StorageStatus { get; }
     bool HasTokenConfigured { get; }
 
     event Action<QuickNoteEntry>? ActiveNoteChanged;
+    event Action<NoteContentChangedEventArgs>? NoteContentChanged;
     event Action<IReadOnlyList<QuickNoteEntry>>? HistoryChanged;
     event Action<NotesSyncState>? SyncStateChanged;
+    event Action<NotesStorageStatus>? StorageStatusChanged;
 
     QuickNoteEntry GetActiveNote();
     IReadOnlyList<QuickNoteEntry> GetHistoryNotes();
     QuickNoteEntry CreateNewNote();
     QuickNoteEntry? SelectNote(string noteId);
     void UpdateActiveNoteContent(string content);
+    NoteUpdateResult SaveNoteContent(string noteId, string content, long expectedRevision, string? sourceEditorId = null, bool flushImmediately = false);
+    bool FlushPendingSaveNow();
+    bool TryRestoreFromBackup();
+    bool ResetCorruptedStoreForFreshStart();
     bool DeleteNote(string noteId);
 
     IReadOnlyList<QuickNoteVersion> GetNoteVersions(string noteId);

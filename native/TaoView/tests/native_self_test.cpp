@@ -1,12 +1,15 @@
 #include "../src/tokens.h"
 #include "../src/config.h"
+#include "../src/json_dom.h"
 #include "../src/dock_math.h"
 #include "../src/orbit_wave_cpu.h"
 #include "../src/updater.h"
 #include "../src/appbar_helper.h"
+#include "../src/taskbar_helper.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shlobj.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -27,16 +30,53 @@ void Check(const char* name, bool cond) noexcept {
     }
 }
 
+struct PipeReaderCtx {
+    HANDLE hRead = nullptr;
+    char* outStdout = nullptr;
+    size_t maxStdout = 0;
+};
+
+DWORD WINAPI PipeReaderThreadProc(LPVOID param) noexcept {
+    auto* ctx = static_cast<PipeReaderCtx*>(param);
+    if (!ctx || !ctx->hRead) return 0;
+    size_t pos = 0;
+    char scratch[1024];
+    for (;;) {
+        DWORD got = 0;
+        if (!ReadFile(ctx->hRead, scratch, sizeof(scratch), &got, nullptr) || got == 0) {
+            break;
+        }
+        if (ctx->outStdout && ctx->maxStdout > 1 && pos + 1 < ctx->maxStdout) {
+            size_t avail = ctx->maxStdout - 1 - pos;
+            size_t take = got < avail ? got : avail;
+            std::memcpy(ctx->outStdout + pos, scratch, take);
+            pos += take;
+        }
+    }
+    if (ctx->outStdout && ctx->maxStdout > 0) {
+        ctx->outStdout[pos] = '\0';
+    }
+    return 0;
+}
+
 bool RunChildAndCapture(const wchar_t* exePath, const wchar_t* args,
                         double* outElapsedMs, DWORD* outExitCode,
-                        char* outStdout, size_t maxStdout) noexcept {
+                        char* outStdout, size_t maxStdout,
+                        DWORD timeoutMs = 15000, bool* outTimedOut = nullptr) noexcept {
+    if (outTimedOut) *outTimedOut = false;
+    if (outStdout && maxStdout > 0) outStdout[0] = '\0';
+
     SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
     HANDLE hRead = nullptr, hWrite = nullptr;
     if (!CreatePipe(&hRead, &hWrite, &sa, 0)) return false;
     SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
 
     wchar_t cmd[2048];
-    std::swprintf(cmd, _countof(cmd), L"\"%s\" %s", exePath, args);
+    if (args && *args) {
+        std::swprintf(cmd, _countof(cmd), L"\"%s\" %s", exePath, args);
+    } else {
+        std::swprintf(cmd, _countof(cmd), L"\"%s\"", exePath);
+    }
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -57,19 +97,17 @@ bool RunChildAndCapture(const wchar_t* exePath, const wchar_t* args,
         return false;
     }
 
-    size_t pos = 0;
-    if (outStdout && maxStdout > 1) {
-        DWORD got = 0;
-        while (pos + 1 < maxStdout &&
-               ReadFile(hRead, outStdout + pos, static_cast<DWORD>(maxStdout - 1 - pos), &got, nullptr) &&
-               got > 0) {
-            pos += got;
-        }
-        outStdout[pos] = '\0';
-    }
-    CloseHandle(hRead);
+    PipeReaderCtx readerCtx{ hRead, outStdout, maxStdout };
+    HANDLE hReader = CreateThread(nullptr, 0, PipeReaderThreadProc, &readerCtx, 0, nullptr);
 
-    WaitForSingleObject(pi.hProcess, 15000);
+    DWORD waitRc = WaitForSingleObject(pi.hProcess, timeoutMs);
+    bool timedOut = (waitRc == WAIT_TIMEOUT);
+    if (timedOut) {
+        if (outTimedOut) *outTimedOut = true;
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 2000);
+    }
+
     QueryPerformanceCounter(&t1);
 
     DWORD ec = 999;
@@ -77,11 +115,24 @@ bool RunChildAndCapture(const wchar_t* exePath, const wchar_t* args,
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
 
+    if (hReader) {
+        if (timedOut || WaitForSingleObject(hReader, 1500) == WAIT_TIMEOUT) {
+            CancelSynchronousIo(hReader);
+            CloseHandle(hRead);
+            WaitForSingleObject(hReader, 1000);
+        } else {
+            CloseHandle(hRead);
+        }
+        CloseHandle(hReader);
+    } else {
+        CloseHandle(hRead);
+    }
+
     if (outExitCode) *outExitCode = ec;
     if (outElapsedMs) {
         *outElapsedMs = static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
     }
-    return true;
+    return !timedOut;
 }
 
 struct StressWorkerArg {
@@ -255,13 +306,30 @@ int main() {
         std::wcsstr(rel.setupUrl, L".exe.sig") == nullptr &&
         preSkipped);
 
-    // 6. End-to-End TaoView.exe --silent-run (quotes/backslash/empty arg) & --smoke-test Benchmarks
+    // 6. End-to-End TaoView.exe --silent-run, --smoke-test isolation (M16), & Timeout Guard (M17)
     wchar_t exeDir[MAX_PATH];
     GetModuleFileNameW(nullptr, exeDir, _countof(exeDir));
     wchar_t* slash = std::wcsrchr(exeDir, L'\\');
     if (slash) *(slash + 1) = L'\0';
     wchar_t taoExe[MAX_PATH];
     std::swprintf(taoExe, _countof(taoExe), L"%sTaoView.exe", exeDir);
+
+    // Snapshot %LOCALAPPDATA%\TaoView\config.json before smoke-test to prove M16 isolation
+    wchar_t realCfgPath[MAX_PATH]{};
+    bool realCfgExistedBefore = false;
+    FILETIME realCfgMtimeBefore{};
+    {
+        PWSTR localApp = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localApp)) && localApp) {
+            std::swprintf(realCfgPath, _countof(realCfgPath), L"%s\\TaoView\\config.json", localApp);
+            CoTaskMemFree(localApp);
+            WIN32_FILE_ATTRIBUTE_DATA rFad{};
+            if (GetFileAttributesExW(realCfgPath, GetFileExInfoStandard, &rFad)) {
+                realCfgExistedBefore = true;
+                realCfgMtimeBefore = rFad.ftLastWriteTime;
+            }
+        }
+    }
 
     double silentMs = 0.0, silentEscMs = 0.0, smokeRunMs = 0.0;
     DWORD silentEc = 999, silentEscEc = 999, smokeEc = 999;
@@ -270,6 +338,18 @@ int main() {
     bool silentOk = RunChildAndCapture(taoExe, L"--silent-run cmd.exe /c exit 0", &silentMs, &silentEc, nullptr, 0);
     bool silentEscOk = RunChildAndCapture(taoExe, L"--silent-run cmd.exe /c \"\" \"a\\\"b\\\\\"", &silentEscMs, &silentEscEc, nullptr, 0);
     bool smokeOk = RunChildAndCapture(taoExe, L"--smoke-test", &smokeRunMs, &smokeEc, smokeOut, sizeof(smokeOut));
+
+    bool smokeIsolated = true;
+    if (realCfgPath[0]) {
+        WIN32_FILE_ATTRIBUTE_DATA rFadAfter{};
+        bool existsAfter = GetFileAttributesExW(realCfgPath, GetFileExInfoStandard, &rFadAfter) != FALSE;
+        if (!realCfgExistedBefore && existsAfter) {
+            smokeIsolated = false;
+        } else if (realCfgExistedBefore && existsAfter &&
+                   CompareFileTime(&realCfgMtimeBefore, &rFadAfter.ftLastWriteTime) != 0) {
+            smokeIsolated = false;
+        }
+    }
 
     WIN32_FILE_ATTRIBUTE_DATA fad{};
     GetFileAttributesExW(taoExe, GetFileExInfoStandard, &fad);
@@ -283,9 +363,22 @@ int main() {
     std::snprintf(verNeedle, sizeof(verNeedle), "Version=%s", tao::tokens::kVersionA);
     Check("TaoView.exe --silent-run (basic & escaped quote/empty args) exits 0 cleanly",
         silentOk && silentEc == 0 && silentEscOk && silentEscEc == 0);
-    Check("TaoView.exe --smoke-test initializes native DComp/D3D11 stack & exits 0",
+    Check("TaoView.exe --smoke-test initializes native DComp/D3D11 stack, isolates user config (M16) & exits 0",
         smokeOk && smokeEc == 0 && std::strstr(smokeOut, "SMOKE_OK") != nullptr &&
-        std::strstr(smokeOut, verNeedle) != nullptr);
+        std::strstr(smokeOut, verNeedle) != nullptr && smokeIsolated);
+
+    // M17: RunChildAndCapture enforces total wall-clock timeout even when child keeps stdout open
+    {
+        double toMs = 0.0;
+        DWORD toEc = 0;
+        bool timedOut = false;
+        bool toRunOk = RunChildAndCapture(
+            L"C:\\Windows\\System32\\cmd.exe",
+            L"/c ping -n 6 127.0.0.1 >nul",
+            &toMs, &toEc, nullptr, 0, 450, &timedOut);
+        Check("M17: RunChildAndCapture enforces total timeout on hung child keeping pipe open",
+            !toRunOk && timedOut && toMs < 3500.0);
+    }
 
     // 7. Win32 AppBar ComputeTopBarClearance & HideNativeTaskbar config behavior
     {
@@ -334,6 +427,177 @@ int main() {
             r2 && adjTall.top == 32 && adjTall.bottom == 1080 &&
             !rFs && !rSec &&
             defCfg.hideNativeTaskbar && tbLoaded && !parsedTbCfg.hideNativeTaskbar);
+    }
+
+    // 8. P0-H02 & M11: Lossless WPF <-> Native config preservation, \uXXXX Chinese path decoding, & backup-failure abort
+    {
+        wchar_t rtDir[MAX_PATH];
+        GetTempPathW(_countof(rtDir), rtDir);
+        std::wcscat(rtDir, L"TaoViewNativeWpfRoundTrip");
+        CreateDirectoryW(rtDir, nullptr);
+        wchar_t rtCfgPath[MAX_PATH], rtBakPath[MAX_PATH];
+        std::swprintf(rtCfgPath, _countof(rtCfgPath), L"%s\\config.json", rtDir);
+        std::swprintf(rtBakPath, _countof(rtBakPath), L"%s\\config.wpf.bak.json", rtDir);
+        DeleteFileW(rtBakPath);
+
+        // WPF System.Text.Json escapes Chinese chars as \uXXXX ("D:\\壁纸\\风景.png")
+        const char* wpfJson =
+            "{\n"
+            "  \"SchemaVersion\": 5,\n"
+            "  \"General\": { \"Theme\": \"LiquidGlass\", \"HideNativeTaskbar\": false },\n"
+            "  \"Dock\": { \"Enabled\": true, \"AutoHideMode\": \"OnOverlap\", \"PinnedApps\": [{\"Name\": \"Code\", \"ExecutablePath\": \"C:\\\\code.exe\"}] },\n"
+            "  \"TopBar\": { \"Enabled\": true, \"BrandText\": \"TAOVIEW\" },\n"
+            "  \"Widgets\": { \"Enabled\": true, \"Cards\": [{\"Id\": \"card-1\", \"Type\": \"WeatherClock\"}] },\n"
+            "  \"DesktopZones\": { \"MicroGridUnitDip\": 16.0, \"IconGridPositions\": {\"a.txt\": {\"PageId\": 0, \"Col\": 5, \"Row\": 6}} },\n"
+            "  \"Wallpaper\": { \"Enabled\": true, \"PresetId\": \"custom\", \"CustomMediaPath\": \"D:\\\\\\u58c1\\u7eb8\\\\\\u98ce\\u666f.png\", \"InteractiveMouse\": true },\n"
+            "  \"Hotkeys\": { \"DesktopNextPage\": \"Ctrl+Alt+Right\" },\n"
+            "  \"NotesSync\": { \"Enabled\": true, \"Repository\": \"user/notes\" },\n"
+            "  \"MagicWidgets\": { \"PreferredProvider\": \"codex\" }\n"
+            "}\n";
+        {
+            HANDLE h = CreateFileW(rtCfgPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            DWORD wr = 0;
+            WriteFile(h, wpfJson, static_cast<DWORD>(std::strlen(wpfJson)), &wr, nullptr);
+            CloseHandle(h);
+        }
+
+        tao::AppConfig loaded{};
+        bool loadOk = tao::LoadOrMigrateConfig(&loaded, rtDir);
+        bool unicodeOk = (std::wcscmp(loaded.customImagePath, L"D:\\\u58c1\u7eb8\\\u98ce\u666f.png") == 0);
+        bool fieldsOk = !loaded.hideNativeTaskbar && loaded.wallpaperCursorInteractive &&
+                        (std::wcscmp(loaded.wallpaperPreset, L"custom") == 0);
+
+        loaded.topBarEnabled = false;
+        bool saveOk = tao::SaveConfig(loaded, rtDir);
+        bool bakExists = GetFileAttributesW(rtBakPath) != INVALID_FILE_ATTRIBUTES;
+
+        // Re-read saved JSON and verify all WPF sections & Chinese path survive
+        bool preservedOk = false;
+        HANDLE hr = CreateFileW(rtCfgPath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hr != INVALID_HANDLE_VALUE) {
+            char buf[8192]{};
+            DWORD rd = 0;
+            ReadFile(hr, buf, sizeof(buf) - 1, &rd, nullptr);
+            CloseHandle(hr);
+            tao::json::JsonValue dom;
+            if (tao::json::JsonValue::ParseUtf8(buf, rd, &dom)) {
+                bool tb = true;
+                if (const auto* top = dom.Find("TopBar", true)) {
+                    if (const auto* en = top->Find("Enabled", true)) en->GetBool(&tb);
+                }
+                preservedOk = !tb &&
+                    dom.Find("Hotkeys", true) != nullptr &&
+                    dom.Find("NotesSync", true) != nullptr &&
+                    dom.Find("MagicWidgets", true) != nullptr &&
+                    dom.Find("Dock", true) && dom.Find("Dock", true)->Find("PinnedApps", true) != nullptr &&
+                    dom.Find("DesktopZones", true) && dom.Find("DesktopZones", true)->Find("IconGridPositions", true) != nullptr;
+            }
+        }
+
+        // Verify backup-failure aborts SaveConfig without touching config.json
+        DeleteFileW(rtBakPath);
+        CreateDirectoryW(rtBakPath, nullptr); // block backup creation with directory
+        loaded.topBarEnabled = true;
+        bool blockedSave = tao::SaveConfig(loaded, rtDir);
+        tao::AppConfig afterBlocked{};
+        tao::LoadOrMigrateConfig(&afterBlocked, rtDir);
+        RemoveDirectoryW(rtBakPath);
+        DeleteFileW(rtCfgPath);
+        RemoveDirectoryW(rtDir);
+
+        Check("P0-H02 & M11: Native preserves full WPF config, decodes \\uXXXX Chinese paths, creates backup & aborts if backup fails",
+            loadOk && unicodeOk && fieldsOk && saveOk && bakExists && preservedOk && !blockedSave && !afterBlocked.topBarEnabled);
+    }
+
+    // 9. P0-H06-Native: Persistent backup.json taskbar restore keeps backup on failure and clears on verified success
+    {
+        static HWND g_mockTray = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1234));
+        static bool g_trayPresent = true;
+        static bool g_origAutoHide = false;
+        static bool g_curAutoHide = false;
+        g_trayPresent = true;
+        g_origAutoHide = false;
+        g_curAutoHide = false;
+
+        wchar_t tbDir[MAX_PATH];
+        GetTempPathW(_countof(tbDir), tbDir);
+        std::wcscat(tbDir, L"TaoViewNativeTaskbarBakTest");
+        CreateDirectoryW(tbDir, nullptr);
+        wchar_t bakJsonPath[MAX_PATH];
+        std::swprintf(bakJsonPath, _countof(bakJsonPath), L"%s\\backup.json", tbDir);
+        {
+            const char* initBak = "{ \"OriginalDesktopIconsVisible\": true }\n";
+            HANDLE h = CreateFileW(bakJsonPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            DWORD wr = 0;
+            WriteFile(h, initBak, static_cast<DWORD>(std::strlen(initBak)), &wr, nullptr);
+            CloseHandle(h);
+        }
+
+        tao::taskbar::TaskbarOsOps ops{};
+        ops.findPrimaryTray = []() noexcept -> HWND { return g_trayPresent ? g_mockTray : nullptr; };
+        ops.findSecondaryTray = [](HWND) noexcept -> HWND { return nullptr; };
+        ops.isWindowVisible = [](HWND) noexcept -> bool { return true; };
+        ops.showWindow = [](HWND, int) noexcept -> bool { return g_trayPresent; };
+        ops.getAutoHide = [](HWND, bool* out) noexcept -> bool { *out = g_curAutoHide; return g_trayPresent; };
+        ops.setAutoHide = [](HWND, bool ah) noexcept -> bool { if (!g_trayPresent) return false; g_curAutoHide = ah; return true; };
+
+        tao::taskbar::TaskbarHelper helper;
+        helper.SetBackupFilePath(bakJsonPath);
+        helper.SetOsOpsForTesting(ops);
+
+        bool hidOk = helper.SetHidden(true);
+        g_trayPresent = false; // Simulate Explorer absent during restore
+        bool restoreFail = !helper.RestoreOriginalState();
+
+        // Verify OriginalTaskbarAutoHide is still persisted in backup.json
+        bool keptBackupOnFail = false;
+        {
+            HANDLE hr = CreateFileW(bakJsonPath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hr != INVALID_HANDLE_VALUE) {
+                char b[1024]{}; DWORD rd = 0; ReadFile(hr, b, sizeof(b) - 1, &rd, nullptr); CloseHandle(hr);
+                tao::json::JsonValue d;
+                bool ah = true;
+                if (tao::json::JsonValue::ParseUtf8(b, rd, &d)) {
+                    const auto* f = d.Find("OriginalTaskbarAutoHide", true);
+                    keptBackupOnFail = f && f->GetBool(&ah) && !ah;
+                }
+            }
+        }
+
+        g_trayPresent = true;
+        bool retryOk = helper.TryRetryPendingRestore();
+        bool clearedOnSuccess = false;
+        {
+            HANDLE hr = CreateFileW(bakJsonPath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hr != INVALID_HANDLE_VALUE) {
+                char b[1024]{}; DWORD rd = 0; ReadFile(hr, b, sizeof(b) - 1, &rd, nullptr); CloseHandle(hr);
+                tao::json::JsonValue d;
+                bool iconsVis = false;
+                if (tao::json::JsonValue::ParseUtf8(b, rd, &d)) {
+                    const auto* f = d.Find("OriginalTaskbarAutoHide", true);
+                    const auto* ic = d.Find("OriginalDesktopIconsVisible", true);
+                    clearedOnSuccess = f && f->type == tao::json::JsonType::Null &&
+                                       ic && ic->GetBool(&iconsVis) && iconsVis;
+                }
+            }
+        }
+
+        DeleteFileW(bakJsonPath);
+        RemoveDirectoryW(tbDir);
+        Check("P0-H06-Native: TaskbarHelper persists backup.json, keeps backup on restore failure, & clears only on verified restore",
+            hidOk && restoreFail && keptBackupOnFail && retryOk && !g_curAutoHide && clearedOnSuccess);
+    }
+
+    // 10. P1-M12: Release JSON body mentioning "draft": true does not false-trigger draft skip
+    {
+        tao::updater::ReleaseInfo bodyRel{};
+        bool bodyOk = tao::updater::ParseLatestReleaseJson(
+            "{\"tag_name\":\"v3.1.1\",\"draft\":false,\"prerelease\":false,"
+            "\"body\":\"Fixed \\\"draft\\\": true handling in parser\","
+            "\"assets\":[{\"browser_download_url\":\"https://github.com/ra1nzzz/TaoView/releases/download/v3.1.1/TaoView-Setup-3.1.1-win-x64.exe\"}]}",
+            &bodyRel);
+        Check("P1-M12: ParseLatestReleaseJson ignores '\"draft\": true' inside release body text",
+            bodyOk && bodyRel.found && std::strcmp(bodyRel.tagVersion, "v3.1.1") == 0);
     }
 
     std::printf("=== Native Summary: %d passed, %d failed ===\n", g_passed, g_failed);

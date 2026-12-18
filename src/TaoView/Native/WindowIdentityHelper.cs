@@ -1,7 +1,6 @@
+using System.Buffers;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Text;
-using System.Text.RegularExpressions;
 using TaoView.Models;
 
 namespace TaoView.Native;
@@ -23,6 +22,8 @@ public static class WindowIdentityHelper
 {
     private const ushort VT_BSTR = 8;
     private const ushort VT_LPWSTR = 31;
+    private const string AppsFolderPrefix = "shell:AppsFolder\\";
+    private const string AppIdFlag = "--app-id=";
 
     private static readonly Guid IID_IPropertyStore = new("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
     private static readonly Guid FMTID_AppUserModel = new("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
@@ -45,8 +46,6 @@ public static class WindowIdentityHelper
         "Brave", "BraveBeta", "BraveNightly",
         "Vivaldi", "OperaStable", "OperaGXStable"
     };
-
-    private static readonly Regex AppIdRegex = new(@"--app-id=(?:""([^""]+)""|(\S+))", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     public readonly struct PROPERTYKEY
@@ -90,7 +89,7 @@ public static class WindowIdentityHelper
     public static extern int PropVariantClear(ref PROPVARIANT pvar);
 
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
-    private static extern int SHLoadIndirectString(string pszSource, StringBuilder pszOutBuf, uint cchOutBuf, nint ppvReserved);
+    private static extern int SHLoadIndirectString(string pszSource, [Out] char[] pszOutBuf, uint cchOutBuf, nint ppvReserved);
 
     public static WindowAppIdentity ReadWindowIdentity(nint hwnd, string processName, string executablePath)
     {
@@ -142,17 +141,19 @@ public static class WindowIdentityHelper
         string? relaunchIconResource,
         string? relaunchDisplayName)
     {
-        string? normAumid = string.IsNullOrWhiteSpace(aumid) ? null : aumid.Trim();
-        string? normCmd = string.IsNullOrWhiteSpace(relaunchCommand) ? null : relaunchCommand.Trim();
-        string? normIcon = string.IsNullOrWhiteSpace(relaunchIconResource) ? null : relaunchIconResource.Trim();
-        string? normName = string.IsNullOrWhiteSpace(relaunchDisplayName) ? null : relaunchDisplayName.Trim();
+        string? normAumid = TrimOrNull(aumid);
+        string? normCmd = TrimOrNull(relaunchCommand);
+        string? normIcon = TrimOrNull(relaunchIconResource);
+        string? normName = TrimOrNull(relaunchDisplayName);
 
-        string? appId = ExtractChromiumAppId(normCmd);
-        bool hasAppFlag = !string.IsNullOrEmpty(appId) ||
-                          (normCmd is not null && normCmd.Contains("--app=", StringComparison.OrdinalIgnoreCase));
+        ReadOnlySpan<char> appIdSpan = ReadOnlySpan<char>.Empty;
+        bool hasAppId = normCmd is not null &&
+            TryExtractChromiumAppIdSpan(normCmd.AsSpan(), out appIdSpan);
+        bool hasAppFlag = hasAppId ||
+            (normCmd is not null && normCmd.AsSpan().Contains("--app=".AsSpan(), StringComparison.OrdinalIgnoreCase));
 
         bool isBrowser = ChromiumBrowserProcesses.Contains(processName) ||
-                         processName.EndsWith("_proxy", StringComparison.OrdinalIgnoreCase);
+            processName.EndsWith("_proxy", StringComparison.OrdinalIgnoreCase);
 
         bool isStandalone = false;
         if (isBrowser)
@@ -161,36 +162,36 @@ public static class WindowIdentityHelper
             {
                 isStandalone = true;
             }
-            else if (!string.IsNullOrEmpty(normAumid))
+            else if (normAumid is not null)
             {
-                isStandalone = !IsDefaultBrowserAumid(normAumid);
+                isStandalone = !IsDefaultBrowserAumidSpan(normAumid.AsSpan());
             }
         }
-        else if (!string.IsNullOrEmpty(normAumid) &&
-                 (normAumid.Contains('!', StringComparison.Ordinal) || normAumid.Contains("_crx_", StringComparison.OrdinalIgnoreCase)))
+        else if (normAumid is not null &&
+            (normAumid.Contains('!', StringComparison.Ordinal) ||
+             normAumid.Contains("_crx_", StringComparison.OrdinalIgnoreCase)))
         {
-            // UWP / MSIX / packaged web apps (e.g. ApplicationFrameHost hosting packaged apps)
             isStandalone = true;
         }
 
         string groupKey;
         if (isStandalone)
         {
-            if (!string.IsNullOrEmpty(normAumid))
-                groupKey = "aumid:" + normAumid;
-            else if (!string.IsNullOrEmpty(appId))
-                groupKey = "appid:" + appId;
-            else if (!string.IsNullOrEmpty(normCmd))
-                groupKey = "cmd:" + normCmd;
+            if (normAumid is not null)
+                groupKey = string.Concat("aumid:", normAumid);
+            else if (hasAppId)
+                groupKey = string.Concat("appid:".AsSpan(), appIdSpan);
+            else if (normCmd is not null)
+                groupKey = string.Concat("cmd:", normCmd);
             else
-                groupKey = "proc:" + processName;
+                groupKey = string.Concat("proc:", processName);
         }
         else
         {
-            string exeFile = !string.IsNullOrWhiteSpace(executablePath)
-                ? Path.GetFileName(executablePath)
-                : processName;
-            groupKey = "exe:" + exeFile;
+            ReadOnlySpan<char> exeFile = !string.IsNullOrWhiteSpace(executablePath)
+                ? Path.GetFileName(executablePath.AsSpan())
+                : processName.AsSpan();
+            groupKey = string.Concat("exe:".AsSpan(), exeFile);
         }
 
         return new WindowAppIdentity(normAumid, normCmd, normIcon, normName, isStandalone, groupKey);
@@ -198,33 +199,87 @@ public static class WindowIdentityHelper
 
     public static bool IsDefaultBrowserAumid(string aumid)
     {
-        string s = aumid.Trim();
-        if (DefaultBrowserAumids.Contains(s)) return true;
+        if (string.IsNullOrEmpty(aumid)) return false;
+        return IsDefaultBrowserAumidSpan(aumid.AsSpan().Trim());
+    }
 
-        // Edge/Chrome profile-scoped browser AUMIDs look like "MSEdge.UserData.Profile1" or "Chrome.ABC123"
-        // whereas PWAs always contain "_crx_" (classic) or "!" (Win11 MSIX package like "muse.ai-B8452CE7_...!App").
-        if (s.Contains('!', StringComparison.Ordinal) || s.Contains("_crx_", StringComparison.OrdinalIgnoreCase))
+    private static bool IsDefaultBrowserAumidSpan(ReadOnlySpan<char> s)
+    {
+        if (s.IsEmpty) return false;
+
+        if (s.IndexOf('!') >= 0 || s.Contains("_crx_".AsSpan(), StringComparison.OrdinalIgnoreCase))
             return false;
 
-        if (s.StartsWith("MSEdge.", StringComparison.OrdinalIgnoreCase) ||
-            s.StartsWith("MSEdgeBeta.", StringComparison.OrdinalIgnoreCase) ||
-            s.StartsWith("MSEdgeDev.", StringComparison.OrdinalIgnoreCase) ||
-            s.StartsWith("MSEdgeCanary.", StringComparison.OrdinalIgnoreCase) ||
-            s.StartsWith("Chrome.", StringComparison.OrdinalIgnoreCase) ||
-            s.StartsWith("Brave.", StringComparison.OrdinalIgnoreCase))
+        if (s.StartsWith("MSEdge", StringComparison.OrdinalIgnoreCase))
         {
-            return true;
+            return s.Length == 6 || s[6] == '.' ||
+                s.Equals("MSEdgeBeta".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("MSEdgeBeta.".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("MSEdgeDev".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("MSEdgeDev.".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("MSEdgeCanary".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("MSEdgeCanary.".AsSpan(), StringComparison.OrdinalIgnoreCase);
         }
 
-        return false;
+        if (s.StartsWith("Chrome", StringComparison.OrdinalIgnoreCase))
+        {
+            return s.Length == 6 || s[6] == '.' ||
+                s.Equals("ChromeBeta".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("ChromeDev".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("ChromeCanary".AsSpan(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (s.StartsWith("Brave", StringComparison.OrdinalIgnoreCase))
+        {
+            return s.Length == 5 || s[5] == '.' ||
+                s.Equals("BraveBeta".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("BraveNightly".AsSpan(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        return s.Equals("Vivaldi".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            s.Equals("OperaStable".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            s.Equals("OperaGXStable".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            DefaultBrowserAumids.Contains(s.ToString());
     }
 
     public static string? ExtractChromiumAppId(string? argsOrCommand)
     {
-        if (string.IsNullOrWhiteSpace(argsOrCommand)) return null;
-        var m = AppIdRegex.Match(argsOrCommand);
-        if (!m.Success) return null;
-        return !string.IsNullOrEmpty(m.Groups[1].Value) ? m.Groups[1].Value : m.Groups[2].Value;
+        if (string.IsNullOrEmpty(argsOrCommand)) return null;
+        return TryExtractChromiumAppIdSpan(argsOrCommand.AsSpan(), out ReadOnlySpan<char> span)
+            ? new string(span)
+            : null;
+    }
+
+    internal static bool TryExtractChromiumAppIdSpan(ReadOnlySpan<char> input, out ReadOnlySpan<char> appId)
+    {
+        appId = ReadOnlySpan<char>.Empty;
+        if (input.Length <= AppIdFlag.Length) return false;
+        if (input.IndexOf('-') < 0) return false;
+
+        int idx = input.IndexOf(AppIdFlag.AsSpan(), StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return false;
+
+        int start = idx + AppIdFlag.Length;
+        if (start >= input.Length) return false;
+
+        if (input[start] == '"')
+        {
+            int contentStart = start + 1;
+            int closeOffset = input[contentStart..].IndexOf('"');
+            if (closeOffset <= 0) return false;
+            appId = input.Slice(contentStart, closeOffset);
+            return true;
+        }
+
+        int end = start;
+        while (end < input.Length && !char.IsWhiteSpace(input[end]))
+        {
+            end++;
+        }
+
+        if (end <= start) return false;
+        appId = input.Slice(start, end - start);
+        return true;
     }
 
     public static bool TrySplitCommandLine(string? commandLine, out string exePath, out string arguments)
@@ -233,25 +288,31 @@ public static class WindowIdentityHelper
         arguments = string.Empty;
         if (string.IsNullOrWhiteSpace(commandLine)) return false;
 
-        string s = commandLine.Trim();
+        ReadOnlySpan<char> s = commandLine.AsSpan().Trim();
         if (s[0] == '"')
         {
-            int close = s.IndexOf('"', 1);
-            if (close <= 1) return false;
-            exePath = s[1..close].Trim();
-            arguments = close + 1 < s.Length ? s[(close + 1)..].Trim() : string.Empty;
-            return exePath.Length > 0;
+            int close = s[1..].IndexOf('"');
+            if (close <= 0) return false;
+            close += 1;
+            ReadOnlySpan<char> exeSpan = s.Slice(1, close - 1).Trim();
+            if (exeSpan.IsEmpty) return false;
+            exePath = new string(exeSpan);
+            arguments = close + 1 < s.Length ? new string(s[(close + 1)..].Trim()) : string.Empty;
+            return true;
         }
 
         int space = s.IndexOf(' ');
         if (space < 0)
         {
-            exePath = s;
+            exePath = new string(s);
             return true;
         }
-        exePath = s[..space].Trim();
-        arguments = s[(space + 1)..].Trim();
-        return exePath.Length > 0;
+
+        ReadOnlySpan<char> unquotedExe = s[..space].Trim();
+        if (unquotedExe.IsEmpty) return false;
+        exePath = new string(unquotedExe);
+        arguments = new string(s[(space + 1)..].Trim());
+        return true;
     }
 
     public static bool IsPinnedAppMatch(PinnedAppItem pin, WindowItem win)
@@ -261,57 +322,92 @@ public static class WindowIdentityHelper
 
         if (pin.Kind != PinnedItemKind.App) return false;
 
-        // 1. Exact AUMID match (handles Win11 MSIX Edge PWAs like Muse and classic AUMID pins)
-        string? pinAumid = GetEffectivePinAumid(pin);
-        if (!string.IsNullOrEmpty(pinAumid) && !string.IsNullOrEmpty(win.AppUserModelId))
+        // 1. Exact AUMID match (zero-allocation span path)
+        ReadOnlySpan<char> pinAumid = GetEffectivePinAumidSpan(pin);
+        ReadOnlySpan<char> winAumid = win.AppUserModelId.AsSpan();
+        if (!pinAumid.IsEmpty && !winAumid.IsEmpty)
         {
-            return string.Equals(pinAumid, win.AppUserModelId, StringComparison.OrdinalIgnoreCase);
+            return pinAumid.Equals(winAumid, StringComparison.OrdinalIgnoreCase);
         }
 
-        // 2. Chromium --app-id match (handles classic msedge_proxy.exe --app-id=... shortcuts)
-        string? pinAppId = ExtractChromiumAppId(pin.Arguments);
-        string? winAppId = ExtractChromiumAppId(win.RelaunchCommand);
-        if (!string.IsNullOrEmpty(pinAppId) || !string.IsNullOrEmpty(winAppId))
+        // 2. Chromium --app-id match (zero-allocation span parser)
+        bool hasPinAppId = TryExtractChromiumAppIdSpan(pin.Arguments.AsSpan(), out ReadOnlySpan<char> pinAppId);
+        bool hasWinAppId = TryExtractChromiumAppIdSpan(win.RelaunchCommand.AsSpan(), out ReadOnlySpan<char> winAppId);
+        if (hasPinAppId || hasWinAppId)
         {
-            return !string.IsNullOrEmpty(pinAppId) &&
-                   !string.IsNullOrEmpty(winAppId) &&
-                   string.Equals(pinAppId, winAppId, StringComparison.OrdinalIgnoreCase);
+            return hasPinAppId && hasWinAppId &&
+                pinAppId.Equals(winAppId, StringComparison.OrdinalIgnoreCase);
         }
 
-        // 3. CRITICAL: Standalone apps (Edge PWAs, MSIX apps) must NEVER match generic browser pins (e.g. pin-edge)!
-        if (win.IsStandaloneApp || !string.IsNullOrEmpty(pinAumid))
+        // 3. Standalone apps (Edge PWAs, MSIX apps) must never match generic browser pins
+        if (win.IsStandaloneApp || !pinAumid.IsEmpty)
         {
             return false;
         }
 
         // 4. Standard Win32 executable / process match
-        if (!string.IsNullOrEmpty(pin.ExecutablePath) &&
-            !string.IsNullOrEmpty(win.ExecutablePath) &&
-            string.Equals(pin.ExecutablePath, win.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrEmpty(pin.ExecutablePath))
         {
-            return true;
+            if (!string.IsNullOrEmpty(win.ExecutablePath) &&
+                string.Equals(pin.ExecutablePath, win.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            ReadOnlySpan<char> pinExeName = Path.GetFileNameWithoutExtension(pin.ExecutablePath.AsSpan());
+            if (!pinExeName.IsEmpty &&
+                pinExeName.Equals(win.ProcessName.AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
 
-        string pinExeName = string.IsNullOrWhiteSpace(pin.ExecutablePath)
-            ? string.Empty
-            : Path.GetFileNameWithoutExtension(pin.ExecutablePath);
-        return !string.IsNullOrEmpty(pinExeName) &&
-               string.Equals(win.ProcessName, pinExeName, StringComparison.OrdinalIgnoreCase);
+        return false;
     }
 
     public static string? GetEffectivePinAumid(PinnedAppItem pin)
     {
-        if (!string.IsNullOrWhiteSpace(pin.AppUserModelId))
-            return pin.AppUserModelId.Trim();
+        ReadOnlySpan<char> span = GetEffectivePinAumidSpan(pin);
+        if (span.IsEmpty) return null;
+        if (!string.IsNullOrEmpty(pin.AppUserModelId) && span.Length == pin.AppUserModelId.Length)
+            return pin.AppUserModelId;
+        return new string(span);
+    }
 
-        const string prefix = "shell:AppsFolder\\";
-        if (!string.IsNullOrWhiteSpace(pin.ExecutablePath) &&
-            pin.ExecutablePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+    internal static ReadOnlySpan<char> GetEffectivePinAumidSpan(PinnedAppItem pin)
+    {
+        if (!string.IsNullOrEmpty(pin.AppUserModelId))
         {
-            string id = pin.ExecutablePath[prefix.Length..].Trim();
-            return id.Length > 0 ? id : null;
+            ReadOnlySpan<char> trimmed = pin.AppUserModelId.AsSpan().Trim();
+            if (!trimmed.IsEmpty) return trimmed;
         }
-        return null;
+
+        if (!string.IsNullOrEmpty(pin.ExecutablePath) &&
+            pin.ExecutablePath.Length > AppsFolderPrefix.Length &&
+            (pin.ExecutablePath[0] == 's' || pin.ExecutablePath[0] == 'S'))
+        {
+            ReadOnlySpan<char> exe = pin.ExecutablePath.AsSpan();
+            if (exe.StartsWith(AppsFolderPrefix.AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                ReadOnlySpan<char> id = exe[AppsFolderPrefix.Length..].Trim();
+                if (!id.IsEmpty) return id;
+            }
+        }
+
+        return ReadOnlySpan<char>.Empty;
+    }
+
+    private static string? TrimOrNull(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return null;
+        ReadOnlySpan<char> span = value.AsSpan();
+        int start = 0;
+        while (start < span.Length && char.IsWhiteSpace(span[start])) start++;
+        if (start == span.Length) return null;
+        int end = span.Length - 1;
+        while (end > start && char.IsWhiteSpace(span[end])) end--;
+        if (start == 0 && end == span.Length - 1) return value;
+        return new string(span.Slice(start, end - start + 1));
     }
 
     private static string? ReadStringProperty(IPropertyStore store, PROPERTYKEY key)
@@ -339,12 +435,23 @@ public static class WindowIdentityHelper
     private static string? ResolveIndirectString(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
-        string s = raw.Trim();
-        if (!s.StartsWith('@')) return s;
+        string s = TrimOrNull(raw) ?? string.Empty;
+        if (s.Length == 0) return null;
+        if (s[0] != '@') return s;
 
-        var sb = new StringBuilder(256);
-        return SHLoadIndirectString(s, sb, (uint)sb.Capacity, 0) == 0 && sb.Length > 0
-            ? sb.ToString().Trim()
-            : null;
+        char[] buf = ArrayPool<char>.Shared.Rent(256);
+        try
+        {
+            if (SHLoadIndirectString(s, buf, (uint)buf.Length, 0) != 0)
+                return null;
+            int len = Array.IndexOf(buf, '\0');
+            if (len < 0) len = buf.Length;
+            ReadOnlySpan<char> result = buf.AsSpan(0, len).Trim();
+            return result.IsEmpty ? null : new string(result);
+        }
+        finally
+        {
+            ArrayPool<char>.Shared.Return(buf);
+        }
     }
 }

@@ -1,4 +1,6 @@
 #include "updater.h"
+#include "json_dom.h"
+#include "tokens.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winhttp.h>
@@ -82,75 +84,16 @@ int ComparePrerelease(const char* a, const char* b) noexcept {
     return 0;
 }
 
-const char* SkipWs(const char* p) noexcept {
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
-    return p;
-}
-
-// Skips strings safely when locating a top-level boolean field before "assets"
-bool FindBoolFieldTop(const char* json, const char* key, bool* outVal) noexcept {
-    const char* assetsPos = std::strstr(json, "\"assets\"");
-    size_t limitLen = assetsPos ? static_cast<size_t>(assetsPos - json) : std::strlen(json);
-    char pat[64];
-    std::snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char* hit = std::strstr(json, pat);
-    if (!hit || static_cast<size_t>(hit - json) >= limitLen) return false;
-    const char* p = SkipWs(hit + std::strlen(pat));
-    if (*p != ':') return false;
-    p = SkipWs(p + 1);
-    if (std::strncmp(p, "true", 4) == 0) { *outVal = true; return true; }
-    if (std::strncmp(p, "false", 5) == 0) { *outVal = false; return true; }
-    return false;
-}
-
-bool TryExtractJsonStringAfter(const char* haystack, const char* key, char* outBuf, size_t maxOut, const char** outEnd = nullptr) noexcept {
-    char pat[64];
-    std::snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char* cursor = haystack;
-    while (const char* p = std::strstr(cursor, pat)) {
-        const char* afterKey = SkipWs(p + std::strlen(pat));
-        if (*afterKey != ':') {
-            cursor = p + std::strlen(pat);
-            continue;
-        }
-        const char* v = SkipWs(afterKey + 1);
-        if (*v != '"') {
-            cursor = afterKey + 1;
-            continue;
-        }
-        ++v;
-        size_t n = 0;
-        while (*v && *v != '"' && n + 1 < maxOut) {
-            if (*v == '\\' && v[1]) {
-                ++v;
-                switch (*v) {
-                case 'n': outBuf[n++] = '\n'; break;
-                case 'r': outBuf[n++] = '\r'; break;
-                case 't': outBuf[n++] = '\t'; break;
-                default: outBuf[n++] = *v; break;
-                }
-                ++v;
-            } else {
-                outBuf[n++] = *v++;
-            }
-        }
-        outBuf[n] = '\0';
-        if (outEnd) *outEnd = (*v == '"') ? (v + 1) : v;
-        return true;
-    }
-    return false;
-}
-
 bool StartsWithNoCaseW(const wchar_t* s, const wchar_t* prefix) noexcept {
     size_t n = std::wcslen(prefix);
     return _wcsnicmp(s, prefix, n) == 0;
 }
 
-bool EndsWithNoCaseA(const char* s, const char* suffix) noexcept {
-    size_t ls = std::strlen(s);
-    size_t lsf = std::strlen(suffix);
+bool EndsWithNoCaseW(const wchar_t* s, const wchar_t* suffix) noexcept {
+    size_t ls = std::wcslen(s);
+    size_t lsf = std::wcslen(suffix);
     if (ls < lsf) return false;
-    return _stricmp(s + (ls - lsf), suffix) == 0;
+    return _wcsicmp(s + (ls - lsf), suffix) == 0;
 }
 
 bool IsSafeOwnerSlashRepo(const wchar_t* s) noexcept {
@@ -258,100 +201,225 @@ bool ComputeFileSha256Hex(const wchar_t* filePath, char* outHex65) noexcept {
     return ok;
 }
 
-bool ParseLatestReleaseJson(const char* json, ReleaseInfo* outInfo) noexcept {
-    if (!json || !outInfo) return false;
+bool ParseLatestReleaseJsonDetailed(const char* jsonText, bool* outIsNoStable, ReleaseInfo* outInfo) noexcept {
+    if (outIsNoStable) *outIsNoStable = false;
+    if (!jsonText || !outInfo) return false;
     *outInfo = ReleaseInfo{};
-    bool isDraft = false;
-    bool isPre = false;
-    if (FindBoolFieldTop(json, "draft", &isDraft) && isDraft) return false;
-    if (FindBoolFieldTop(json, "prerelease", &isPre) && isPre) return false;
-    if (!TryExtractJsonStringAfter(json, "tag_name", outInfo->tagVersion, sizeof(outInfo->tagVersion))) {
+
+    tao::json::JsonValue root;
+    if (!tao::json::JsonValue::ParseUtf8(jsonText, std::strlen(jsonText), &root) ||
+        root.type != tao::json::JsonType::Object) {
         return false;
     }
 
-    const char* p = json;
-    char urlUtf8[512];
-    const char* endPtr = nullptr;
-    while (TryExtractJsonStringAfter(p, "browser_download_url", urlUtf8, sizeof(urlUtf8), &endPtr)) {
-        wchar_t wurl[512];
-        MultiByteToWideChar(CP_UTF8, 0, urlUtf8, -1, wurl, _countof(wurl));
-        if (IsTrustedDownloadUrl(wurl)) {
-            if (std::strstr(urlUtf8, "Setup") && EndsWithNoCaseA(urlUtf8, ".exe")) {
+    bool isDraft = false;
+    bool isPre = false;
+    if (const auto* d = root.Find("draft", true)) d->GetBool(&isDraft);
+    if (const auto* p = root.Find("prerelease", true)) p->GetBool(&isPre);
+    if (isDraft || isPre) {
+        if (outIsNoStable) *outIsNoStable = true;
+        return false;
+    }
+
+    const auto* tagEl = root.Find("tag_name", true);
+    if (!tagEl || !tagEl->GetUtf8(outInfo->tagVersion, sizeof(outInfo->tagVersion)) || !outInfo->tagVersion[0]) {
+        return false;
+    }
+
+    if (const auto* htmlEl = root.Find("html_url", true)) {
+        wchar_t whtml[512]{};
+        if (htmlEl->GetWString(whtml, _countof(whtml)) && IsTrustedDownloadUrl(whtml)) {
+            std::wcsncpy(outInfo->htmlUrl, whtml, _countof(outInfo->htmlUrl) - 1);
+            outInfo->htmlUrl[_countof(outInfo->htmlUrl) - 1] = L'\0';
+        }
+    }
+
+    const auto* assetsEl = root.Find("assets", true);
+    if (assetsEl && assetsEl->type == tao::json::JsonType::Array) {
+        for (size_t i = 0; i < assetsEl->itemCount; ++i) {
+            const auto& asset = assetsEl->items[i];
+            if (asset.type != tao::json::JsonType::Object) continue;
+            const auto* urlEl = asset.Find("browser_download_url", true);
+            if (!urlEl) continue;
+            wchar_t wurl[512]{};
+            if (!urlEl->GetWString(wurl, _countof(wurl)) || !IsTrustedDownloadUrl(wurl)) continue;
+
+            if (std::wcsstr(wurl, L"Setup") && EndsWithNoCaseW(wurl, L".exe")) {
                 std::wcsncpy(outInfo->setupUrl, wurl, _countof(outInfo->setupUrl) - 1);
                 outInfo->setupUrl[_countof(outInfo->setupUrl) - 1] = L'\0';
                 outInfo->found = true;
-            } else if (EndsWithNoCaseA(urlUtf8, "SHA256SUMS") || EndsWithNoCaseA(urlUtf8, "SHA256SUMS.txt")) {
+            } else if (EndsWithNoCaseW(wurl, L"SHA256SUMS") || EndsWithNoCaseW(wurl, L"SHA256SUMS.txt")) {
                 std::wcsncpy(outInfo->shaSumsUrl, wurl, _countof(outInfo->shaSumsUrl) - 1);
                 outInfo->shaSumsUrl[_countof(outInfo->shaSumsUrl) - 1] = L'\0';
             }
         }
-        p = endPtr;
+    }
+    if (!outInfo->found && outIsNoStable) {
+        *outIsNoStable = true;
     }
     return outInfo->found;
 }
 
-bool CheckLatestUpdateWinHttp(const wchar_t* repoOwnerSlashName, ReleaseInfo* outInfo) noexcept {
-    if (!IsSafeOwnerSlashRepo(repoOwnerSlashName) || !outInfo) return false;
-    *outInfo = ReleaseInfo{};
-    HINTERNET hSession = WinHttpOpen(L"TaoView/3.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+bool ParseLatestReleaseJson(const char* jsonText, ReleaseInfo* outInfo) noexcept {
+    return ParseLatestReleaseJsonDetailed(jsonText, nullptr, outInfo);
+}
+
+UpdateCheckResult CheckLatestUpdateDetailedWinHttp(const wchar_t* repoOwnerSlashName, const char* currentVersion) noexcept {
+    UpdateCheckResult res{};
+    if (!IsSafeOwnerSlashRepo(repoOwnerSlashName)) {
+        res.status = UpdateCheckStatus::ParseError;
+        std::wcsncpy(res.detail, L"更新仓库配置无效。", _countof(res.detail) - 1);
+        return res;
+    }
+
+    wchar_t userAgent[96];
+    std::swprintf(userAgent, _countof(userAgent), L"TaoView/%s", tao::tokens::kVersionW);
+    HINTERNET hSession = WinHttpOpen(userAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSession) return false;
+    if (!hSession) {
+        res.status = UpdateCheckStatus::NetworkError;
+        res.win32Error = GetLastError();
+        std::swprintf(res.detail, _countof(res.detail), L"初始化网络会话失败 (错误 %lu)。", res.win32Error);
+        return res;
+    }
     WinHttpSetTimeouts(hSession, 3000, 5000, 5000, 10000);
 
     HINTERNET hConn = WinHttpConnect(hSession, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
-    if (!hConn) { WinHttpCloseHandle(hSession); return false; }
+    if (!hConn) {
+        res.status = UpdateCheckStatus::NetworkError;
+        res.win32Error = GetLastError();
+        std::swprintf(res.detail, _countof(res.detail), L"连接 GitHub API 失败 (错误 %lu)。", res.win32Error);
+        WinHttpCloseHandle(hSession);
+        return res;
+    }
 
     wchar_t path[256];
     std::swprintf(path, _countof(path), L"/repos/%s/releases/latest", repoOwnerSlashName);
     HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", path, nullptr, WINHTTP_NO_REFERER,
                                         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
-    bool ok = false;
-    if (hReq) {
-        DWORD redirPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &redirPolicy, sizeof(redirPolicy));
-        WinHttpAddRequestHeaders(hReq, L"Accept: application/vnd.github+json\r\n", static_cast<DWORD>(-1L), WINHTTP_ADDREQ_FLAG_ADD);
-        if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-            WinHttpReceiveResponse(hReq, nullptr)) {
-            DWORD statusCode = 0;
-            DWORD statusSize = sizeof(statusCode);
-            if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                    WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX) &&
-                statusCode == 200) {
-                constexpr size_t kMaxResp = 2ULL * 1024ULL * 1024ULL;
-                size_t cap = 65536;
-                size_t total = 0;
-                char* body = static_cast<char*>(HeapAlloc(GetProcessHeap(), 0, cap));
-                DWORD avail = 0;
-                while (body && WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
-                    if (total + avail + 1 > cap) {
-                        size_t nextCap = cap * 2;
-                        while (nextCap < total + avail + 1) nextCap *= 2;
-                        if (nextCap > kMaxResp) nextCap = kMaxResp;
-                        if (nextCap <= total + 1) break;
-                        char* grown = static_cast<char*>(HeapReAlloc(GetProcessHeap(), 0, body, nextCap));
-                        if (!grown) break;
-                        body = grown;
-                        cap = nextCap;
-                    }
-                    DWORD room = static_cast<DWORD>(cap - 1 - total);
-                    DWORD chunk = (avail < room) ? avail : room;
-                    if (chunk == 0) break;
-                    DWORD got = 0;
-                    if (!WinHttpReadData(hReq, body + total, chunk, &got) || got == 0) break;
-                    total += got;
-                }
-                if (body && total > 0) {
-                    body[total] = '\0';
-                    ok = ParseLatestReleaseJson(body, outInfo);
-                }
-                if (body) HeapFree(GetProcessHeap(), 0, body);
-            }
-        }
-        WinHttpCloseHandle(hReq);
+    if (!hReq) {
+        res.status = UpdateCheckStatus::NetworkError;
+        res.win32Error = GetLastError();
+        std::swprintf(res.detail, _countof(res.detail), L"创建更新请求失败 (错误 %lu)。", res.win32Error);
+        WinHttpCloseHandle(hConn);
+        WinHttpCloseHandle(hSession);
+        return res;
     }
+
+    DWORD redirPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &redirPolicy, sizeof(redirPolicy));
+    WinHttpAddRequestHeaders(hReq, L"Accept: application/vnd.github+json\r\n", static_cast<DWORD>(-1L), WINHTTP_ADDREQ_FLAG_ADD);
+
+    if (!WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(hReq, nullptr)) {
+        res.status = UpdateCheckStatus::NetworkError;
+        res.win32Error = GetLastError();
+        std::swprintf(res.detail, _countof(res.detail), L"无法访问更新服务器，请检查网络连接或代理设置 (错误 %lu)。", res.win32Error);
+        WinHttpCloseHandle(hReq);
+        WinHttpCloseHandle(hConn);
+        WinHttpCloseHandle(hSession);
+        return res;
+    }
+
+    DWORD statusCode = 0;
+    DWORD statusSize = sizeof(statusCode);
+    if (!WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
+        res.status = UpdateCheckStatus::NetworkError;
+        res.win32Error = GetLastError();
+        std::swprintf(res.detail, _countof(res.detail), L"读取响应状态失败 (错误 %lu)。", res.win32Error);
+        WinHttpCloseHandle(hReq);
+        WinHttpCloseHandle(hConn);
+        WinHttpCloseHandle(hSession);
+        return res;
+    }
+
+    res.httpStatus = statusCode;
+    if (statusCode == 404) {
+        res.status = UpdateCheckStatus::NoStableRelease;
+        std::wcsncpy(res.detail, L"当前仓库暂无可用的正式发布版本。", _countof(res.detail) - 1);
+        WinHttpCloseHandle(hReq);
+        WinHttpCloseHandle(hConn);
+        WinHttpCloseHandle(hSession);
+        return res;
+    }
+    if (statusCode != 200) {
+        res.status = UpdateCheckStatus::HttpError;
+        std::swprintf(res.detail, _countof(res.detail), L"更新服务器返回异常状态 HTTP %lu。", statusCode);
+        WinHttpCloseHandle(hReq);
+        WinHttpCloseHandle(hConn);
+        WinHttpCloseHandle(hSession);
+        return res;
+    }
+
+    constexpr size_t kMaxResp = 2ULL * 1024ULL * 1024ULL;
+    size_t cap = 65536;
+    size_t total = 0;
+    char* body = static_cast<char*>(HeapAlloc(GetProcessHeap(), 0, cap));
+    DWORD avail = 0;
+    while (body && WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
+        if (total + avail + 1 > cap) {
+            size_t nextCap = cap * 2;
+            while (nextCap < total + avail + 1) nextCap *= 2;
+            if (nextCap > kMaxResp) nextCap = kMaxResp;
+            if (nextCap <= total + 1) break;
+            char* grown = static_cast<char*>(HeapReAlloc(GetProcessHeap(), 0, body, nextCap));
+            if (!grown) break;
+            body = grown;
+            cap = nextCap;
+        }
+        DWORD room = static_cast<DWORD>(cap - 1 - total);
+        DWORD chunk = (avail < room) ? avail : room;
+        if (chunk == 0) break;
+        DWORD got = 0;
+        if (!WinHttpReadData(hReq, body + total, chunk, &got) || got == 0) break;
+        total += got;
+    }
+
+    WinHttpCloseHandle(hReq);
     WinHttpCloseHandle(hConn);
     WinHttpCloseHandle(hSession);
-    return ok;
+
+    if (!body || total == 0) {
+        if (body) HeapFree(GetProcessHeap(), 0, body);
+        res.status = UpdateCheckStatus::ParseError;
+        std::wcsncpy(res.detail, L"更新响应内容为空。", _countof(res.detail) - 1);
+        return res;
+    }
+
+    body[total] = '\0';
+    bool noStable = false;
+    bool parsed = ParseLatestReleaseJsonDetailed(body, &noStable, &res.release);
+    HeapFree(GetProcessHeap(), 0, body);
+
+    if (!parsed) {
+        res.status = noStable ? UpdateCheckStatus::NoStableRelease : UpdateCheckStatus::ParseError;
+        std::wcsncpy(res.detail,
+                     noStable ? L"暂未发现可用的正式版本。" : L"解析更新元数据失败。",
+                     _countof(res.detail) - 1);
+        return res;
+    }
+
+    const char* cur = (currentVersion && *currentVersion) ? currentVersion : tao::tokens::kVersionA;
+    if (CompareSemVer(res.release.tagVersion, cur) > 0) {
+        res.status = UpdateCheckStatus::UpdateAvailable;
+        std::swprintf(res.detail, _countof(res.detail), L"发现新版本 %S（当前 v%S）。", res.release.tagVersion, cur);
+    } else {
+        res.status = UpdateCheckStatus::UpToDate;
+        std::swprintf(res.detail, _countof(res.detail), L"当前已是最新原生版 v%S。", cur);
+    }
+    return res;
+}
+
+bool CheckLatestUpdateWinHttp(const wchar_t* repoOwnerSlashName, ReleaseInfo* outInfo) noexcept {
+    if (!outInfo) return false;
+    *outInfo = ReleaseInfo{};
+    UpdateCheckResult res = CheckLatestUpdateDetailedWinHttp(repoOwnerSlashName, tao::tokens::kVersionA);
+    if (res.status == UpdateCheckStatus::UpdateAvailable || res.status == UpdateCheckStatus::UpToDate) {
+        *outInfo = res.release;
+        return true;
+    }
+    return false;
 }
 
 } // namespace tao::updater

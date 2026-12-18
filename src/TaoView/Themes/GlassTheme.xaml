@@ -5,12 +5,11 @@
                     xmlns:motion="clr-namespace:TaoView.Controls.Motion">
 
     <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="Tokens.xaml" />
+        <ResourceDictionary Source="Typography.xaml" />
+        <ResourceDictionary Source="Materials.xaml" />
         <ResourceDictionary Source="MagicWidgets.xaml" />
     </ResourceDictionary.MergedDictionaries>
-
-    <!-- ==================== Typography (v2 Neutral Magic 视界) ==================== -->
-    <FontFamily x:Key="TaoFontFamily">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI</FontFamily>
-    <FontFamily x:Key="TaoMonoFontFamily">Cascadia Mono, Consolas, Segoe UI</FontFamily>
 
     <!-- ==================== v2 Neutral Smoked Charcoal Material Tokens ==================== -->
     <!-- L1: Desktop Cards & FileCard (#B8141416 -> #C4121214) -->
@@ -31,6 +30,7 @@
     <Color x:Key="TaoGlassHoverColor">#1FFFFFFF</Color>
     <Color x:Key="TaoGlassPressedColor">#14FFFFFF</Color>
     <Color x:Key="TaoGlassSubtleFillColor">#0FFFFFFF</Color>
+    <Color x:Key="TaoGlassControlFillColor">#16FFFFFF</Color>
 
     <!-- Luminous inner borders -->
     <Color x:Key="TaoGlassBorderColor">#33FFFFFF</Color>
@@ -46,11 +46,7 @@
     <Color x:Key="TaoSuccessColor">#3AD29F</Color>
     <Color x:Key="TaoWarningColor">#F2BE00</Color>
 
-    <!-- Pure White 3-Step Typography Hierarchy -->
-    <Color x:Key="TaoTextPrimaryColor">#FFFFFFFF</Color>
-    <Color x:Key="TaoTextCardPrimaryColor">#E6FFFFFF</Color>
-    <Color x:Key="TaoTextSecondaryColor">#B3FFFFFF</Color>
-    <Color x:Key="TaoTextMutedColor">#73FFFFFF</Color>
+    <!-- White text hierarchy (TaoText*Brush) is defined in Tokens.xaml -->
 
     <!-- ==================== Frozen Solid Brushes ==================== -->
     <SolidColorBrush x:Key="TaoGlassBgBrush" Color="{StaticResource TaoGlassBgColor}" />
@@ -60,6 +56,7 @@
     <SolidColorBrush x:Key="TaoGlassHoverBrush" Color="{StaticResource TaoGlassHoverColor}" />
     <SolidColorBrush x:Key="TaoGlassPressedBrush" Color="{StaticResource TaoGlassPressedColor}" />
     <SolidColorBrush x:Key="TaoGlassSubtleFillBrush" Color="{StaticResource TaoGlassSubtleFillColor}" />
+    <SolidColorBrush x:Key="TaoGlassControlFillBrush" Color="{StaticResource TaoGlassControlFillColor}" />
 
     <SolidColorBrush x:Key="TaoGlassBorderBrush" Color="{StaticResource TaoGlassBorderColor}" />
     <SolidColorBrush x:Key="TaoGlassBorderHighlightBrush" Color="{StaticResource TaoGlassBorderHighlightColor}" />
@@ -73,10 +70,6 @@
     <SolidColorBrush x:Key="TaoSuccessBrush" Color="{StaticResource TaoSuccessColor}" />
     <SolidColorBrush x:Key="TaoWarningBrush" Color="{StaticResource TaoWarningColor}" />
 
-    <SolidColorBrush x:Key="TaoTextPrimaryBrush" Color="{StaticResource TaoTextPrimaryColor}" />
-    <SolidColorBrush x:Key="TaoTextCardPrimaryBrush" Color="{StaticResource TaoTextCardPrimaryColor}" />
-    <SolidColorBrush x:Key="TaoTextSecondaryBrush" Color="{StaticResource TaoTextSecondaryColor}" />
-    <SolidColorBrush x:Key="TaoTextMutedBrush" Color="{StaticResource TaoTextMutedColor}" />
 
     <!-- Semantic Theme State Brushes (dynamically swapped by ThemeManager) -->
     <SolidColorBrush x:Key="TaoAccentSoftBgBrush" Color="#403D7FFF" />
@@ -106,7 +99,7 @@
 
     <LinearGradientBrush x:Key="TaoSpecularTopHighlightBrush" StartPoint="0,0" EndPoint="1,0">
         <GradientStop Color="#00FFFFFF" Offset="0.0" />
-        <GradientStop Color="#47FFFFFF" Offset="0.5" />
+        <GradientStop Color="#47FFFFFF" Offset="0.38" />
         <GradientStop Color="#00FFFFFF" Offset="1.0" />
     </LinearGradientBrush>
 
@@ -138,6 +131,87 @@
     <DropShadowEffect x:Key="TaoDockShadow" Color="#000000" BlurRadius="24" ShadowDepth="6" Opacity="0.46" Direction="270" />
     <DropShadowEffect x:Key="TaoPopupShadow" Color="#000000" BlurRadius="16" ShadowDepth="4" Opacity="0.44" Direction="270" />
 
+    <!-- ==================== Keyboard Focus Visuals: two-tone dark outer halo + dynamic accent inner ring ==================== -->
+    <Style x:Key="TaoFocusVisualStyle">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Grid SnapsToDevicePixels="True">
+                        <Border Margin="-4"
+                                BorderThickness="2"
+                                CornerRadius="10"
+                                BorderBrush="{StaticResource TaoFocusOuterHaloBrush}"
+                                Opacity="0.88" />
+                        <Border Margin="-2.5"
+                                BorderThickness="1.5"
+                                CornerRadius="{StaticResource TaoRadius8}"
+                                BorderBrush="{DynamicResource TaoAccentBrush}"
+                                Opacity="0.96" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="TaoFocusVisualPillStyle">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Grid SnapsToDevicePixels="True">
+                        <Border Margin="-3.5"
+                                BorderThickness="2"
+                                CornerRadius="14"
+                                BorderBrush="{StaticResource TaoFocusOuterHaloBrush}"
+                                Opacity="0.88" />
+                        <Border Margin="-2"
+                                BorderThickness="1.5"
+                                CornerRadius="12.5"
+                                BorderBrush="{DynamicResource TaoAccentBrush}"
+                                Opacity="0.96" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="TaoFocusVisualCircleStyle">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Grid SnapsToDevicePixels="True">
+                        <Border Margin="-4"
+                                BorderThickness="2"
+                                CornerRadius="12"
+                                BorderBrush="{StaticResource TaoFocusOuterHaloBrush}"
+                                Opacity="0.88" />
+                        <Border Margin="-2.5"
+                                BorderThickness="1.5"
+                                CornerRadius="10"
+                                BorderBrush="{DynamicResource TaoAccentBrush}"
+                                Opacity="0.96" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Lookless text link button: keyboard-invokable replacement for clickable TextBlocks -->
+    <Style x:Key="TaoLinkButtonStyle" TargetType="Button">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource TaoFocusVisualStyle}" />
+        <Setter Property="HorizontalContentAlignment" Value="Left" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <ContentPresenter />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- ==================== Button Styles (Unified Radius Ladder: 8 / 12 / 18-20 DIP) ==================== -->
     <Style x:Key="TaoTopBarButtonStyle" TargetType="Button">
         <Setter Property="Background" Value="Transparent" />
@@ -146,11 +220,11 @@
         <Setter Property="Padding" Value="7,2" />
         <Setter Property="Height" Value="24" />
         <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeBody}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
-        <Setter Property="Focusable" Value="False" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource TaoFocusVisualStyle}" />
         <Setter Property="motion:TaoMotion.PressScale" Value="0.97" />
         <Setter Property="Template">
             <Setter.Value>
@@ -158,9 +232,9 @@
                     <Grid>
                         <Border x:Name="Bd"
                                 Background="{TemplateBinding Background}"
-                                CornerRadius="8" />
+                                CornerRadius="{StaticResource TaoRadius8}" />
                         <Border x:Name="HoverOverlay"
-                                CornerRadius="8"
+                                CornerRadius="{StaticResource TaoRadius8}"
                                 IsHitTestVisible="False">
                             <Border.Background>
                                 <SolidColorBrush x:Name="HoverBg" Color="#00FFFFFF" />
@@ -179,14 +253,14 @@
                             <MultiDataTrigger.EnterActions>
                                 <BeginStoryboard>
                                     <Storyboard>
-                                        <ColorAnimation Storyboard.TargetName="HoverBg" Storyboard.TargetProperty="Color" To="#20FFFFFF" Duration="0:0:0.12" />
+                                        <ColorAnimation Storyboard.TargetName="HoverBg" Storyboard.TargetProperty="Color" To="#20FFFFFF" Duration="{StaticResource TaoDurationHoverIn}" />
                                     </Storyboard>
                                 </BeginStoryboard>
                             </MultiDataTrigger.EnterActions>
                             <MultiDataTrigger.ExitActions>
                                 <BeginStoryboard>
                                     <Storyboard>
-                                        <ColorAnimation Storyboard.TargetName="HoverBg" Storyboard.TargetProperty="Color" To="#00FFFFFF" Duration="0:0:0.12" />
+                                        <ColorAnimation Storyboard.TargetName="HoverBg" Storyboard.TargetProperty="Color" To="#00FFFFFF" Duration="{StaticResource TaoDurationHoverOut}" />
                                     </Storyboard>
                                 </BeginStoryboard>
                             </MultiDataTrigger.ExitActions>
@@ -212,7 +286,7 @@
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Border x:Name="Bd"
-                            CornerRadius="8"
+                            CornerRadius="{StaticResource TaoRadius8}"
                             Padding="{TemplateBinding Padding}">
                         <Border.Background>
                             <SolidColorBrush x:Name="CloseBg" Color="#00E5484D" />
@@ -228,14 +302,14 @@
                             <MultiDataTrigger.EnterActions>
                                 <BeginStoryboard>
                                     <Storyboard>
-                                        <ColorAnimation Storyboard.TargetName="CloseBg" Storyboard.TargetProperty="Color" To="#FFE5484D" Duration="0:0:0.12" />
+                                        <ColorAnimation Storyboard.TargetName="CloseBg" Storyboard.TargetProperty="Color" To="#FFE5484D" Duration="{StaticResource TaoDurationHoverIn}" />
                                     </Storyboard>
                                 </BeginStoryboard>
                             </MultiDataTrigger.EnterActions>
                             <MultiDataTrigger.ExitActions>
                                 <BeginStoryboard>
                                     <Storyboard>
-                                        <ColorAnimation Storyboard.TargetName="CloseBg" Storyboard.TargetProperty="Color" To="#00E5484D" Duration="0:0:0.12" />
+                                        <ColorAnimation Storyboard.TargetName="CloseBg" Storyboard.TargetProperty="Color" To="#00E5484D" Duration="{StaticResource TaoDurationHoverOut}" />
                                     </Storyboard>
                                 </BeginStoryboard>
                             </MultiDataTrigger.ExitActions>
@@ -257,13 +331,14 @@
     </Style>
 
     <Style x:Key="TaoGlassButtonStyle" TargetType="Button">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource TaoFocusVisualStyle}" />
         <Setter Property="Background" Value="#16FFFFFF" />
         <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
         <Setter Property="BorderBrush" Value="#28FFFFFF" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="14,7" />
         <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeBodyL}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="motion:TaoMotion.PressScale" Value="0.97" />
         <Setter Property="Template">
@@ -274,9 +349,9 @@
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="8" />
+                                CornerRadius="{StaticResource TaoRadius8}" />
                         <Border x:Name="HoverOverlay"
-                                CornerRadius="8"
+                                CornerRadius="{StaticResource TaoRadius8}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 IsHitTestVisible="False">
                             <Border.Background>
@@ -299,16 +374,16 @@
                             <MultiDataTrigger.EnterActions>
                                 <BeginStoryboard>
                                     <Storyboard>
-                                        <ColorAnimation Storyboard.TargetName="GlassHoverBg" Storyboard.TargetProperty="Color" To="#14FFFFFF" Duration="0:0:0.12" />
-                                        <ColorAnimation Storyboard.TargetName="GlassHoverBorder" Storyboard.TargetProperty="Color" To="#26FFFFFF" Duration="0:0:0.12" />
+                                        <ColorAnimation Storyboard.TargetName="GlassHoverBg" Storyboard.TargetProperty="Color" To="#14FFFFFF" Duration="{StaticResource TaoDurationHoverIn}" />
+                                        <ColorAnimation Storyboard.TargetName="GlassHoverBorder" Storyboard.TargetProperty="Color" To="#26FFFFFF" Duration="{StaticResource TaoDurationHoverIn}" />
                                     </Storyboard>
                                 </BeginStoryboard>
                             </MultiDataTrigger.EnterActions>
                             <MultiDataTrigger.ExitActions>
                                 <BeginStoryboard>
                                     <Storyboard>
-                                        <ColorAnimation Storyboard.TargetName="GlassHoverBg" Storyboard.TargetProperty="Color" To="#00FFFFFF" Duration="0:0:0.12" />
-                                        <ColorAnimation Storyboard.TargetName="GlassHoverBorder" Storyboard.TargetProperty="Color" To="#00FFFFFF" Duration="0:0:0.12" />
+                                        <ColorAnimation Storyboard.TargetName="GlassHoverBg" Storyboard.TargetProperty="Color" To="#00FFFFFF" Duration="{StaticResource TaoDurationHoverOut}" />
+                                        <ColorAnimation Storyboard.TargetName="GlassHoverBorder" Storyboard.TargetProperty="Color" To="#00FFFFFF" Duration="{StaticResource TaoDurationHoverOut}" />
                                     </Storyboard>
                                 </BeginStoryboard>
                             </MultiDataTrigger.ExitActions>
@@ -336,7 +411,7 @@
     <Style x:Key="TaoPrimaryButtonStyle" TargetType="Button" BasedOn="{StaticResource TaoGlassButtonStyle}">
         <Setter Property="Background" Value="{DynamicResource TaoAccentSoftBgBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource TaoAccentSoftBorderBrush}" />
-        <Setter Property="Foreground" Value="#FFFFFF" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="motion:TaoMotion.PressScale" Value="0.97" />
         <Setter Property="Template">
@@ -347,8 +422,8 @@
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="1"
-                                CornerRadius="8" />
-                        <Border x:Name="HoverOverlay" CornerRadius="8" BorderThickness="1" IsHitTestVisible="False">
+                                CornerRadius="{StaticResource TaoRadius8}" />
+                        <Border x:Name="HoverOverlay" CornerRadius="{StaticResource TaoRadius8}" BorderThickness="1" IsHitTestVisible="False">
                             <Border.Background>
                                 <SolidColorBrush x:Name="PriHoverBg" Color="#003D7FFF" />
                             </Border.Background>
@@ -367,16 +442,16 @@
                             <MultiDataTrigger.EnterActions>
                                 <BeginStoryboard>
                                     <Storyboard>
-                                        <ColorAnimation Storyboard.TargetName="PriHoverBg" Storyboard.TargetProperty="Color" To="#363D7FFF" Duration="0:0:0.12" />
-                                        <ColorAnimation Storyboard.TargetName="PriHoverBorder" Storyboard.TargetProperty="Color" To="#666EA2FF" Duration="0:0:0.12" />
+                                        <ColorAnimation Storyboard.TargetName="PriHoverBg" Storyboard.TargetProperty="Color" To="#363D7FFF" Duration="{StaticResource TaoDurationHoverIn}" />
+                                        <ColorAnimation Storyboard.TargetName="PriHoverBorder" Storyboard.TargetProperty="Color" To="#666EA2FF" Duration="{StaticResource TaoDurationHoverIn}" />
                                     </Storyboard>
                                 </BeginStoryboard>
                             </MultiDataTrigger.EnterActions>
                             <MultiDataTrigger.ExitActions>
                                 <BeginStoryboard>
                                     <Storyboard>
-                                        <ColorAnimation Storyboard.TargetName="PriHoverBg" Storyboard.TargetProperty="Color" To="#003D7FFF" Duration="0:0:0.12" />
-                                        <ColorAnimation Storyboard.TargetName="PriHoverBorder" Storyboard.TargetProperty="Color" To="#006EA2FF" Duration="0:0:0.12" />
+                                        <ColorAnimation Storyboard.TargetName="PriHoverBg" Storyboard.TargetProperty="Color" To="#003D7FFF" Duration="{StaticResource TaoDurationHoverOut}" />
+                                        <ColorAnimation Storyboard.TargetName="PriHoverBorder" Storyboard.TargetProperty="Color" To="#006EA2FF" Duration="{StaticResource TaoDurationHoverOut}" />
                                     </Storyboard>
                                 </BeginStoryboard>
                             </MultiDataTrigger.ExitActions>
@@ -415,8 +490,8 @@
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="1"
-                                CornerRadius="8" />
-                        <Border x:Name="HoverOverlay" CornerRadius="8" BorderThickness="1" IsHitTestVisible="False">
+                                CornerRadius="{StaticResource TaoRadius8}" />
+                        <Border x:Name="HoverOverlay" CornerRadius="{StaticResource TaoRadius8}" BorderThickness="1" IsHitTestVisible="False">
                             <Border.Background>
                                 <SolidColorBrush x:Name="DanHoverBg" Color="#00E5484D" />
                             </Border.Background>
@@ -435,16 +510,16 @@
                             <MultiDataTrigger.EnterActions>
                                 <BeginStoryboard>
                                     <Storyboard>
-                                        <ColorAnimation Storyboard.TargetName="DanHoverBg" Storyboard.TargetProperty="Color" To="#38E5484D" Duration="0:0:0.12" />
-                                        <ColorAnimation Storyboard.TargetName="DanHoverBorder" Storyboard.TargetProperty="Color" To="#66E5484D" Duration="0:0:0.12" />
+                                        <ColorAnimation Storyboard.TargetName="DanHoverBg" Storyboard.TargetProperty="Color" To="#38E5484D" Duration="{StaticResource TaoDurationHoverIn}" />
+                                        <ColorAnimation Storyboard.TargetName="DanHoverBorder" Storyboard.TargetProperty="Color" To="#66E5484D" Duration="{StaticResource TaoDurationHoverIn}" />
                                     </Storyboard>
                                 </BeginStoryboard>
                             </MultiDataTrigger.EnterActions>
                             <MultiDataTrigger.ExitActions>
                                 <BeginStoryboard>
                                     <Storyboard>
-                                        <ColorAnimation Storyboard.TargetName="DanHoverBg" Storyboard.TargetProperty="Color" To="#00E5484D" Duration="0:0:0.12" />
-                                        <ColorAnimation Storyboard.TargetName="DanHoverBorder" Storyboard.TargetProperty="Color" To="#00E5484D" Duration="0:0:0.12" />
+                                        <ColorAnimation Storyboard.TargetName="DanHoverBg" Storyboard.TargetProperty="Color" To="#00E5484D" Duration="{StaticResource TaoDurationHoverOut}" />
+                                        <ColorAnimation Storyboard.TargetName="DanHoverBorder" Storyboard.TargetProperty="Color" To="#00E5484D" Duration="{StaticResource TaoDurationHoverOut}" />
                                     </Storyboard>
                                 </BeginStoryboard>
                             </MultiDataTrigger.ExitActions>
@@ -469,8 +544,9 @@
         </Setter>
     </Style>
 
-    <!-- ==================== Sleek Pill Toggle Switch ==================== -->
+    <!-- ==================== Sleek Pill Toggle Switch (44x24 Hit Wrapper, Frozen 42x22 Track & 20 DIP ThumbOffset) ==================== -->
     <Style x:Key="TaoToggleSwitchStyle" TargetType="CheckBox">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource TaoFocusVisualPillStyle}" />
         <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -478,34 +554,110 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
-                    <Grid VerticalAlignment="Center">
+                    <Grid Width="44" Height="24" Background="Transparent" VerticalAlignment="Center">
                         <Border x:Name="Track"
                                 Width="42" Height="22"
                                 CornerRadius="11"
                                 Background="#24FFFFFF"
                                 BorderBrush="#2CFFFFFF"
-                                BorderThickness="1">
-                            <Border x:Name="Thumb"
-                                    Width="16" Height="16"
-                                    CornerRadius="8"
-                                    HorizontalAlignment="Left"
-                                    Margin="2,0,0,0"
-                                    Background="#E8E8EC">
-                                <Border.RenderTransform>
-                                    <TranslateTransform x:Name="ThumbOffset" X="0" />
-                                </Border.RenderTransform>
-                            </Border>
+                                BorderThickness="1"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center">
+                            <Grid>
+                                <Border x:Name="TrackOnOverlay"
+                                        Margin="-1"
+                                        CornerRadius="11"
+                                        Background="{DynamicResource TaoAccentBrush}"
+                                        BorderBrush="{DynamicResource TaoAccentSoftBorderBrush}"
+                                        BorderThickness="1"
+                                        Opacity="0"
+                                        IsHitTestVisible="False" />
+                                <Border x:Name="TrackHoverOverlay"
+                                        Margin="-1"
+                                        CornerRadius="11"
+                                        IsHitTestVisible="False">
+                                    <Border.Background>
+                                        <SolidColorBrush x:Name="ToggleHoverBg" Color="#00FFFFFF" />
+                                    </Border.Background>
+                                </Border>
+                                <Border x:Name="Thumb"
+                                        Width="16" Height="16"
+                                        CornerRadius="{StaticResource TaoRadius8}"
+                                        HorizontalAlignment="Left"
+                                        Margin="2,0,0,0"
+                                        Background="#E8E8EC"
+                                        RenderTransformOrigin="0.5,0.5">
+                                    <Border.RenderTransform>
+                                        <TransformGroup>
+                                            <ScaleTransform x:Name="ThumbHoverScale" ScaleX="1" ScaleY="1" />
+                                            <TranslateTransform x:Name="ThumbOffset" X="0" />
+                                        </TransformGroup>
+                                    </Border.RenderTransform>
+                                </Border>
+                            </Grid>
                         </Border>
                     </Grid>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Track" Property="Background" Value="{DynamicResource TaoAccentBrush}" />
-                            <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource TaoAccentSoftBorderBrush}" />
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="True" />
+                            </MultiDataTrigger.Conditions>
                             <Setter TargetName="Thumb" Property="Background" Value="#FFFFFF" />
-                        </Trigger>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Track" Property="Opacity" Value="0.92" />
-                        </Trigger>
+                            <MultiDataTrigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="TrackOnOverlay" Storyboard.TargetProperty="Opacity" To="1" Duration="{StaticResource TaoDurationFast}" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.EnterActions>
+                            <MultiDataTrigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="TrackOnOverlay" Storyboard.TargetProperty="Opacity" To="0" Duration="{StaticResource TaoDurationFast}" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.ExitActions>
+                        </MultiDataTrigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="False" />
+                            </MultiDataTrigger.Conditions>
+                            <Setter TargetName="TrackOnOverlay" Property="Opacity" Value="1" />
+                            <Setter TargetName="Thumb" Property="Background" Value="#FFFFFF" />
+                        </MultiDataTrigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="True" />
+                            </MultiDataTrigger.Conditions>
+                            <MultiDataTrigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <ColorAnimation Storyboard.TargetName="ToggleHoverBg" Storyboard.TargetProperty="Color" To="#16FFFFFF" Duration="{StaticResource TaoDurationHoverIn}" />
+                                        <DoubleAnimation Storyboard.TargetName="ThumbHoverScale" Storyboard.TargetProperty="ScaleX" To="1.06" Duration="{StaticResource TaoDurationHoverIn}" />
+                                        <DoubleAnimation Storyboard.TargetName="ThumbHoverScale" Storyboard.TargetProperty="ScaleY" To="1.06" Duration="{StaticResource TaoDurationHoverIn}" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.EnterActions>
+                            <MultiDataTrigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <ColorAnimation Storyboard.TargetName="ToggleHoverBg" Storyboard.TargetProperty="Color" To="#00FFFFFF" Duration="{StaticResource TaoDurationHoverOut}" />
+                                        <DoubleAnimation Storyboard.TargetName="ThumbHoverScale" Storyboard.TargetProperty="ScaleX" To="1.0" Duration="{StaticResource TaoDurationHoverOut}" />
+                                        <DoubleAnimation Storyboard.TargetName="ThumbHoverScale" Storyboard.TargetProperty="ScaleY" To="1.0" Duration="{StaticResource TaoDurationHoverOut}" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.ExitActions>
+                        </MultiDataTrigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="False" />
+                            </MultiDataTrigger.Conditions>
+                            <Setter TargetName="TrackHoverOverlay" Property="Background" Value="#16FFFFFF" />
+                        </MultiDataTrigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.45" />
                         </Trigger>
@@ -517,6 +669,7 @@
 
     <!-- ==================== Glass Slider ==================== -->
     <Style x:Key="TaoGlassSliderStyle" TargetType="Slider">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource TaoFocusVisualStyle}" />
         <Setter Property="Height" Value="24" />
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="Cursor" Value="Hand" />
@@ -525,13 +678,13 @@
             <Setter.Value>
                 <ControlTemplate TargetType="Slider">
                     <Grid VerticalAlignment="Center">
-                        <Border Height="4" CornerRadius="2" Background="#26FFFFFF" VerticalAlignment="Center" />
+                        <Border Height="4" CornerRadius="{StaticResource TaoRadius2}" Background="#26FFFFFF" VerticalAlignment="Center" />
                         <Track x:Name="PART_Track">
                             <Track.DecreaseRepeatButton>
                                 <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
                                     <RepeatButton.Template>
                                         <ControlTemplate TargetType="RepeatButton">
-                                            <Border Height="4" CornerRadius="2" Background="{DynamicResource TaoAccentBrush}" />
+                                            <Border Height="4" CornerRadius="{StaticResource TaoRadius2}" Background="{DynamicResource TaoAccentBrush}" />
                                         </ControlTemplate>
                                     </RepeatButton.Template>
                                 </RepeatButton>
@@ -546,7 +699,7 @@
                                 </RepeatButton>
                             </Track.IncreaseRepeatButton>
                             <Track.Thumb>
-                                <Thumb Width="14" Height="14">
+                                <Thumb Width="14" Height="14" FocusVisualStyle="{StaticResource TaoFocusVisualCircleStyle}">
                                     <Thumb.Template>
                                         <ControlTemplate TargetType="Thumb">
                                             <Ellipse x:Name="Dot" Fill="#FFFFFF" Stroke="{DynamicResource TaoAccentBrush}" StrokeThickness="2" RenderTransformOrigin="0.5,0.5">
@@ -563,16 +716,16 @@
                                                     <MultiDataTrigger.EnterActions>
                                                         <BeginStoryboard>
                                                             <Storyboard>
-                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale" Storyboard.TargetProperty="ScaleX" To="1.15" Duration="0:0:0.12" />
-                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale" Storyboard.TargetProperty="ScaleY" To="1.15" Duration="0:0:0.12" />
+                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale" Storyboard.TargetProperty="ScaleX" To="1.15" Duration="{StaticResource TaoDurationMicro}" />
+                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale" Storyboard.TargetProperty="ScaleY" To="1.15" Duration="{StaticResource TaoDurationMicro}" />
                                                             </Storyboard>
                                                         </BeginStoryboard>
                                                     </MultiDataTrigger.EnterActions>
                                                     <MultiDataTrigger.ExitActions>
                                                         <BeginStoryboard>
                                                             <Storyboard>
-                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale" Storyboard.TargetProperty="ScaleX" To="1.0" Duration="0:0:0.16" />
-                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale" Storyboard.TargetProperty="ScaleY" To="1.0" Duration="0:0:0.16" />
+                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale" Storyboard.TargetProperty="ScaleX" To="1.0" Duration="{StaticResource TaoDurationFast}" />
+                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale" Storyboard.TargetProperty="ScaleY" To="1.0" Duration="{StaticResource TaoDurationFast}" />
                                                             </Storyboard>
                                                         </BeginStoryboard>
                                                     </MultiDataTrigger.ExitActions>
@@ -591,6 +744,7 @@
 
     <!-- ==================== Glass TextBox & PasswordBox ==================== -->
     <Style x:Key="TaoGlassTextBoxStyle" TargetType="TextBox">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource TaoFocusVisualStyle}" />
         <Setter Property="Background" Value="#14FFFFFF" />
         <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
         <Setter Property="CaretBrush" Value="{DynamicResource TaoAccentBrush}" />
@@ -598,7 +752,7 @@
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="10,6" />
         <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeBodyL}" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Template">
             <Setter.Value>
@@ -607,7 +761,7 @@
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="8">
+                            CornerRadius="{StaticResource TaoRadius8}">
                         <ScrollViewer x:Name="PART_ContentHost" Margin="2,0" VerticalAlignment="Center" />
                     </Border>
                     <ControlTemplate.Triggers>
@@ -622,6 +776,7 @@
     </Style>
 
     <Style x:Key="TaoGlassPasswordBoxStyle" TargetType="PasswordBox">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource TaoFocusVisualStyle}" />
         <Setter Property="Background" Value="#14FFFFFF" />
         <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
         <Setter Property="CaretBrush" Value="{DynamicResource TaoAccentBrush}" />
@@ -629,7 +784,7 @@
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="10,6" />
         <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeBodyL}" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Template">
             <Setter.Value>
@@ -638,7 +793,7 @@
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="8">
+                            CornerRadius="{StaticResource TaoRadius8}">
                         <ScrollViewer x:Name="PART_ContentHost" Margin="2,0" VerticalAlignment="Center" />
                     </Border>
                     <ControlTemplate.Triggers>
@@ -654,13 +809,14 @@
 
     <!-- ==================== Glass ComboBox ==================== -->
     <Style x:Key="TaoGlassComboBoxStyle" TargetType="ComboBox">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource TaoFocusVisualStyle}" />
         <Setter Property="Background" Value="#16FFFFFF" />
         <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
         <Setter Property="BorderBrush" Value="#28FFFFFF" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="10,6" />
         <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeBodyL}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Template">
             <Setter.Value>
@@ -676,7 +832,7 @@
                                             Background="#18FFFFFF"
                                             BorderBrush="#2CFFFFFF"
                                             BorderThickness="1"
-                                            CornerRadius="8">
+                                            CornerRadius="{StaticResource TaoRadius8}">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
@@ -707,17 +863,28 @@
                                IsOpen="{TemplateBinding IsDropDownOpen}"
                                AllowsTransparency="True"
                                Focusable="False"
-                               PopupAnimation="Fade">
-                            <Border Margin="18,4,18,22"
+                               PopupAnimation="None">
+                            <Border x:Name="DropDownSurface"
+                                    Margin="18,4,18,22"
                                     MinWidth="{TemplateBinding ActualWidth}"
                                     MaxHeight="220"
                                     Background="{DynamicResource TaoGlassPopupBrush}"
                                     BorderBrush="{DynamicResource TaoContextMenuBorderBrush}"
                                     BorderThickness="1"
-                                    CornerRadius="12"
+                                    CornerRadius="{StaticResource TaoRadius12}"
                                     Padding="4"
-                                    Effect="{StaticResource TaoPopupShadow}">
+                                    RenderTransformOrigin="0.5,0.0">
+                                <Border.RenderTransform>
+                                    <ScaleTransform x:Name="DropDownScale" ScaleX="1" ScaleY="1" />
+                                </Border.RenderTransform>
                                 <Grid>
+                                    <controls:TaoShadowPlate Elevation="Popup" CornerRadius="12" Margin="-5" />
+                                    <Border Margin="-4"
+                                            CornerRadius="{StaticResource TaoRadius12}"
+                                            Background="{StaticResource TaoLegibilityListPlateBrush}"
+                                            IsHitTestVisible="False"
+                                            Visibility="{DynamicResource TaoGlisseOverlayVisibility}" />
+                                    <controls:GlassDepthOverlay Layer="L3" CornerRadius="12" Margin="-5" Panel.ZIndex="98" />
                                     <controls:GlisseRimOverlay Panel.ZIndex="99"
                                                                Margin="-4"
                                                                CornerRadius="12"
@@ -734,6 +901,23 @@
                             </Border>
                         </Popup>
                     </Grid>
+                    <ControlTemplate.Triggers>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsDropDownOpen, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="True" />
+                            </MultiDataTrigger.Conditions>
+                            <MultiDataTrigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="DropDownSurface" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="{StaticResource TaoDurationMenuOpen}" FillBehavior="Stop" />
+                                        <DoubleAnimation Storyboard.TargetName="DropDownScale" Storyboard.TargetProperty="ScaleX" From="0.96" To="1" Duration="{StaticResource TaoDurationMenuOpen}" FillBehavior="Stop" />
+                                        <DoubleAnimation Storyboard.TargetName="DropDownScale" Storyboard.TargetProperty="ScaleY" From="0.96" To="1" Duration="{StaticResource TaoDurationMenuOpen}" FillBehavior="Stop" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.EnterActions>
+                        </MultiDataTrigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -746,7 +930,7 @@
                     <Setter Property="Template">
                         <Setter.Value>
                             <ControlTemplate TargetType="ComboBoxItem">
-                                <Border x:Name="Bd" Background="Transparent" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                                <Border x:Name="Bd" Background="Transparent" CornerRadius="{StaticResource TaoRadius8}" Padding="{TemplateBinding Padding}">
                                     <ContentPresenter />
                                 </Border>
                                 <ControlTemplate.Triggers>
@@ -767,10 +951,11 @@
 
     <!-- ==================== Sidebar Radio Button (Settings Navigation) ==================== -->
     <Style x:Key="TaoSidebarNavStyle" TargetType="RadioButton">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource TaoFocusVisualStyle}" />
         <Setter Property="Foreground" Value="{StaticResource TaoTextSecondaryBrush}" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeBodyL}" />
         <Setter Property="Padding" Value="12,9" />
         <Setter Property="Margin" Value="0,2" />
         <Setter Property="Cursor" Value="Hand" />
@@ -778,35 +963,108 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd"
-                            Background="{TemplateBinding Background}"
-                            BorderBrush="Transparent"
-                            BorderThickness="1"
-                            CornerRadius="8"
-                            Padding="{TemplateBinding Padding}">
-                        <Grid>
+                    <Grid>
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                CornerRadius="{StaticResource TaoRadius8}" />
+                        <Border x:Name="HoverOverlay"
+                                CornerRadius="{StaticResource TaoRadius8}"
+                                IsHitTestVisible="False">
+                            <Border.Background>
+                                <SolidColorBrush x:Name="SidebarHoverBg" Color="#00FFFFFF" />
+                            </Border.Background>
+                        </Border>
+                        <Grid Margin="{TemplateBinding Padding}">
                             <Border x:Name="ActiveBar"
                                     Width="3" Height="16"
                                     CornerRadius="1.5"
                                     HorizontalAlignment="Left"
                                     Margin="-8,0,0,0"
                                     Background="{DynamicResource TaoAccentBrush}"
-                                    Visibility="Collapsed" />
+                                    Opacity="0"
+                                    RenderTransformOrigin="0.5,0.5"
+                                    IsHitTestVisible="False">
+                                <Border.RenderTransform>
+                                    <ScaleTransform x:Name="ActiveBarScale" ScaleX="1" ScaleY="0" />
+                                </Border.RenderTransform>
+                            </Border>
                             <ContentPresenter VerticalAlignment="Center" />
                         </Grid>
-                    </Border>
+                    </Grid>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="#14FFFFFF" />
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="True" />
+                            </MultiDataTrigger.Conditions>
                             <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
-                        </Trigger>
-                        <Trigger Property="IsChecked" Value="True">
+                            <MultiDataTrigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <ColorAnimation Storyboard.TargetName="SidebarHoverBg" Storyboard.TargetProperty="Color" To="#14FFFFFF" Duration="{StaticResource TaoDurationHoverIn}" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.EnterActions>
+                            <MultiDataTrigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <ColorAnimation Storyboard.TargetName="SidebarHoverBg" Storyboard.TargetProperty="Color" To="#00FFFFFF" Duration="{StaticResource TaoDurationHoverOut}" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.ExitActions>
+                        </MultiDataTrigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="False" />
+                            </MultiDataTrigger.Conditions>
+                            <Setter TargetName="HoverOverlay" Property="Background" Value="#14FFFFFF" />
+                            <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
+                        </MultiDataTrigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="True" />
+                            </MultiDataTrigger.Conditions>
                             <Setter TargetName="Bd" Property="Background" Value="{DynamicResource TaoAccentSelectedBgBrush}" />
                             <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource TaoAccentSelectedBorderBrush}" />
-                            <Setter TargetName="ActiveBar" Property="Visibility" Value="Visible" />
-                            <Setter Property="Foreground" Value="#FFFFFF" />
+                            <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
                             <Setter Property="FontWeight" Value="SemiBold" />
-                        </Trigger>
+                            <MultiDataTrigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="ActiveBarScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="{StaticResource TaoDurationFast}" />
+                                        <DoubleAnimation Storyboard.TargetName="ActiveBar" Storyboard.TargetProperty="Opacity" To="1" Duration="{StaticResource TaoDurationFast}" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.EnterActions>
+                            <MultiDataTrigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="ActiveBarScale" Storyboard.TargetProperty="ScaleY" To="0" Duration="{StaticResource TaoDurationMicro}" />
+                                        <DoubleAnimation Storyboard.TargetName="ActiveBar" Storyboard.TargetProperty="Opacity" To="0" Duration="{StaticResource TaoDurationMicro}" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.ExitActions>
+                        </MultiDataTrigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="False" />
+                            </MultiDataTrigger.Conditions>
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource TaoAccentSelectedBgBrush}" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource TaoAccentSelectedBorderBrush}" />
+                            <Setter TargetName="ActiveBar" Property="RenderTransform">
+                                <Setter.Value>
+                                    <ScaleTransform ScaleX="1" ScaleY="1" />
+                                </Setter.Value>
+                            </Setter>
+                            <Setter TargetName="ActiveBar" Property="Opacity" Value="1" />
+                            <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
+                            <Setter Property="FontWeight" Value="SemiBold" />
+                        </MultiDataTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -820,7 +1078,7 @@
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
         <Setter Property="FontFamily" Value="{StaticResource TaoFontFamily}" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeBody}" />
         <Setter Property="MinWidth" Value="218" />
         <Setter Property="Padding" Value="8" />
         <Setter Property="HasDropShadow" Value="False" />
@@ -829,14 +1087,25 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ContextMenu">
-                    <Border Background="{TemplateBinding Background}"
+                    <Border x:Name="MenuSurface"
+                            Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="{DynamicResource TaoContextMenuCornerRadius}"
                             Padding="{TemplateBinding Padding}"
                             Margin="20,16,20,24"
-                            Effect="{StaticResource TaoFloatShadow}">
+                            RenderTransformOrigin="0.5,0.0">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="MenuOpenScale" ScaleX="1" ScaleY="1" />
+                        </Border.RenderTransform>
                         <Grid>
+                            <controls:TaoShadowPlate Elevation="Float" CornerRadius="16" Margin="-9" />
+                            <Border Margin="-8"
+                                    CornerRadius="{DynamicResource TaoContextMenuCornerRadius}"
+                                    Background="{StaticResource TaoLegibilityListPlateBrush}"
+                                    IsHitTestVisible="False"
+                                    Visibility="{DynamicResource TaoGlisseOverlayVisibility}" />
+                            <controls:GlassDepthOverlay Layer="L3" CornerRadius="16" Margin="-9" Panel.ZIndex="98" />
                             <controls:GlisseRimOverlay Panel.ZIndex="99"
                                                        Margin="-8"
                                                        CornerRadius="{DynamicResource TaoContextMenuGlisseCornerRadius}"
@@ -849,14 +1118,31 @@
                             <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
                         </Grid>
                     </Border>
+                    <ControlTemplate.Triggers>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsOpen, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="True" />
+                            </MultiDataTrigger.Conditions>
+                            <MultiDataTrigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="MenuSurface" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="{StaticResource TaoDurationMenuOpen}" FillBehavior="Stop" />
+                                        <DoubleAnimation Storyboard.TargetName="MenuOpenScale" Storyboard.TargetProperty="ScaleX" From="0.96" To="1" Duration="{StaticResource TaoDurationMenuOpen}" FillBehavior="Stop" />
+                                        <DoubleAnimation Storyboard.TargetName="MenuOpenScale" Storyboard.TargetProperty="ScaleY" From="0.96" To="1" Duration="{StaticResource TaoDurationMenuOpen}" FillBehavior="Stop" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.EnterActions>
+                        </MultiDataTrigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
     </Style>
 
     <Style x:Key="TaoMenuItemStyle" TargetType="MenuItem">
-        <Setter Property="Foreground" Value="#F2FFFFFF" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeBody}" />
         <Setter Property="MinHeight" Value="34" />
         <Setter Property="Padding" Value="10,6" />
         <Setter Property="Margin" Value="0,1" />
@@ -869,7 +1155,7 @@
                                 Background="Transparent"
                                 BorderBrush="Transparent"
                                 BorderThickness="1"
-                                CornerRadius="8"
+                                CornerRadius="{StaticResource TaoRadius8}"
                                 Padding="{TemplateBinding Padding}"
                                 SnapsToDevicePixels="True">
                             <Grid>
@@ -894,8 +1180,8 @@
                                 <TextBlock x:Name="GestureText"
                                            Grid.Column="2"
                                            Text="{TemplateBinding InputGestureText}"
-                                           Foreground="#66FFFFFF"
-                                           FontSize="11"
+                                           Foreground="{StaticResource TaoTextMutedBrush}"
+                                           FontSize="{StaticResource TaoTypeCaption}"
                                            Margin="18,0,0,0"
                                            VerticalAlignment="Center"
                                            Visibility="Visible" />
@@ -919,16 +1205,27 @@
                                IsOpen="{TemplateBinding IsSubmenuOpen}"
                                AllowsTransparency="True"
                                Focusable="False"
-                               PopupAnimation="Fade">
-                            <Border CornerRadius="{DynamicResource TaoContextMenuCornerRadius}"
+                               PopupAnimation="None">
+                            <Border x:Name="SubMenuSurface"
+                                    CornerRadius="{DynamicResource TaoContextMenuCornerRadius}"
                                     Background="{DynamicResource TaoContextMenuSurfaceBrush}"
                                     BorderBrush="{DynamicResource TaoContextMenuBorderBrush}"
                                     BorderThickness="1"
                                     Padding="8"
                                     MinWidth="188"
                                     Margin="20,16,20,24"
-                                    Effect="{StaticResource TaoFloatShadow}">
+                                    RenderTransformOrigin="0.0,0.0">
+                                <Border.RenderTransform>
+                                    <ScaleTransform x:Name="SubMenuOpenScale" ScaleX="1" ScaleY="1" />
+                                </Border.RenderTransform>
                                 <Grid>
+                                    <controls:TaoShadowPlate Elevation="Float" CornerRadius="16" Margin="-9" />
+                                    <Border Margin="-8"
+                                            CornerRadius="{DynamicResource TaoContextMenuCornerRadius}"
+                                            Background="{StaticResource TaoLegibilityListPlateBrush}"
+                                            IsHitTestVisible="False"
+                                            Visibility="{DynamicResource TaoGlisseOverlayVisibility}" />
+                                    <controls:GlassDepthOverlay Layer="L3" CornerRadius="16" Margin="-9" Panel.ZIndex="98" />
                                     <controls:GlisseRimOverlay Panel.ZIndex="99"
                                                                Margin="-8"
                                                                CornerRadius="{DynamicResource TaoContextMenuGlisseCornerRadius}"
@@ -944,6 +1241,21 @@
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsSubmenuOpen, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="True" />
+                            </MultiDataTrigger.Conditions>
+                            <MultiDataTrigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="SubMenuSurface" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="{StaticResource TaoDurationMenuOpen}" FillBehavior="Stop" />
+                                        <DoubleAnimation Storyboard.TargetName="SubMenuOpenScale" Storyboard.TargetProperty="ScaleX" From="0.96" To="1" Duration="{StaticResource TaoDurationMenuOpen}" FillBehavior="Stop" />
+                                        <DoubleAnimation Storyboard.TargetName="SubMenuOpenScale" Storyboard.TargetProperty="ScaleY" From="0.96" To="1" Duration="{StaticResource TaoDurationMenuOpen}" FillBehavior="Stop" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.EnterActions>
+                        </MultiDataTrigger>
                         <Trigger Property="Icon" Value="{x:Null}">
                             <Setter TargetName="IconHost" Property="Visibility" Value="Collapsed" />
                         </Trigger>
@@ -960,7 +1272,7 @@
                         <Trigger Property="IsHighlighted" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{DynamicResource TaoMenuItemHoverBgBrush}" />
                             <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource TaoMenuItemHoverBorderBrush}" />
-                            <Setter Property="Foreground" Value="#FFFFFFFF" />
+                            <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
                             <Setter TargetName="Arrow" Property="Stroke" Value="#E6FFFFFF" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
@@ -974,7 +1286,7 @@
 
     <Style x:Key="TaoDangerMenuItemStyle" TargetType="MenuItem" BasedOn="{StaticResource TaoMenuItemStyle}">
         <Setter Property="Foreground" Value="#FF8589" />
-        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="MenuItem">
@@ -982,7 +1294,7 @@
                             Background="Transparent"
                             BorderBrush="Transparent"
                             BorderThickness="1"
-                            CornerRadius="8"
+                            CornerRadius="{StaticResource TaoRadius8}"
                             Padding="{TemplateBinding Padding}"
                             SnapsToDevicePixels="True">
                         <Grid>
@@ -1056,7 +1368,7 @@
                                         <Thumb>
                                             <Thumb.Template>
                                                 <ControlTemplate TargetType="Thumb">
-                                                    <Border x:Name="ThumbBar" Background="#34FFFFFF" CornerRadius="3" Margin="1.5,1" />
+                                                    <Border x:Name="ThumbBar" Background="#34FFFFFF" CornerRadius="{StaticResource TaoRadius4}" Margin="1.5,1" />
                                                     <ControlTemplate.Triggers>
                                                         <Trigger Property="IsMouseOver" Value="True">
                                                             <Setter TargetName="ThumbBar" Property="Background" Value="#5CFFFFFF" />
@@ -1093,7 +1405,7 @@
                                         <Thumb>
                                             <Thumb.Template>
                                                 <ControlTemplate TargetType="Thumb">
-                                                    <Border x:Name="ThumbBar" Background="#34FFFFFF" CornerRadius="3" Margin="1,1.5" />
+                                                    <Border x:Name="ThumbBar" Background="#34FFFFFF" CornerRadius="{StaticResource TaoRadius4}" Margin="1,1.5" />
                                                     <ControlTemplate.Triggers>
                                                         <Trigger Property="IsMouseOver" Value="True">
                                                             <Setter TargetName="ThumbBar" Property="Background" Value="#5CFFFFFF" />
@@ -1116,5 +1428,38 @@
     </Style>
 
     <Style TargetType="ScrollBar" BasedOn="{StaticResource TaoThinScrollBarStyle}" />
+
+    <!-- ==================== Frosted Glass ToolTip (Implicit Global Style) ==================== -->
+    <Style x:Key="TaoToolTipStyle" TargetType="ToolTip">
+        <Setter Property="Background" Value="{StaticResource TaoToolTipSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource TaoToolTipBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
+        <Setter Property="FontFamily" Value="{StaticResource TaoSmallFontFamily}" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeCaption}" />
+        <Setter Property="Padding" Value="9,5" />
+        <Setter Property="HasDropShadow" Value="False" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToolTip">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{StaticResource TaoRadius8}"
+                            Padding="{TemplateBinding Padding}"
+                            Margin="10,4,10,12">
+                        <Grid>
+                            <controls:TaoShadowPlate Elevation="Popup" CornerRadius="8" Margin="-10,-6,-10,-6" />
+                            <controls:GlassDepthOverlay Layer="L3" CornerRadius="8" Margin="-10,-6,-10,-6" Panel.ZIndex="98" />
+                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="ToolTip" BasedOn="{StaticResource TaoToolTipStyle}" />
 
 </ResourceDictionary>

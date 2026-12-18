@@ -1,10 +1,10 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using TaoView.Models;
+using TaoView.Services;
 
 namespace TaoView.Native;
 
@@ -34,12 +34,25 @@ public sealed class SystemMetricsCollector : ISystemMetricsCollector, IDisposabl
     private IReadOnlyList<DiskMetric> _cachedDisks = Array.Empty<DiskMetric>();
 
     private DateTime _lastNetPoll = DateTime.MinValue;
+    private volatile bool _networkDirty = true;
     private NetworkStatus _cachedNetwork = new();
 
     private DateTime _lastGpuPoll = DateTime.MinValue;
+    private DateTime _lastGpuDemandUtc = DateTime.MinValue;
     private double _cachedGpuPercent;
     private List<PerformanceCounter>? _gpuCounters;
     private bool _gpuCountersInitialized;
+
+    private double _cachedCpuPercent;
+    private double _cachedMemUsedGb;
+    private double _cachedMemTotalGb;
+    private double _cachedMemPercent;
+    private int _cachedProcs;
+    private int _cachedThreads;
+    private int _cachedVolumePercent = 50;
+    private bool _cachedMuted;
+    private ImeStatus _cachedIme = new();
+    private bool _disposed;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FILETIME
@@ -149,40 +162,69 @@ public sealed class SystemMetricsCollector : ISystemMetricsCollector, IDisposabl
     {
         _cpuClockGhz = ReadCpuClockGhz();
         _gpuName = ReadPrimaryGpuName();
+        NetworkChange.NetworkAddressChanged += OnNetworkInvalidated;
+        NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityInvalidated;
     }
 
-    public SystemMetrics Collect(string activeTitle, string activeProcess, nint activeHwnd)
+    public SystemMetrics Collect(string activeTitle, string activeProcess, nint activeHwnd) =>
+        Collect(activeTitle, activeProcess, activeHwnd, RuntimeMetricDemand.All);
+
+    internal SystemMetrics Collect(string activeTitle, string activeProcess, nint activeHwnd, RuntimeMetricDemand demand)
     {
-        double cpu = SampleCpuPercent();
-        var (usedGb, totalGb, memPct) = SampleMemory();
-        var (procs, threads) = SampleProcessThreadCounts();
-        double gpu = SampleGpuPercentCached();
-        var disks = SampleDisksCached();
-        var net = SampleNetworkCached();
-        var (volPct, muted) = SampleVolume();
-        var ime = SampleIme(activeHwnd);
+        if ((demand & RuntimeMetricDemand.Cpu) != 0)
+        {
+            _cachedCpuPercent = SampleCpuPercent();
+            (_cachedProcs, _cachedThreads) = SampleProcessThreadCounts();
+        }
+        if ((demand & RuntimeMetricDemand.Memory) != 0)
+        {
+            (_cachedMemUsedGb, _cachedMemTotalGb, _cachedMemPercent) = SampleMemory();
+        }
+        if ((demand & RuntimeMetricDemand.Gpu) != 0)
+        {
+            _lastGpuDemandUtc = DateTime.UtcNow;
+            _cachedGpuPercent = SampleGpuPercentCached();
+        }
+        else if (_gpuCounters is not null && (DateTime.UtcNow - _lastGpuDemandUtc).TotalSeconds > 60)
+        {
+            ReleaseGpuCounters();
+        }
+
+        var disks = (demand & RuntimeMetricDemand.Disks) != 0 ? SampleDisksCached() : _cachedDisks;
+        var net = (demand & RuntimeMetricDemand.Network) != 0 ? SampleNetworkCached() : _cachedNetwork;
+        if ((demand & RuntimeMetricDemand.Audio) != 0)
+        {
+            (_cachedVolumePercent, _cachedMuted) = SampleVolume();
+        }
+        if ((demand & RuntimeMetricDemand.Ime) != 0)
+        {
+            _cachedIme = SampleIme(activeHwnd);
+        }
 
         return new SystemMetrics
         {
-            CpuPercent = Math.Round(cpu, 1),
+            CpuPercent = Math.Round(_cachedCpuPercent, 1),
             CpuClockGhz = _cpuClockGhz,
-            GpuPercent = Math.Round(gpu, 1),
+            GpuPercent = Math.Round(_cachedGpuPercent, 1),
             GpuName = _gpuName,
-            ProcessCount = procs,
-            ThreadCount = threads,
-            MemoryUsedGb = Math.Round(usedGb, 1),
-            MemoryTotalGb = Math.Round(totalGb, 1),
-            MemoryPercent = Math.Round(memPct, 1),
+            ProcessCount = _cachedProcs,
+            ThreadCount = _cachedThreads,
+            MemoryUsedGb = Math.Round(_cachedMemUsedGb, 1),
+            MemoryTotalGb = Math.Round(_cachedMemTotalGb, 1),
+            MemoryPercent = Math.Round(_cachedMemPercent, 1),
             Disks = disks,
-            VolumePercent = volPct,
-            IsMuted = muted,
-            Ime = ime,
+            VolumePercent = _cachedVolumePercent,
+            IsMuted = _cachedMuted,
+            Ime = _cachedIme,
             Network = net,
             ActiveWindowTitle = activeTitle,
             ActiveProcessName = activeProcess,
             Timestamp = DateTime.Now
         };
     }
+
+    private void OnNetworkInvalidated(object? sender, EventArgs e) => _networkDirty = true;
+    private void OnNetworkAvailabilityInvalidated(object? sender, NetworkAvailabilityEventArgs e) => _networkDirty = true;
 
     public void InvalidateDiskCache()
     {
@@ -406,25 +448,38 @@ public sealed class SystemMetricsCollector : ISystemMetricsCollector, IDisposabl
 
     private NetworkStatus SampleNetworkCached()
     {
-        if ((DateTime.UtcNow - _lastNetPoll).TotalSeconds < 5) return _cachedNetwork;
+        if (!_networkDirty && (DateTime.UtcNow - _lastNetPoll).TotalSeconds < 15) return _cachedNetwork;
+        _networkDirty = false;
 
         try
         {
-            var active = NetworkInterface.GetAllNetworkInterfaces()
-                .Where(n => n.OperationalStatus == OperationalStatus.Up &&
-                            n.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
-                            n.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
-                .OrderByDescending(n => n.NetworkInterfaceType == NetworkInterfaceType.Ethernet ? 2 :
-                                        n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ? 1 : 0)
-                .FirstOrDefault();
+            NetworkInterface? best = null;
+            int bestRank = -1;
+            var interfaces = NetworkInterface.GetAllNetworkInterfaces();
+            for (int i = 0; i < interfaces.Length; i++)
+            {
+                var n = interfaces[i];
+                if (n.OperationalStatus != OperationalStatus.Up) continue;
+                var type = n.NetworkInterfaceType;
+                if (type == NetworkInterfaceType.Loopback || type == NetworkInterfaceType.Tunnel) continue;
 
-            _cachedNetwork = active is null
+                int rank = type == NetworkInterfaceType.Ethernet ? 2
+                    : (type == NetworkInterfaceType.Wireless80211 ? 1 : 0);
+                if (rank > bestRank)
+                {
+                    bestRank = rank;
+                    best = n;
+                    if (rank == 2) break;
+                }
+            }
+
+            _cachedNetwork = best is null
                 ? new NetworkStatus { IsConnected = false, ConnectionType = "None", Name = "未连接" }
                 : new NetworkStatus
                 {
                     IsConnected = true,
-                    ConnectionType = active.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ? "WiFi" : "Ethernet",
-                    Name = active.Name
+                    ConnectionType = best.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ? "WiFi" : "Ethernet",
+                    Name = best.Name
                 };
         }
         catch { }
@@ -490,13 +545,8 @@ public sealed class SystemMetricsCollector : ISystemMetricsCollector, IDisposabl
         if (_audioDevice is not null) { try { Marshal.ReleaseComObject(_audioDevice); } catch { } _audioDevice = null; }
     }
 
-    public void Dispose()
+    private void ReleaseGpuCounters()
     {
-        lock (_audioLock)
-        {
-            ReleaseCachedAudioEndpoint();
-            if (_audioEnumObj is not null) { try { Marshal.ReleaseComObject(_audioEnumObj); } catch { } _audioEnumObj = null; }
-        }
         if (_gpuCounters is not null)
         {
             foreach (var pc in _gpuCounters)
@@ -506,6 +556,21 @@ public sealed class SystemMetricsCollector : ISystemMetricsCollector, IDisposabl
             _gpuCounters.Clear();
             _gpuCounters = null;
         }
+        _gpuCountersInitialized = false;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        NetworkChange.NetworkAddressChanged -= OnNetworkInvalidated;
+        NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityInvalidated;
+        lock (_audioLock)
+        {
+            ReleaseCachedAudioEndpoint();
+            if (_audioEnumObj is not null) { try { Marshal.ReleaseComObject(_audioEnumObj); } catch { } _audioEnumObj = null; }
+        }
+        ReleaseGpuCounters();
     }
 
     private static ImeStatus SampleIme(nint hwnd) => InputMethodHelper.SampleCompactStatus(hwnd);

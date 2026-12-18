@@ -32,6 +32,7 @@ struct AppConfig {
 };
 
 void InitDefaultConfig(AppConfig* cfg) noexcept;
+void SetConfigDirectoryOverride(const wchar_t* dirPath) noexcept;
 bool GetConfigDirectory(wchar_t* outDir, size_t cchDir) noexcept;
 bool LoadOrMigrateConfig(AppConfig* outCfg, const wchar_t* overrideDir = nullptr) noexcept;
 bool SaveConfig(const AppConfig& cfg, const wchar_t* overrideDir = nullptr) noexcept;

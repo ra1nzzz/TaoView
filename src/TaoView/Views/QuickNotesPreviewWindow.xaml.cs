@@ -139,9 +139,9 @@ internal static class QuickNotesPreviewHelper
 
 public partial class QuickNotesPreviewWindow : Window
 {
-    private static readonly Brush PrimaryTextBrush = Freeze(Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF));
-    private static readonly Brush SecondaryTextBrush = Freeze(Color.FromArgb(0xB8, 0xFF, 0xFF, 0xFF));
-    private static readonly Brush MutedTextBrush = Freeze(Color.FromArgb(0x78, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush PrimaryTextBrush = TaoBrushes.TextPrimary;
+    private static readonly Brush SecondaryTextBrush = TaoBrushes.TextSecondary;
+    private static readonly Brush MutedTextBrush = TaoBrushes.TextMuted;
     private static readonly Brush AccentBlueBrush = Freeze(Color.FromArgb(0xFF, 0x59, 0xA4, 0xFF));
     private static readonly Brush SuccessMintBrush = Freeze(Color.FromArgb(0xFF, 0x3A, 0xD2, 0x9F));
     private static readonly Brush WarnAmberBrush = Freeze(Color.FromArgb(0xFF, 0xF2, 0xBE, 0x00));
@@ -177,8 +177,10 @@ public partial class QuickNotesPreviewWindow : Window
     private bool _isVersionsTabActive;
     private bool _isClosingAnimated;
     private double _editorFontSize = 15.0;
+    private const string PreviewNotesEditorId = "preview-window";
     private string _pendingContent = string.Empty;
     private string _activeNoteId = string.Empty;
+    private long _activeNoteRevision = 1;
     private string _sidebarFilter = string.Empty;
     private int _lastFindIndex = -1;
 
@@ -212,8 +214,10 @@ public partial class QuickNotesPreviewWindow : Window
 
         _services.Config.ConfigChanged += OnConfigChanged;
         _services.Notes.ActiveNoteChanged += OnNotesActiveChanged;
+        _services.Notes.NoteContentChanged += OnNotesContentChanged;
         _services.Notes.HistoryChanged += OnNotesHistoryChanged;
         _services.Notes.SyncStateChanged += OnNotesSyncStateChanged;
+        _services.Notes.StorageStatusChanged += OnNotesStorageStatusChanged;
         _services.AgentClis.Changed += OnAgentClisChanged;
 
         TaoMotion.ApplyHighContrastFallback(RootSurface);
@@ -271,8 +275,10 @@ public partial class QuickNotesPreviewWindow : Window
 
         _services.Config.ConfigChanged -= OnConfigChanged;
         _services.Notes.ActiveNoteChanged -= OnNotesActiveChanged;
+        _services.Notes.NoteContentChanged -= OnNotesContentChanged;
         _services.Notes.HistoryChanged -= OnNotesHistoryChanged;
         _services.Notes.SyncStateChanged -= OnNotesSyncStateChanged;
+        _services.Notes.StorageStatusChanged -= OnNotesStorageStatusChanged;
         _services.AgentClis.Changed -= OnAgentClisChanged;
     }
 
@@ -282,7 +288,7 @@ public partial class QuickNotesPreviewWindow : Window
     private void ApplyThemeVisuals(TaoViewConfig cfg)
     {
         bool isLiquid = TaoView.Services.ThemeManager.IsLiquidGlass(cfg);
-        RootSurface.CornerRadius = isLiquid ? new CornerRadius(22) : new CornerRadius(16);
+        RootSurface.CornerRadius = isLiquid ? new CornerRadius(22) : new CornerRadius(TaoTokens.RadiusFloat);
         RootSurface.Background = FrostedNoiseHelper.GetL3ModalSurfaceBrush(isLiquid, cfg.General.GlassOpacity);
         RootSurface.BorderBrush = isLiquid
             ? FrostedNoiseHelper.GetL1RimBrush(true)
@@ -372,6 +378,7 @@ public partial class QuickNotesPreviewWindow : Window
     {
         bool switchedNote = !string.Equals(_activeNoteId, entry.Id, StringComparison.OrdinalIgnoreCase);
         _activeNoteId = entry.Id;
+        _activeNoteRevision = entry.Revision > 0 ? entry.Revision : 1;
         _pendingContent = entry.Content ?? string.Empty;
         _hasUnsavedEdits = false;
         _lastFindIndex = -1;
@@ -440,16 +447,54 @@ public partial class QuickNotesPreviewWindow : Window
     {
         if (!_hasUnsavedEdits && !_saveDebounceTimer.IsEnabled) return;
         _saveDebounceTimer.Stop();
-        _hasUnsavedEdits = false;
-        _services.Notes.UpdateActiveNoteContent(_pendingContent);
+        SaveEditorContentCore(flushImmediately: true, showCheck: false);
     }
 
     private void CommitSave(bool showCheck)
     {
         _saveDebounceTimer.Stop();
+        SaveEditorContentCore(flushImmediately: true, showCheck: showCheck);
+    }
+
+    private void SaveEditorContentCore(bool flushImmediately, bool showCheck)
+    {
+        if (string.IsNullOrWhiteSpace(_activeNoteId))
+        {
+            var cur = _services.Notes.GetActiveNote();
+            _activeNoteId = cur.Id;
+            _activeNoteRevision = cur.Revision > 0 ? cur.Revision : 1;
+        }
+
+        var res = _services.Notes.SaveNoteContent(
+            _activeNoteId,
+            _pendingContent,
+            _activeNoteRevision,
+            PreviewNotesEditorId,
+            flushImmediately);
+
+        if (res.Outcome == NoteSaveOutcome.StorageError)
+        {
+            _hasUnsavedEdits = true;
+            HeaderMetaText.Text = $"保存失败：{res.ErrorMessage ?? "写入异常"}";
+            HeaderSaveIcon.IconName = "AlertTriangle";
+            HeaderSaveIcon.Foreground = WarnAmberBrush;
+            return;
+        }
+
+        if (res.Outcome == NoteSaveOutcome.ConflictCreatedCopy && res.Note is not null)
+        {
+            LoadActiveNoteIntoEditor(res.Note, focusEditor: false);
+            RenderHistoryList();
+            HeaderMetaText.Text = "检测到冲突，已另存为冲突副本";
+            return;
+        }
+
         _hasUnsavedEdits = false;
-        _services.Notes.UpdateActiveNoteContent(_pendingContent);
-        UpdateHeaderAndStats(_services.Notes.GetActiveNote());
+        if (res.Note is not null)
+        {
+            _activeNoteRevision = res.Note.Revision > 0 ? res.Note.Revision : 1;
+        }
+        UpdateHeaderAndStats(res.Note ?? _services.Notes.GetActiveNote());
 
         if (showCheck)
         {
@@ -489,6 +534,35 @@ public partial class QuickNotesPreviewWindow : Window
         }
         LoadActiveNoteIntoEditor(entry, focusEditor: false);
         RenderHistoryList();
+    });
+
+    private void OnNotesContentChanged(NoteContentChangedEventArgs args) => Dispatcher.BeginInvoke(() =>
+    {
+        if (string.Equals(args.SourceEditorId, PreviewNotesEditorId, StringComparison.Ordinal))
+            return;
+        if (!string.Equals(args.Note.Id, _activeNoteId, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        if (_hasUnsavedEdits)
+        {
+            HeaderMetaText.Text = "另一编辑窗口已更新（保存时将保留冲突副本）";
+            return;
+        }
+
+        LoadActiveNoteIntoEditor(args.Note, focusEditor: false);
+        RenderHistoryList();
+    });
+
+    private void OnNotesStorageStatusChanged(NotesStorageStatus status) => Dispatcher.BeginInvoke(() =>
+    {
+        if (!string.IsNullOrEmpty(status.LastSaveError))
+        {
+            HeaderMetaText.Text = $"保存失败：{status.LastSaveError}";
+        }
+        else if (status.IsInRecoveryMode)
+        {
+            HeaderMetaText.Text = status.RecoveryWarning ?? "恢复模式：原便签文件已保留";
+        }
     });
 
     private void OnNotesHistoryChanged(IReadOnlyList<QuickNoteEntry> history) => Dispatcher.BeginInvoke(() =>
@@ -575,7 +649,7 @@ public partial class QuickNotesPreviewWindow : Window
         sp.Children.Add(new TextBlock
         {
             Text = label,
-            FontSize = 11.5,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = enabled ? PrimaryTextBrush : MutedTextBrush,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
@@ -768,14 +842,14 @@ public partial class QuickNotesPreviewWindow : Window
             sp.Children.Add(new TextBlock
             {
                 Text = "便签 AI 协作助手",
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = PrimaryTextBrush
             });
             sp.Children.Add(new TextBlock
             {
                 Text = "复用魔法面板本地引擎（agy / codex / stepcode 等）：\n• 直接提问、头脑风暴或讨论当前便签\n• 要求润色/改写/整理时，AI 会生成「修改提案卡」\n• 点击「应用为新版本」才写入，绝不直接覆盖，随时可在版本历史一键回滚",
-                FontSize = 11,
+                FontSize = TaoTokens.TypeCaption,
                 LineHeight = 18,
                 Foreground = SecondaryTextBrush,
                 TextWrapping = TextWrapping.Wrap,
@@ -806,7 +880,7 @@ public partial class QuickNotesPreviewWindow : Window
                 bubble.Child = new TextBlock
                 {
                     Text = turn.Text,
-                    FontSize = 12,
+                    FontSize = TaoTokens.TypeBody,
                     LineHeight = 18,
                     Foreground = PrimaryTextBrush,
                     TextWrapping = TextWrapping.Wrap
@@ -857,7 +931,7 @@ public partial class QuickNotesPreviewWindow : Window
             leftMeta.Children.Add(new TextBlock
             {
                 Text = $"{provName}{timeTag}",
-                FontSize = 10.5,
+                FontSize = TaoTokens.TypeMicro,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = turn.IsError ? DangerRedBrush : AccentBlueBrush,
                 VerticalAlignment = VerticalAlignment.Center
@@ -869,7 +943,7 @@ public partial class QuickNotesPreviewWindow : Window
             stack.Children.Add(new TextBlock
             {
                 Text = turn.Text,
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 LineHeight = 19,
                 Foreground = turn.IsError ? WarnAmberBrush : PrimaryTextBrush,
                 TextWrapping = TextWrapping.Wrap
@@ -880,7 +954,7 @@ public partial class QuickNotesPreviewWindow : Window
             {
                 var propBorder = new Border
                 {
-                    CornerRadius = new CornerRadius(9),
+                    CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                     Background = turn.AppliedVersionNumber.HasValue ? AppliedMintBgBrush : ProposalBgBrush,
                     BorderBrush = turn.AppliedVersionNumber.HasValue ? SuccessMintBrush : ProposalBorderBrush,
                     BorderThickness = new Thickness(1),
@@ -894,7 +968,7 @@ public partial class QuickNotesPreviewWindow : Window
                 var diffBadge = new TextBlock
                 {
                     Text = diffText,
-                    FontSize = 10,
+                    FontSize = TaoTokens.TypeMicro,
                     Foreground = SecondaryTextBrush,
                     VerticalAlignment = VerticalAlignment.Center,
                     Typography = { NumeralAlignment = FontNumeralAlignment.Tabular }
@@ -904,7 +978,7 @@ public partial class QuickNotesPreviewWindow : Window
                 pHeader.Children.Add(new TextBlock
                 {
                     Text = $"修改提案 · {turn.ProposalSummary ?? "建议修订"}",
-                    FontSize = 11,
+                    FontSize = TaoTokens.TypeCaption,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = PrimaryTextBrush,
                     TextTrimming = TextTrimming.CharacterEllipsis
@@ -913,7 +987,7 @@ public partial class QuickNotesPreviewWindow : Window
 
                 var previewBox = new Border
                 {
-                    CornerRadius = new CornerRadius(7),
+                    CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                     Background = CodeBlockBgBrush,
                     BorderBrush = SubtleBorderBrush,
                     BorderThickness = new Thickness(1),
@@ -928,7 +1002,7 @@ public partial class QuickNotesPreviewWindow : Window
                     Content = new TextBlock
                     {
                         Text = turn.ProposedContent,
-                        FontSize = 11,
+                        FontSize = TaoTokens.TypeCaption,
                         LineHeight = 17,
                         Foreground = SecondaryTextBrush,
                         TextWrapping = TextWrapping.Wrap
@@ -943,7 +1017,7 @@ public partial class QuickNotesPreviewWindow : Window
                     Height = 25,
                     Padding = new Thickness(8, 0, 8, 0),
                     Margin = new Thickness(0, 0, 6, 0),
-                    FontSize = 11,
+                    FontSize = TaoTokens.TypeCaption,
                     Content = "复制提案"
                 };
                 string proposedCopy = turn.ProposedContent;
@@ -959,7 +1033,7 @@ public partial class QuickNotesPreviewWindow : Window
                     Style = (Style)FindResource(turn.AppliedVersionNumber.HasValue ? "TaoGlassButtonStyle" : "TaoPrimaryButtonStyle"),
                     Height = 25,
                     Padding = new Thickness(10, 0, 10, 0),
-                    FontSize = 11,
+                    FontSize = TaoTokens.TypeCaption,
                     Content = turn.AppliedVersionNumber.HasValue
                         ? $"已应用为 v{turn.AppliedVersionNumber.Value}"
                         : "应用为新版本",
@@ -991,7 +1065,7 @@ public partial class QuickNotesPreviewWindow : Window
             loading.Child = new TextBlock
             {
                 Text = "AI 正在阅读便签并思考中…",
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = AccentBlueBrush
             };
             AiChatListPanel.Children.Add(loading);
@@ -1039,7 +1113,7 @@ public partial class QuickNotesPreviewWindow : Window
             VersionsListPanel.Children.Add(new TextBlock
             {
                 Text = "每次应用 AI 修改、回滚或点击上方「+ 保存快照」时，系统都会自动保留完整版本记录，随时可一键回滚。",
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 LineHeight = 19,
                 Foreground = MutedTextBrush,
                 TextWrapping = TextWrapping.Wrap,
@@ -1069,7 +1143,7 @@ public partial class QuickNotesPreviewWindow : Window
             var timeTxt = new TextBlock
             {
                 Text = FormatRelativeTime(ver.CreatedAtUtc.ToLocalTime()),
-                FontSize = 10,
+                FontSize = TaoTokens.TypeMicro,
                 Foreground = MutedTextBrush,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -1080,7 +1154,7 @@ public partial class QuickNotesPreviewWindow : Window
             badgeRow.Children.Add(new TextBlock
             {
                 Text = $"v{ver.VersionNumber}",
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 FontWeight = FontWeights.Bold,
                 Foreground = isCurrent ? SuccessMintBrush : AccentBlueBrush,
                 Margin = new Thickness(0, 0, 6, 0)
@@ -1088,7 +1162,7 @@ public partial class QuickNotesPreviewWindow : Window
             badgeRow.Children.Add(new TextBlock
             {
                 Text = isCurrent ? "当前版本" : FormatVersionSourceLabel(ver.Source),
-                FontSize = 10,
+                FontSize = TaoTokens.TypeMicro,
                 Foreground = isCurrent ? SuccessMintBrush : SecondaryTextBrush,
                 VerticalAlignment = VerticalAlignment.Center
             });
@@ -1101,7 +1175,7 @@ public partial class QuickNotesPreviewWindow : Window
                 stack.Children.Add(new TextBlock
                 {
                     Text = ver.Summary,
-                    FontSize = 11.5,
+                    FontSize = TaoTokens.TypeCaption,
                     FontWeight = FontWeights.Medium,
                     Foreground = PrimaryTextBrush,
                     TextTrimming = TextTrimming.CharacterEllipsis,
@@ -1115,7 +1189,7 @@ public partial class QuickNotesPreviewWindow : Window
             var snippetTb = new TextBlock
             {
                 Text = string.IsNullOrEmpty(snippet) ? "（空内容）" : snippet,
-                FontSize = 10.5,
+                FontSize = TaoTokens.TypeMicro,
                 Foreground = MutedTextBrush,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 6)
@@ -1126,7 +1200,7 @@ public partial class QuickNotesPreviewWindow : Window
             var fullPreviewBox = new Border
             {
                 Visibility = Visibility.Collapsed,
-                CornerRadius = new CornerRadius(7),
+                CornerRadius = new CornerRadius(TaoTokens.RadiusMd),
                 Background = CodeBlockBgBrush,
                 BorderBrush = SubtleBorderBrush,
                 BorderThickness = new Thickness(1),
@@ -1140,7 +1214,7 @@ public partial class QuickNotesPreviewWindow : Window
                 Content = new TextBlock
                 {
                     Text = ver.Content ?? string.Empty,
-                    FontSize = 11,
+                    FontSize = TaoTokens.TypeCaption,
                     LineHeight = 17,
                     Foreground = SecondaryTextBrush,
                     TextWrapping = TextWrapping.Wrap
@@ -1157,7 +1231,7 @@ public partial class QuickNotesPreviewWindow : Window
                 Height = 23,
                 Padding = new Thickness(7, 0, 7, 0),
                 Margin = new Thickness(0, 0, 5, 0),
-                FontSize = 10.5,
+                FontSize = TaoTokens.TypeMicro,
                 Content = "查看全文"
             };
             previewBtn.Click += (_, _) =>
@@ -1174,7 +1248,7 @@ public partial class QuickNotesPreviewWindow : Window
                 Height = 23,
                 Padding = new Thickness(7, 0, 7, 0),
                 Margin = new Thickness(0, 0, 5, 0),
-                FontSize = 10.5,
+                FontSize = TaoTokens.TypeMicro,
                 Content = "复制"
             };
             string verContent = ver.Content ?? string.Empty;
@@ -1192,7 +1266,7 @@ public partial class QuickNotesPreviewWindow : Window
                     Style = (Style)FindResource("TaoGlassButtonStyle"),
                     Height = 23,
                     Padding = new Thickness(8, 0, 8, 0),
-                    FontSize = 10.5,
+                    FontSize = TaoTokens.TypeMicro,
                     Content = "回滚到此版"
                 };
                 string versionId = ver.VersionId;
@@ -1357,7 +1431,7 @@ public partial class QuickNotesPreviewWindow : Window
             HistoryListPanel.Children.Add(new TextBlock
             {
                 Text = string.IsNullOrEmpty(q) ? "暂无历史便签" : "没有匹配的便签",
-                FontSize = 11.5,
+                FontSize = TaoTokens.TypeCaption,
                 Foreground = MutedTextBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 24, 0, 0)
@@ -1388,7 +1462,7 @@ public partial class QuickNotesPreviewWindow : Window
             textStack.Children.Add(new TextBlock
             {
                 Text = string.IsNullOrWhiteSpace(note.Title) ? "未命名便签" : note.Title,
-                FontSize = 12,
+                FontSize = TaoTokens.TypeBody,
                 FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Medium,
                 Foreground = PrimaryTextBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -1399,7 +1473,7 @@ public partial class QuickNotesPreviewWindow : Window
             textStack.Children.Add(new TextBlock
             {
                 Text = string.IsNullOrEmpty(snippet) ? "空便签" : snippet,
-                FontSize = 10.5,
+                FontSize = TaoTokens.TypeMicro,
                 Foreground = SecondaryTextBrush,
                 Margin = new Thickness(0, 2, 0, 2),
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -1409,7 +1483,7 @@ public partial class QuickNotesPreviewWindow : Window
             textStack.Children.Add(new TextBlock
             {
                 Text = FormatRelativeTime(note.UpdatedAtUtc.ToLocalTime()) + verMeta,
-                FontSize = 9.5,
+                FontSize = TaoTokens.TypeNano,
                 Foreground = MutedTextBrush
             });
 
@@ -1424,15 +1498,17 @@ public partial class QuickNotesPreviewWindow : Window
                 Padding = new Thickness(4, 0, 4, 0),
                 VerticalAlignment = VerticalAlignment.Top,
                 ToolTip = "删除此便签（点击二次确认）",
-                Opacity = 0.0,
+                Opacity = 0.45,
                 Content = new MorphIcon { IconName = "Trash2", IconSize = 11.5, Foreground = MutedTextBrush }
             };
+            System.Windows.Automation.AutomationProperties.SetName(delBtn, "删除此便签");
             string noteId = note.Id;
             delBtn.Click += (s, ev) =>
             {
                 ev.Handled = true;
                 TaoMotion.ArmOrExecute(delBtn, "确认删", () =>
                 {
+                    FlushPendingSave();
                     _services.Notes.DeleteNote(noteId);
                     LoadActiveNoteIntoEditor(_services.Notes.GetActiveNote(), focusEditor: false);
                     RenderHistoryList();
@@ -1450,7 +1526,7 @@ public partial class QuickNotesPreviewWindow : Window
             card.MouseLeave += (_, _) =>
             {
                 if (!isActive) card.Background = IdleItemBgBrush;
-                delBtn.Opacity = 0.0;
+                if (!delBtn.IsKeyboardFocusWithin) delBtn.Opacity = 0.45;
             };
             card.MouseLeftButtonUp += (_, _) =>
             {
@@ -1478,7 +1554,7 @@ public partial class QuickNotesPreviewWindow : Window
             QuickCopyListPanel.Children.Add(new TextBlock
             {
                 Text = "当前便签为空，切回「编辑」模式输入内容后即可按行一键复制。",
-                FontSize = 13,
+                FontSize = TaoTokens.TypeBodyL,
                 Foreground = MutedTextBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 48, 0, 0)
@@ -1489,7 +1565,7 @@ public partial class QuickNotesPreviewWindow : Window
         QuickCopyListPanel.Children.Add(new TextBlock
         {
             Text = $"共 {blocks.Count} 个可速抄片段 · 单击卡片立即复制，双击回到编辑",
-            FontSize = 11,
+            FontSize = TaoTokens.TypeCaption,
             Foreground = MutedTextBrush,
             Margin = new Thickness(4, 0, 4, 8)
         });
@@ -1536,7 +1612,7 @@ public partial class QuickNotesPreviewWindow : Window
             var copiedTag = new TextBlock
             {
                 Text = "已复制",
-                FontSize = 11,
+                FontSize = TaoTokens.TypeCaption,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = SuccessMintBrush,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -1782,7 +1858,7 @@ public partial class QuickNotesPreviewWindow : Window
         FlushPendingSave();
         if (!_services.Config.Current.NotesSync.Enabled)
         {
-            _services.Shell.OpenSettings(SettingsTab.Widgets);
+            _services.Shell.OpenSettings(SettingsTab.Connections);
             return;
         }
         try

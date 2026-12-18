@@ -27,10 +27,18 @@ public sealed class HerdrService : IHerdrService, IDisposable
         ["devin"] = "Devin"
     };
 
-    private readonly IConfigService _config;
-    private readonly System.Threading.Timer _pollTimer;
-    private readonly List<string> _templateProviderOrder;
+    private const string KeyPoll = "herdr.poll";
+    private const string KeyFileDebounce = "herdr.file-change";
 
+    private readonly IConfigService _config;
+    private readonly RuntimeScheduler _scheduler;
+    private readonly bool _ownsScheduler;
+    private readonly RuntimeActivityState? _activityState;
+    private readonly List<string> _templateProviderOrder;
+    private readonly object _watcherLock = new();
+
+    private FileSystemWatcher? _sharedWatcher;
+    private FileSystemWatcher? _terminalsWatcher;
     private HerdrQuotaSnapshot _latestQuota = new();
     private HerdrAgentsSnapshot _latestAgents = new();
     private string _lastQuotaSig = string.Empty;
@@ -38,6 +46,7 @@ public sealed class HerdrService : IHerdrService, IDisposable
     private DateTime _lastCliLsPollUtc = DateTime.MinValue;
     private List<HerdrAgentEntry>? _cachedCliAgents;
     private int _polling;
+    private bool _disposed;
 
     public string OfficialUrl => "https://herdr.dev";
     public HerdrQuotaSnapshot LatestQuota => _latestQuota;
@@ -47,11 +56,19 @@ public sealed class HerdrService : IHerdrService, IDisposable
     public event Action<HerdrAgentsSnapshot>? AgentsUpdated;
 
     public HerdrService(IConfigService config)
+        : this(config, null, null)
+    {
+    }
+
+    internal HerdrService(IConfigService config, RuntimeScheduler? scheduler, RuntimeActivityState? activityState)
     {
         _config = config;
+        _ownsScheduler = scheduler is null;
+        _scheduler = scheduler ?? new RuntimeScheduler();
+        _activityState = activityState;
         _templateProviderOrder = LoadProviderOrderFromTemplate();
-        _pollTimer = new System.Threading.Timer(_ => PollIfEnabled(), null, Timeout.Infinite, Timeout.Infinite);
         _config.ConfigChanged += OnConfigChanged;
+        if (_activityState is not null) _activityState.StateChanged += OnActivityStateChanged;
         UpdateTimerState(_config.Current);
     }
 
@@ -81,46 +98,90 @@ public sealed class HerdrService : IHerdrService, IDisposable
 
     public void OpenHerdrWebsite()
     {
-        try
-        {
-            Process.Start(new ProcessStartInfo(OfficialUrl) { UseShellExecute = true });
-        }
+        try { Process.Start(new ProcessStartInfo(OfficialUrl) { UseShellExecute = true }); }
         catch { }
     }
 
     public void LaunchOrFocusHerdr()
     {
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string appExe = Path.Combine(localAppData, @"Programs\herdr-app\herdr-app.exe");
+        string appExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\herdr-app\herdr-app.exe");
         if (File.Exists(appExe))
         {
-            try
-            {
-                Process.Start(new ProcessStartInfo(appExe) { UseShellExecute = true });
-                return;
-            }
+            try { Process.Start(new ProcessStartInfo(appExe) { UseShellExecute = true }); return; }
             catch { }
         }
         OpenHerdrWebsite();
     }
 
-    public void RefreshNow()
-    {
-        Task.Run(PollCore);
-    }
+    public void RefreshNow() => Task.Run(PollCore);
 
     private void OnConfigChanged(TaoViewConfig cfg) => UpdateTimerState(cfg);
+    private void OnActivityStateChanged(RuntimeActivitySnapshot _) => UpdateTimerState(_config.Current);
 
     private void UpdateTimerState(TaoViewConfig cfg)
     {
+        if (_disposed) return;
+
         bool anyEnabled = IsAnyHerdrWidgetEnabled(cfg);
-        if (anyEnabled)
+        var act = _activityState?.Current;
+        bool paused = act is not null && (act.IsSystemSuspended || act.IsSessionLocked || (act.IsFullscreenForeground && act.PauseOnFullscreen));
+
+        if (anyEnabled && !paused)
         {
-            _pollTimer.Change(150, 3500);
+            int periodMs = EnsureWatchersAttached() ? 10_000 : 3_500;
+            _scheduler.SchedulePeriodic(KeyPoll, TimeSpan.FromMilliseconds(150), TimeSpan.FromMilliseconds(periodMs), _ => PollIfEnabled(), RuntimeWorkClass.BackgroundTelemetry);
         }
         else
         {
-            _pollTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            _scheduler.Cancel(KeyPoll);
+            _scheduler.Cancel(KeyFileDebounce);
+            if (!anyEnabled) DisposeWatchers();
+        }
+    }
+
+    private bool EnsureWatchersAttached()
+    {
+        lock (_watcherLock)
+        {
+            if (_disposed) return false;
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            _sharedWatcher ??= TryCreateWatcher(Path.Combine(userProfile, @".config\herdr-app"), "shared.json");
+            _terminalsWatcher ??= TryCreateWatcher(Path.Combine(localAppData, @"herdr-core\default"), "terminals.json");
+            return _sharedWatcher is not null || _terminalsWatcher is not null;
+        }
+    }
+
+    private FileSystemWatcher? TryCreateWatcher(string directory, string filter)
+    {
+        try
+        {
+            if (!Directory.Exists(directory)) return null;
+            var w = new FileSystemWatcher(directory, filter)
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
+                EnableRaisingEvents = true
+            };
+            w.Changed += OnWatchedFileChanged;
+            w.Created += OnWatchedFileChanged;
+            w.Renamed += OnWatchedFileChanged;
+            return w;
+        }
+        catch { return null; }
+    }
+
+    private void OnWatchedFileChanged(object sender, FileSystemEventArgs e)
+    {
+        if (_disposed) return;
+        _scheduler.ScheduleDebounce(KeyFileDebounce, TimeSpan.FromMilliseconds(150), _ => PollIfEnabled(), RuntimeWorkClass.BackgroundTelemetry, maxWait: TimeSpan.FromMilliseconds(450));
+    }
+
+    private void DisposeWatchers()
+    {
+        lock (_watcherLock)
+        {
+            if (_sharedWatcher is not null) { try { _sharedWatcher.Dispose(); } catch { } _sharedWatcher = null; }
+            if (_terminalsWatcher is not null) { try { _terminalsWatcher.Dispose(); } catch { } _terminalsWatcher = null; }
         }
     }
 
@@ -607,10 +668,7 @@ public sealed class HerdrService : IHerdrService, IDisposable
             using var sr = new StreamReader(fs, Encoding.UTF8);
             return sr.ReadToEnd();
         }
-        catch
-        {
-            return null;
-        }
+        catch { return null; }
     }
 
     private static string FormatCountdown(DateTimeOffset? target)
@@ -623,17 +681,11 @@ public sealed class HerdrService : IHerdrService, IDisposable
         return $"{Math.Max(1, (int)span.TotalMinutes)}m";
     }
 
-    private static int StateRank(string state)
-    {
-        if (AgentStageService.IsNeedsHelpState(state)) return 0;
-        return state.ToLowerInvariant() switch
+    private static int StateRank(string state) =>
+        AgentStageService.IsNeedsHelpState(state) ? 0 : state.ToLowerInvariant() switch
         {
-            "working" => 1,
-            "idle" => 2,
-            "done" => 3,
-            _ => 4
+            "working" => 1, "idle" => 2, "done" => 3, _ => 4
         };
-    }
 
     private static string BuildQuotaSignature(HerdrQuotaSnapshot s)
     {
@@ -663,19 +715,11 @@ public sealed class HerdrService : IHerdrService, IDisposable
     private static string GetString(JsonElement el, string prop)
         => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? string.Empty : string.Empty;
 
-    private static double GetDouble(JsonElement el, string prop)
-    {
-        if (!el.TryGetProperty(prop, out var v)) return 0;
-        if (v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d)) return d;
-        return 0;
-    }
+    private static double GetDouble(JsonElement el, string prop) =>
+        el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d) ? d : 0;
 
-    private static long GetLong(JsonElement el, string prop)
-    {
-        if (!el.TryGetProperty(prop, out var v)) return 0;
-        if (v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var l)) return l;
-        return 0;
-    }
+    private static long GetLong(JsonElement el, string prop) =>
+        el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var l) ? l : 0;
 
     private static DateTimeOffset? GetUnixMs(JsonElement el, string prop)
     {
@@ -695,7 +739,13 @@ public sealed class HerdrService : IHerdrService, IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         _config.ConfigChanged -= OnConfigChanged;
-        _pollTimer.Dispose();
+        if (_activityState is not null) _activityState.StateChanged -= OnActivityStateChanged;
+        _scheduler.Cancel(KeyPoll);
+        _scheduler.Cancel(KeyFileDebounce);
+        DisposeWatchers();
+        if (_ownsScheduler) _scheduler.Dispose();
     }
 }

@@ -28,7 +28,7 @@
                 Visibility="Collapsed"
                 MouseEnter="PeekTriggerStrip_MouseEnter">
             <Border Width="116" Height="3.5"
-                    CornerRadius="2"
+                    CornerRadius="{StaticResource TaoRadius2}"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Bottom"
                     Margin="0,0,0,2"
@@ -58,12 +58,11 @@
                         VerticalAlignment="Bottom"
                         MinWidth="120"
                         MinHeight="72"
-                        CornerRadius="24"
-                        Background="{StaticResource TaoDockSurfaceGradient}"
-                        BorderBrush="#33FFFFFF"
+                        CornerRadius="{StaticResource TaoRadius24}"
+                        Background="{DynamicResource TaoDockSurfaceGradient}"
+                        BorderBrush="{DynamicResource TaoGlassBorderBrush}"
                         BorderThickness="1"
-                        RenderTransformOrigin="0.5,0.5"
-                        Effect="{StaticResource TaoDockShadow}">
+                        RenderTransformOrigin="0.5,0.5">
                     <Border.RenderTransform>
                         <TransformGroup>
                             <ScaleTransform x:Name="DockPillScale" ScaleX="1" ScaleY="1" />
@@ -71,6 +70,8 @@
                         </TransformGroup>
                     </Border.RenderTransform>
                     <Grid>
+                        <controls:TaoShadowPlate Elevation="Dock" CornerRadius="24" Margin="-1" />
+
                         <!-- Subtle 64x64 monochrome noise layer clipped to capsule -->
                         <Border x:Name="DockNoiseLayer"
                                 CornerRadius="23"
@@ -81,8 +82,10 @@
                                 Height="1"
                                 VerticalAlignment="Top"
                                 Margin="16,0,16,0"
-                                Background="{StaticResource TaoSpecularTopHighlightBrush}"
+                                Background="{DynamicResource TaoSpecularTopHighlightBrush}"
                                 IsHitTestVisible="False" />
+
+                        <controls:GlassDepthOverlay Layer="L2" CornerRadius="24" Margin="-1" Panel.ZIndex="98" />
 
                         <!-- Glissé Optical Liquid Glass Rim + Chromatic Bevel (LiquidGlass) -->
                         <controls:GlisseRimOverlay x:Name="DockGlisseRim"

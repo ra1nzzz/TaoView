@@ -7,14 +7,16 @@ namespace TaoView.Services;
 
 /// <summary>
 /// Event-driven, low-overhead TopBar hardware &amp; shell status service (#220):
-/// - Network: reacts immediately to NetworkAddressChanged / NetworkAvailabilityChanged + 12s gentle refresh;
-///   pure .NET NetworkInterface + wlanapi.dll P/Invoke (zero cmd/netsh/powershell).
-/// - Bluetooth: pure bthprops.cpl + SetupAPI/Registry detection (distinguishes active, radio-off, and no-adapter).
-/// - Brightness: on-demand DDC/CI (dxva2.dll) probe when Quick Panel opens; coalesced background slider writes.
-/// - Notifications &amp; Quick Settings: native Win11 UIA / Win+N / Win+A flyout launch with zero taskbar flash.
+/// - Network: reacts immediately to NetworkAddressChanged / NetworkAvailabilityChanged independently.
+/// - Bluetooth &amp; Notifications: demand-gated via RuntimeScheduler + RuntimeActivityState (0 wakeups when hidden/locked/fullscreen).
+/// - Brightness: on-demand DDC/CI probe + latest-wins scheduled writes via RuntimeScheduler (zero sleep loops).
 /// </summary>
 public sealed class TopBarStatusService : ITopBarStatusService, IDisposable
 {
+    private const string KeyPoll = "topbar.status.poll";
+    private const string KeyNetDebounce = "topbar.status.net";
+    private const string KeyBrightnessApply = "topbar.status.brightness";
+
     private static readonly HashSet<string> AllowedShellUris = new(StringComparer.OrdinalIgnoreCase)
     {
         "ms-settings:",
@@ -34,114 +36,102 @@ public sealed class TopBarStatusService : ITopBarStatusService, IDisposable
     };
 
     private readonly ITaskbarHelper _taskbar;
-    private readonly System.Threading.Timer _pollTimer;
-    private readonly object _brightnessLock = new();
+    private readonly IConfigService? _config;
+    private readonly RuntimeScheduler _scheduler;
+    private readonly bool _ownsScheduler;
+    private readonly RuntimeActivityState? _activityState;
+    private readonly object _snapshotLock = new();
 
     private TopBarStatusSnapshot _latest = new();
     private int _refreshing;
     private int _pendingBrightness = -1;
-    private bool _brightnessWorkerActive;
     private bool _disposed;
 
-    public TopBarStatusSnapshot Latest => _latest;
+    public TopBarStatusSnapshot Latest => Volatile.Read(ref _latest);
     public event Action<TopBarStatusSnapshot>? StatusUpdated;
 
     public TopBarStatusService(ITaskbarHelper taskbar)
+        : this(taskbar, null, null, null)
+    {
+    }
+
+    internal TopBarStatusService(
+        ITaskbarHelper taskbar,
+        IConfigService? config,
+        RuntimeScheduler? scheduler,
+        RuntimeActivityState? activityState)
     {
         _taskbar = taskbar;
+        _config = config;
+        _ownsScheduler = scheduler is null;
+        _scheduler = scheduler ?? new RuntimeScheduler();
+        _activityState = activityState;
 
         NetworkChange.NetworkAddressChanged += OnSystemNetworkChanged;
         NetworkChange.NetworkAvailabilityChanged += OnSystemNetworkAvailabilityChanged;
+        if (_config is not null) _config.ConfigChanged += OnConfigChanged;
+        if (_activityState is not null) _activityState.StateChanged += OnActivityStateChanged;
 
-        // Initial warm-up after 400ms, then gentle 12s poll (~0.00% idle CPU)
-        _pollTimer = new System.Threading.Timer(_ => _ = RefreshAsync(includeBrightness: false), null, 400, 12_000);
+        SyncPollingSchedule(initialDelayMs: 450);
     }
 
     public Task<TopBarStatusSnapshot> RefreshAsync(bool includeBrightness = false, CancellationToken ct = default)
     {
-        if (_disposed) return Task.FromResult(_latest);
+        if (_disposed || ct.IsCancellationRequested) return Task.FromResult(Latest);
         if (Interlocked.Exchange(ref _refreshing, 1) == 1)
-            return Task.FromResult(_latest);
+            return Task.FromResult(Latest);
 
         return Task.Run(() =>
         {
             try
             {
+                if (_disposed || ct.IsCancellationRequested) return Latest;
                 var net = TopBarHardwareHelper.CollectNetwork();
                 var bt = TopBarHardwareHelper.CollectBluetooth();
                 var notif = TopBarHardwareHelper.ReadNotificationBadge();
                 var bright = includeBrightness
                     ? TopBarHardwareHelper.ProbePrimaryBrightness()
-                    : _latest.Brightness;
+                    : Latest.Brightness;
 
-                var snap = new TopBarStatusSnapshot
-                {
-                    Network = net,
-                    Bluetooth = bt,
-                    Brightness = bright,
-                    Notifications = notif,
-                    UpdatedAt = DateTime.Now
-                };
-
-                _latest = snap;
-                DispatchUi(() => StatusUpdated?.Invoke(snap));
-                return snap;
+                return PublishSnapshot(net, bt, bright, notif);
             }
             catch
             {
-                return _latest;
+                return Latest;
             }
             finally
             {
                 Interlocked.Exchange(ref _refreshing, 0);
             }
-        }, ct);
+        });
     }
 
     public Task<TopBarBluetoothSnapshot> RefreshBluetoothAsync(CancellationToken ct = default)
     {
-        if (_disposed) return Task.FromResult(_latest.Bluetooth);
+        if (_disposed || ct.IsCancellationRequested) return Task.FromResult(Latest.Bluetooth);
         return Task.Run(() =>
         {
             var bt = TopBarHardwareHelper.CollectBluetooth();
-            var snap = new TopBarStatusSnapshot
-            {
-                Network = _latest.Network,
-                Bluetooth = bt,
-                Brightness = _latest.Brightness,
-                Notifications = _latest.Notifications,
-                UpdatedAt = DateTime.Now
-            };
-            _latest = snap;
-            DispatchUi(() => StatusUpdated?.Invoke(snap));
+            var cur = Latest;
+            PublishSnapshot(cur.Network, bt, cur.Brightness, cur.Notifications);
             return bt;
         }, ct);
     }
 
     public Task<bool> ToggleBluetoothRadioAsync(CancellationToken ct = default)
     {
-        // Pure Win32 bthprops.cpl does not expose WinRT Radio power state mutation;
-        // open Windows Bluetooth settings cleanly instead of presenting a broken toggle.
         OpenSettingsUri("ms-settings:bluetooth");
         return Task.FromResult(false);
     }
 
     public Task<TopBarBrightnessSnapshot> ProbeBrightnessAsync(CancellationToken ct = default)
     {
-        if (_disposed) return Task.FromResult(_latest.Brightness);
+        if (_disposed || ct.IsCancellationRequested) return Task.FromResult(Latest.Brightness);
         return Task.Run(() =>
         {
             var bright = TopBarHardwareHelper.ProbePrimaryBrightness();
-            var snap = new TopBarStatusSnapshot
-            {
-                Network = _latest.Network,
-                Bluetooth = _latest.Bluetooth,
-                Brightness = bright,
-                Notifications = _latest.Notifications,
-                UpdatedAt = DateTime.Now
-            };
-            _latest = snap;
-            DispatchUi(() => StatusUpdated?.Invoke(snap));
+            var cur = Latest;
+            PublishSnapshot(cur.Network, cur.Bluetooth, bright, cur.Notifications);
             return bright;
         }, ct);
     }
@@ -151,60 +141,38 @@ public sealed class TopBarStatusService : ITopBarStatusService, IDisposable
         if (_disposed) return;
         int clamped = Math.Clamp(percent, 0, 100);
 
-        // Optimistically update cached percentage for instant slider feedback
-        if (_latest.Brightness.IsSupported)
+        var cur = Latest;
+        if (cur.Brightness.IsSupported)
         {
-            _latest = new TopBarStatusSnapshot
+            var optimistic = new TopBarBrightnessSnapshot
             {
-                Network = _latest.Network,
-                Bluetooth = _latest.Bluetooth,
-                Brightness = new TopBarBrightnessSnapshot
-                {
-                    IsSupported = true,
-                    Percent = clamped,
-                    DisplayName = _latest.Brightness.DisplayName
-                },
-                Notifications = _latest.Notifications,
-                UpdatedAt = DateTime.Now
+                IsSupported = true,
+                Percent = clamped,
+                DisplayName = cur.Brightness.DisplayName
             };
+            PublishSnapshot(cur.Network, cur.Bluetooth, optimistic, cur.Notifications, notifyUi: false);
         }
 
-        // Coalesce rapid DDC/CI slider drags onto a single latest-wins background loop
-        bool shouldStart = false;
-        lock (_brightnessLock)
-        {
-            _pendingBrightness = clamped;
-            if (!_brightnessWorkerActive)
-            {
-                _brightnessWorkerActive = true;
-                shouldStart = true;
-            }
-        }
-
-        if (shouldStart)
-        {
-            _ = Task.Run(DrainBrightnessQueue);
-        }
+        Interlocked.Exchange(ref _pendingBrightness, clamped);
+        _scheduler.ScheduleDebounce(
+            KeyBrightnessApply,
+            TimeSpan.FromMilliseconds(25),
+            ApplyPendingBrightness,
+            RuntimeWorkClass.Interactive,
+            maxWait: TimeSpan.FromMilliseconds(60));
     }
 
-    private void DrainBrightnessQueue()
+    private void ApplyPendingBrightness(CancellationToken ct)
     {
-        while (!_disposed)
-        {
-            int next;
-            lock (_brightnessLock)
-            {
-                if (_pendingBrightness < 0)
-                {
-                    _brightnessWorkerActive = false;
-                    return;
-                }
-                next = _pendingBrightness;
-                _pendingBrightness = -1;
-            }
+        if (_disposed || ct.IsCancellationRequested) return;
+        int target = Interlocked.Exchange(ref _pendingBrightness, -1);
+        if (target < 0) return;
 
-            TopBarHardwareHelper.TrySetPrimaryBrightness(next);
-            Thread.Sleep(25);
+        TopBarHardwareHelper.TrySetPrimaryBrightness(target);
+
+        if (!_disposed && Volatile.Read(ref _pendingBrightness) >= 0)
+        {
+            _scheduler.ScheduleOnce(KeyBrightnessApply, TimeSpan.FromMilliseconds(25), ApplyPendingBrightness, RuntimeWorkClass.Interactive);
         }
     }
 
@@ -227,14 +195,82 @@ public sealed class TopBarStatusService : ITopBarStatusService, IDisposable
     internal static bool IsAllowedShellUri(string? uri) =>
         !string.IsNullOrWhiteSpace(uri) && AllowedShellUris.Contains(uri.Trim());
 
-    private void OnSystemNetworkChanged(object? sender, EventArgs e)
+    private void OnConfigChanged(TaoViewConfig _) => SyncPollingSchedule();
+    private void OnActivityStateChanged(RuntimeActivitySnapshot _) => SyncPollingSchedule();
+
+    private void SyncPollingSchedule(int initialDelayMs = -1)
     {
-        if (!_disposed) _ = RefreshAsync(includeBrightness: false);
+        if (_disposed) return;
+
+        var cfg = _config?.Current;
+        bool topBarEnabled = cfg is null || (cfg.TopBar.Enabled &&
+            (cfg.TopBar.ShowNetwork || cfg.TopBar.ShowBluetooth || cfg.TopBar.ShowNotifications || cfg.TopBar.ShowQuickPanel));
+        var act = _activityState?.Current;
+        bool suspended = act is not null && (act.IsSystemSuspended || act.IsSessionLocked || (act.IsFullscreenForeground && act.PauseOnFullscreen));
+
+        if (!topBarEnabled || suspended)
+        {
+            _scheduler.Cancel(KeyPoll);
+            return;
+        }
+
+        int periodMs = 15_000;
+        int dueMs = initialDelayMs >= 0 ? initialDelayMs : periodMs;
+        _scheduler.SchedulePeriodic(
+            KeyPoll,
+            TimeSpan.FromMilliseconds(dueMs),
+            TimeSpan.FromMilliseconds(periodMs),
+            ct => RefreshAsync(includeBrightness: false, ct),
+            RuntimeWorkClass.BackgroundTelemetry);
     }
 
-    private void OnSystemNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
+    private void OnSystemNetworkChanged(object? sender, EventArgs e) => ScheduleNetworkRefreshOnly();
+
+    private void OnSystemNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e) => ScheduleNetworkRefreshOnly();
+
+    private void ScheduleNetworkRefreshOnly()
     {
-        if (!_disposed) _ = RefreshAsync(includeBrightness: false);
+        if (_disposed) return;
+        _scheduler.ScheduleDebounce(
+            KeyNetDebounce,
+            TimeSpan.FromMilliseconds(150),
+            ct =>
+            {
+                if (_disposed || ct.IsCancellationRequested) return;
+                try
+                {
+                    var net = TopBarHardwareHelper.CollectNetwork();
+                    var cur = Latest;
+                    PublishSnapshot(net, cur.Bluetooth, cur.Brightness, cur.Notifications);
+                }
+                catch { }
+            },
+            RuntimeWorkClass.Interactive,
+            maxWait: TimeSpan.FromMilliseconds(500));
+    }
+
+    private TopBarStatusSnapshot PublishSnapshot(
+        TopBarNetworkSnapshot net,
+        TopBarBluetoothSnapshot bt,
+        TopBarBrightnessSnapshot bright,
+        TopBarNotificationSnapshot notif,
+        bool notifyUi = true)
+    {
+        TopBarStatusSnapshot snap;
+        lock (_snapshotLock)
+        {
+            snap = new TopBarStatusSnapshot
+            {
+                Network = net,
+                Bluetooth = bt,
+                Brightness = bright,
+                Notifications = notif,
+                UpdatedAt = DateTime.Now
+            };
+            Volatile.Write(ref _latest, snap);
+        }
+        if (notifyUi) DispatchUi(() => StatusUpdated?.Invoke(snap));
+        return snap;
     }
 
     private static void DispatchUi(Action action)
@@ -250,6 +286,11 @@ public sealed class TopBarStatusService : ITopBarStatusService, IDisposable
         _disposed = true;
         NetworkChange.NetworkAddressChanged -= OnSystemNetworkChanged;
         NetworkChange.NetworkAvailabilityChanged -= OnSystemNetworkAvailabilityChanged;
-        _pollTimer.Dispose();
+        if (_config is not null) _config.ConfigChanged -= OnConfigChanged;
+        if (_activityState is not null) _activityState.StateChanged -= OnActivityStateChanged;
+        _scheduler.Cancel(KeyPoll);
+        _scheduler.Cancel(KeyNetDebounce);
+        _scheduler.Cancel(KeyBrightnessApply);
+        if (_ownsScheduler) _scheduler.Dispose();
     }
 }

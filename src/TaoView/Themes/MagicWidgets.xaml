@@ -2,32 +2,76 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:motion="clr-namespace:TaoView.Controls.Motion">
 
+    <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="Tokens.xaml" />
+    </ResourceDictionary.MergedDictionaries>
+
     <!-- ==================== Magic Widgets Subtle Button & Pill Styles ==================== -->
     <Style x:Key="MagicSubtleButtonStyle" TargetType="Button">
+        <Setter Property="FocusVisualStyle" Value="{DynamicResource TaoFocusVisualStyle}" />
         <Setter Property="Background" Value="#10FFFFFF" />
-        <Setter Property="Foreground" Value="#D9FFFFFF" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextStrongBrush}" />
         <Setter Property="BorderBrush" Value="#1FFFFFFF" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="10,4" />
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeBody}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="motion:TaoMotion.PressScale" Value="0.97" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border x:Name="Bd"
-                            Background="{TemplateBinding Background}"
-                            BorderBrush="{TemplateBinding BorderBrush}"
-                            BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="7"
-                            Padding="{TemplateBinding Padding}">
-                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
+                    <Grid>
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{StaticResource TaoRadius8}" />
+                        <Border x:Name="HoverOverlay"
+                                CornerRadius="{StaticResource TaoRadius8}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                IsHitTestVisible="False">
+                            <Border.Background>
+                                <SolidColorBrush x:Name="SubtleHoverBg" Color="#00FFFFFF" />
+                            </Border.Background>
+                            <Border.BorderBrush>
+                                <SolidColorBrush x:Name="SubtleHoverBorder" Color="#00FFFFFF" />
+                            </Border.BorderBrush>
+                        </Border>
+                        <ContentPresenter Margin="{TemplateBinding Padding}"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center" />
+                    </Grid>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="#20FFFFFF" />
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="#34FFFFFF" />
-                        </Trigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="True" />
+                            </MultiDataTrigger.Conditions>
+                            <MultiDataTrigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <ColorAnimation Storyboard.TargetName="SubtleHoverBg" Storyboard.TargetProperty="Color" To="#14FFFFFF" Duration="{StaticResource TaoDurationHoverIn}" />
+                                        <ColorAnimation Storyboard.TargetName="SubtleHoverBorder" Storyboard.TargetProperty="Color" To="#20FFFFFF" Duration="{StaticResource TaoDurationHoverIn}" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.EnterActions>
+                            <MultiDataTrigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <ColorAnimation Storyboard.TargetName="SubtleHoverBg" Storyboard.TargetProperty="Color" To="#00FFFFFF" Duration="{StaticResource TaoDurationHoverOut}" />
+                                        <ColorAnimation Storyboard.TargetName="SubtleHoverBorder" Storyboard.TargetProperty="Color" To="#00FFFFFF" Duration="{StaticResource TaoDurationHoverOut}" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.ExitActions>
+                        </MultiDataTrigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="False" />
+                            </MultiDataTrigger.Conditions>
+                            <Setter TargetName="HoverOverlay" Property="Background" Value="#14FFFFFF" />
+                            <Setter TargetName="HoverOverlay" Property="BorderBrush" Value="#20FFFFFF" />
+                        </MultiDataTrigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="#16FFFFFF" />
                         </Trigger>
@@ -41,34 +85,68 @@
     </Style>
 
     <Style x:Key="MagicSizePillRadioStyle" TargetType="RadioButton">
-        <Setter Property="Foreground" Value="#B3FFFFFF" />
+        <Setter Property="FocusVisualStyle" Value="{DynamicResource TaoFocusVisualStyle}" />
+        <Setter Property="Foreground" Value="{StaticResource TaoTextSecondaryBrush}" />
         <Setter Property="Background" Value="#12FFFFFF" />
         <Setter Property="BorderBrush" Value="#22FFFFFF" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="12,5" />
         <Setter Property="Margin" Value="0,0,8,0" />
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontSize" Value="{StaticResource TaoTypeBody}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="motion:TaoMotion.PressScale" Value="0.97" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd"
-                            Background="{TemplateBinding Background}"
-                            BorderBrush="{TemplateBinding BorderBrush}"
-                            BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="7"
-                            Padding="{TemplateBinding Padding}">
-                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
+                    <Grid>
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{StaticResource TaoRadius8}" />
+                        <Border x:Name="HoverOverlay"
+                                CornerRadius="{StaticResource TaoRadius8}"
+                                IsHitTestVisible="False">
+                            <Border.Background>
+                                <SolidColorBrush x:Name="PillHoverBg" Color="#00FFFFFF" />
+                            </Border.Background>
+                        </Border>
+                        <ContentPresenter Margin="{TemplateBinding Padding}"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center" />
+                    </Grid>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="#20FFFFFF" />
-                        </Trigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="True" />
+                            </MultiDataTrigger.Conditions>
+                            <MultiDataTrigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <ColorAnimation Storyboard.TargetName="PillHoverBg" Storyboard.TargetProperty="Color" To="#14FFFFFF" Duration="{StaticResource TaoDurationHoverIn}" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.EnterActions>
+                            <MultiDataTrigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <ColorAnimation Storyboard.TargetName="PillHoverBg" Storyboard.TargetProperty="Color" To="#00FFFFFF" Duration="{StaticResource TaoDurationHoverOut}" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </MultiDataTrigger.ExitActions>
+                        </MultiDataTrigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True" />
+                                <Condition Binding="{Binding Path=(motion:TaoMotion.IsMotionEnabled)}" Value="False" />
+                            </MultiDataTrigger.Conditions>
+                            <Setter TargetName="HoverOverlay" Property="Background" Value="#14FFFFFF" />
+                        </MultiDataTrigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{DynamicResource TaoAccentSelectedBgBrush}" />
                             <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource TaoAccentSoftBorderBrush}" />
-                            <Setter Property="Foreground" Value="#FFFFFFFF" />
+                            <Setter Property="Foreground" Value="{StaticResource TaoTextPrimaryBrush}" />
                             <Setter Property="FontWeight" Value="SemiBold" />
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -83,9 +161,12 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
+                    <!-- 24x24 hit area around the 15x15 box; the negative margin keeps the layout footprint unchanged -->
+                    <Grid Background="Transparent" Margin="-4.5">
                     <Border x:Name="Box"
+                            Margin="4.5"
                             Width="15" Height="15"
-                            CornerRadius="4"
+                            CornerRadius="{StaticResource TaoRadius4}"
                             Background="#16FFFFFF"
                             BorderBrush="#42FFFFFF"
                             BorderThickness="1">
@@ -98,6 +179,7 @@
                               StrokeLineJoin="Round"
                               Visibility="Collapsed" />
                     </Border>
+                    </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Box" Property="Background" Value="{DynamicResource TaoAccentBrush}" />

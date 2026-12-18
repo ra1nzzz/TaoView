@@ -86,7 +86,8 @@ public enum SettingsTab
     Hotkeys,
     MagicWidgets,
     Extensions,
-    About
+    About,
+    Connections
 }
 
 public sealed class TaoViewConfig
@@ -159,6 +160,10 @@ public sealed class GeneralSettings
 {
     public bool AutoStart { get; set; } = false;
     public string Theme { get; set; } = "MagicTheme";
+    /// <summary>UI motion intensity: auto (follow system) / full / reduced / off.</summary>
+    public string MotionLevel { get; set; } = "auto";
+    /// <summary>First-run explainer has been shown (F4).</summary>
+    public bool HasSeenWelcome { get; set; } = false;
     public string IconStyle { get; set; } = IconRenderStyles.LiquidGlass;
     public double GlassOpacity { get; set; } = 0.72;
     public double GlassCornerRadius { get; set; } = 20;

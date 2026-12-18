@@ -1,28 +1,19 @@
-using System.Diagnostics;
+using System.Buffers;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Windows;
+using System.Windows.Media;
 using TaoView.Models;
 
 namespace TaoView.Native;
 
 /// <summary>
-/// Enumerates real visible taskbar windows (filtering cloaked UWP, tool windows, shell chrome, and TaoView itself),
-/// extracts exe paths safely with PROCESS_QUERY_LIMITED_INFORMATION, and detects fullscreen/maximized/overlap states.
+/// Enumerates visible taskbar windows with indexed pin matching, pooled character buffers,
+/// per-pass PID image caching, and cross-frame HWND identity caching to avoid redundant COM/icon probes.
 /// </summary>
 public sealed class WindowEnumerator : IWindowEnumerator
 {
-    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
-    private const uint GA_ROOTOWNER = 3;
-
-    private static readonly HashSet<string> IgnoredClasses = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
-        "Windows.UI.Core.CoreWindow", "ApplicationFrameInputSinkWindow",
-        "TaskListThumbnailWnd", "NotifyIconOverflowWindow", "ForegroundStaging",
-        "MultitaskingViewFrame", "Shell_InputSwitchTopLevelWindow"
-    };
+    private static readonly HashSet<string> IgnoredClasses = new(WindowEnumerationInterop.IgnoredClassesArray, StringComparer.OrdinalIgnoreCase);
 
     private static readonly HashSet<string> IgnoredProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -40,384 +31,282 @@ public sealed class WindowEnumerator : IWindowEnumerator
         "mstsc", "msrdc", "msrdcw", "ToDesk", "SunloginClient", "RustDesk", "Parsec", "Moonlight"
     };
 
+    private sealed class CachedWindowMeta
+    {
+        public required uint Pid { get; init; }
+        public required string ExePath { get; init; }
+        public required string ProcessName { get; init; }
+        public required WindowAppIdentity Identity { get; init; }
+        public string? AppDisplayName { get; init; }
+        public ImageSource? Icon { get; set; }
+        public double IconFillRatio { get; set; }
+        public long LastSeenGeneration { get; set; }
+    }
+
     private readonly IIconExtractor _iconExtractor;
     private readonly int _selfPid = Environment.ProcessId;
+    private readonly object _metaCacheLock = new();
+    private readonly Dictionary<nint, CachedWindowMeta> _windowMetaCache = new();
+    private long _enumerationGeneration;
 
-    private delegate bool EnumWindowsProc(nint hWnd, nint lParam);
+    private IReadOnlyList<PinnedAppItem>? _cachedPinsRef;
+    private int _cachedPinsCount;
+    private WindowPinIndex _cachedPinIndex = WindowPinIndex.Empty;
 
-    [DllImport("user32.dll")]
-    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, nint lParam);
+    public WindowEnumerator(IIconExtractor iconExtractor) => _iconExtractor = iconExtractor;
 
-    [DllImport("user32.dll")]
-    private static extern bool IsWindow(nint hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool IsWindowVisible(nint hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool IsIconic(nint hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool IsZoomed(nint hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern nint GetForegroundWindow();
-
-    [DllImport("user32.dll")]
-    private static extern nint GetWindow(nint hWnd, uint uCmd);
-
-    [DllImport("user32.dll")]
-    private static extern nint GetAncestor(nint hWnd, uint gaFlags);
-
-    [DllImport("user32.dll")]
-    private static extern nint GetLastActivePopup(nint hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern nint GetWindowLongPtrW(nint hWnd, int nIndex);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int GetWindowTextW(nint hWnd, StringBuilder lpString, int nMaxCount);
-
-    [DllImport("user32.dll")]
-    private static extern int GetWindowTextLengthW(nint hWnd);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int GetClassNameW(nint hWnd, StringBuilder lpClassName, int nMaxCount);
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetWindowRect(nint hWnd, out RECT lpRect);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool GetWindowPlacement(nint hWnd, ref WINDOWPLACEMENT lpwndpl);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-
-    [DllImport("user32.dll")]
-    private static extern short GetAsyncKeyState(int vKey);
-
-    private const int VK_LBUTTON = 0x01;
-
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmGetWindowAttribute(nint hwnd, uint dwAttribute, out int pvAttribute, int cbAttribute);
-
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmGetWindowAttribute(nint hwnd, uint dwAttribute, out RECT pvAttribute, int cbAttribute);
-
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindowAsync(nint hWnd, int nCmdShow);
-
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindow(nint hWnd, int nCmdShow);
-
-    [DllImport("user32.dll")]
-    private static extern bool BringWindowToTop(nint hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(nint hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool PostMessageW(nint hWnd, uint Msg, nint wParam, nint lParam);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern nint OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool QueryFullProcessImageNameW(nint hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(nint hObject);
-
-    public WindowEnumerator(IIconExtractor iconExtractor)
+    internal void InvalidateMetadataCache()
     {
-        _iconExtractor = iconExtractor;
+        lock (_metaCacheLock) _windowMetaCache.Clear();
     }
 
     public IReadOnlyList<WindowItem> EnumerateVisibleWindows(IReadOnlyList<PinnedAppItem> pinnedApps)
     {
+        var pinIndex = GetOrBuildPinIndex(pinnedApps);
         var results = new List<WindowItem>(24);
-        nint foreground = GetForegroundWindow();
+        var pidCache = new Dictionary<uint, (string ExePath, string ProcName)>(24);
+        nint foreground = WindowEnumerationInterop.GetForegroundWindow();
+        long gen = Interlocked.Increment(ref _enumerationGeneration);
 
-        EnumWindows((hwnd, _) =>
+        char[] classBuf = ArrayPool<char>.Shared.Rent(128);
+        char[] titleBuf = ArrayPool<char>.Shared.Rent(512);
+        char[] pathBuf = ArrayPool<char>.Shared.Rent(520);
+
+        try
         {
-            if (!IsTaskbarCandidate(hwnd)) return true;
-
-            GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid == 0 || pid == _selfPid) return true;
-
-            string title = GetWindowTitle(hwnd);
-            if (string.IsNullOrWhiteSpace(title)) return true;
-
-            string exePath = GetProcessExePath(pid);
-            string procName = !string.IsNullOrEmpty(exePath)
-                ? Path.GetFileNameWithoutExtension(exePath)
-                : TryGetProcessName((int)pid);
-
-            if (IgnoredProcesses.Contains(procName)) return true;
-
-            var identity = WindowIdentityHelper.ReadWindowIdentity(hwnd, procName, exePath);
-
-            // Resolve crisp app display name for standalone PWAs (cached per AUMID -> zero repeated COM overhead!)
-            string? appDisplayName = identity.RelaunchDisplayName;
-            if (string.IsNullOrWhiteSpace(appDisplayName) &&
-                identity.IsStandaloneApp &&
-                !string.IsNullOrEmpty(identity.AppUserModelId))
+            WindowEnumerationInterop.EnumWindows((hwnd, _) =>
             {
-                appDisplayName = _iconExtractor.GetAppUserModelDisplayName(identity.AppUserModelId);
-            }
+                if (!WindowEnumerationInterop.IsTaskbarCandidate(hwnd, classBuf)) return true;
 
-            var probeItem = new WindowItem
-            {
-                Hwnd = hwnd,
-                ProcessId = (int)pid,
-                Title = title,
-                ProcessName = procName,
-                ExecutablePath = exePath,
-                AppUserModelId = identity.AppUserModelId,
-                AppDisplayName = appDisplayName,
-                RelaunchCommand = identity.RelaunchCommand,
-                RelaunchIconResource = identity.RelaunchIconResource,
-                IsStandaloneApp = identity.IsStandaloneApp,
-                AppGroupKey = identity.AppGroupKey
-            };
+                WindowEnumerationInterop.GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid == 0 || pid == _selfPid) return true;
 
-            string? matchedPinnedId = null;
-            foreach (var pin in pinnedApps)
-            {
-                if (WindowIdentityHelper.IsPinnedAppMatch(pin, probeItem))
+                int titleLen = WindowEnumerationInterop.ReadWindowTitleInto(hwnd, titleBuf);
+                if (titleLen <= 0 || WindowEnumerationInterop.IsBlankSpan(titleBuf.AsSpan(0, titleLen)))
+                    return true;
+
+                string title = titleLen >= titleBuf.Length - 1
+                    ? WindowEnumerationInterop.GetWindowTitle(hwnd)
+                    : new string(titleBuf, 0, titleLen);
+                if (string.IsNullOrWhiteSpace(title)) return true;
+
+                CachedWindowMeta? meta = ResolveWindowMeta(hwnd, pid, gen, pidCache, pathBuf);
+                if (meta is null) return true;
+
+                string? matchedPinnedId = pinIndex.FindFirstMatchingPinId(
+                    meta.ProcessName, meta.ExePath,
+                    meta.Identity.AppUserModelId, meta.Identity.RelaunchCommand,
+                    meta.Identity.IsStandaloneApp);
+
+                results.Add(new WindowItem
                 {
-                    matchedPinnedId = pin.Id;
-                    break;
-                }
-            }
+                    Hwnd = hwnd,
+                    ProcessId = (int)pid,
+                    Title = title,
+                    ProcessName = meta.ProcessName,
+                    ExecutablePath = meta.ExePath,
+                    AppUserModelId = meta.Identity.AppUserModelId,
+                    AppDisplayName = meta.AppDisplayName,
+                    RelaunchCommand = meta.Identity.RelaunchCommand,
+                    RelaunchIconResource = meta.Identity.RelaunchIconResource,
+                    IsStandaloneApp = meta.Identity.IsStandaloneApp,
+                    AppGroupKey = meta.Identity.AppGroupKey,
+                    Icon = meta.Icon,
+                    IconFillRatio = meta.IconFillRatio,
+                    IsMinimized = WindowEnumerationInterop.IsIconic(hwnd),
+                    IsMaximized = WindowEnumerationInterop.IsZoomed(hwnd),
+                    IsActive = hwnd == foreground,
+                    IsPinned = matchedPinnedId is not null,
+                    PinnedId = matchedPinnedId
+                });
+                return true;
+            }, 0);
 
-            var winIcon = _iconExtractor.ExtractFromWindow(
-                hwnd,
-                exePath,
-                identity.AppUserModelId,
-                identity.RelaunchIconResource,
-                identity.IsStandaloneApp);
-
-            results.Add(new WindowItem
-            {
-                Hwnd = hwnd,
-                ProcessId = (int)pid,
-                Title = title,
-                ProcessName = procName,
-                ExecutablePath = exePath,
-                AppUserModelId = identity.AppUserModelId,
-                AppDisplayName = appDisplayName,
-                RelaunchCommand = identity.RelaunchCommand,
-                RelaunchIconResource = identity.RelaunchIconResource,
-                IsStandaloneApp = identity.IsStandaloneApp,
-                AppGroupKey = identity.AppGroupKey,
-                Icon = winIcon,
-                IconFillRatio = _iconExtractor.MeasureIconFillRatio(winIcon),
-                IsMinimized = IsIconic(hwnd),
-                IsMaximized = IsZoomed(hwnd),
-                IsActive = hwnd == foreground,
-                IsPinned = matchedPinnedId is not null,
-                PinnedId = matchedPinnedId
-            });
-
-            return true;
-        }, 0);
+            PruneStaleMetadata(gen);
+        }
+        finally
+        {
+            ArrayPool<char>.Shared.Return(classBuf);
+            ArrayPool<char>.Shared.Return(titleBuf);
+            ArrayPool<char>.Shared.Return(pathBuf);
+        }
 
         return results;
     }
 
-    public bool FocusWindow(nint hwnd)
+    private CachedWindowMeta? ResolveWindowMeta(
+        nint hwnd,
+        uint pid,
+        long gen,
+        Dictionary<uint, (string ExePath, string ProcName)> pidCache,
+        char[] pathBuf)
     {
-        if (hwnd == 0 || !IsWindow(hwnd)) return false;
-        if (IsIconic(hwnd))
+        CachedWindowMeta? cachedMeta = null;
+        lock (_metaCacheLock)
         {
-            ShowWindowAsync(hwnd, Win32Constants.SW_RESTORE);
+            if (_windowMetaCache.TryGetValue(hwnd, out var existing) && existing.Pid == pid)
+            {
+                existing.LastSeenGeneration = gen;
+                cachedMeta = existing;
+            }
         }
-        return SetForegroundWindow(hwnd);
+
+        if (cachedMeta is not null)
+        {
+            if (IgnoredProcesses.Contains(cachedMeta.ProcessName)) return null;
+            if (cachedMeta.Icon is null)
+            {
+                var icon = _iconExtractor.ExtractFromWindow(
+                    hwnd, cachedMeta.ExePath, cachedMeta.Identity.AppUserModelId,
+                    cachedMeta.Identity.RelaunchIconResource, cachedMeta.Identity.IsStandaloneApp);
+                cachedMeta.Icon = icon;
+                cachedMeta.IconFillRatio = _iconExtractor.MeasureIconFillRatio(icon);
+            }
+            return cachedMeta;
+        }
+
+        if (!pidCache.TryGetValue(pid, out var procInfo))
+        {
+            string exe = WindowEnumerationInterop.GetProcessExePath(pid, pathBuf);
+            string proc = !string.IsNullOrEmpty(exe)
+                ? Path.GetFileNameWithoutExtension(exe)
+                : WindowEnumerationInterop.TryGetProcessName((int)pid);
+            procInfo = (exe, proc);
+            pidCache[pid] = procInfo;
+        }
+
+        if (IgnoredProcesses.Contains(procInfo.ProcName)) return null;
+
+        var identity = WindowIdentityHelper.ReadWindowIdentity(hwnd, procInfo.ProcName, procInfo.ExePath);
+        string? appDisplayName = identity.RelaunchDisplayName;
+        if (string.IsNullOrWhiteSpace(appDisplayName) &&
+            identity.IsStandaloneApp &&
+            !string.IsNullOrEmpty(identity.AppUserModelId))
+        {
+            appDisplayName = _iconExtractor.GetAppUserModelDisplayName(identity.AppUserModelId);
+        }
+
+        var winIcon = _iconExtractor.ExtractFromWindow(
+            hwnd, procInfo.ExePath, identity.AppUserModelId,
+            identity.RelaunchIconResource, identity.IsStandaloneApp);
+        var meta = new CachedWindowMeta
+        {
+            Pid = pid,
+            ExePath = procInfo.ExePath,
+            ProcessName = procInfo.ProcName,
+            Identity = identity,
+            AppDisplayName = appDisplayName,
+            Icon = winIcon,
+            IconFillRatio = _iconExtractor.MeasureIconFillRatio(winIcon),
+            LastSeenGeneration = gen
+        };
+
+        lock (_metaCacheLock) _windowMetaCache[hwnd] = meta;
+        return meta;
     }
 
-    public bool MinimizeWindow(nint hwnd)
+    private WindowPinIndex GetOrBuildPinIndex(IReadOnlyList<PinnedAppItem>? pinnedApps)
     {
-        if (hwnd == 0 || !IsWindow(hwnd)) return false;
-        return ShowWindowAsync(hwnd, Win32Constants.SW_MINIMIZE);
+        if (pinnedApps is null || pinnedApps.Count == 0) return WindowPinIndex.Empty;
+        lock (_metaCacheLock)
+        {
+            if (ReferenceEquals(_cachedPinsRef, pinnedApps) && _cachedPinsCount == pinnedApps.Count)
+                return _cachedPinIndex;
+        }
+        var built = WindowPinIndex.Build(pinnedApps);
+        lock (_metaCacheLock)
+        {
+            _cachedPinsRef = pinnedApps;
+            _cachedPinsCount = pinnedApps.Count;
+            _cachedPinIndex = built;
+        }
+        return built;
     }
+
+    private void PruneStaleMetadata(long currentGen)
+    {
+        lock (_metaCacheLock)
+        {
+            if (_windowMetaCache.Count == 0) return;
+            List<nint>? stale = null;
+            foreach (var kv in _windowMetaCache)
+                if (kv.Value.LastSeenGeneration != currentGen) (stale ??= new List<nint>(8)).Add(kv.Key);
+            if (stale is not null)
+                for (int i = 0; i < stale.Count; i++) _windowMetaCache.Remove(stale[i]);
+        }
+    }
+
+    public bool FocusWindow(nint hwnd)
+    {
+        if (hwnd == 0 || !WindowEnumerationInterop.IsWindow(hwnd)) return false;
+        if (WindowEnumerationInterop.IsIconic(hwnd))
+            WindowEnumerationInterop.ShowWindowAsync(hwnd, Win32Constants.SW_RESTORE);
+        return WindowEnumerationInterop.SetForegroundWindow(hwnd);
+    }
+
+    public bool MinimizeWindow(nint hwnd) =>
+        hwnd != 0 && WindowEnumerationInterop.IsWindow(hwnd) &&
+        WindowEnumerationInterop.ShowWindowAsync(hwnd, Win32Constants.SW_MINIMIZE);
 
     public bool RestoreWindow(nint hwnd)
     {
-        if (hwnd == 0 || !IsWindow(hwnd)) return false;
-        ShowWindowAsync(hwnd, Win32Constants.SW_RESTORE);
-        return SetForegroundWindow(hwnd);
+        if (hwnd == 0 || !WindowEnumerationInterop.IsWindow(hwnd)) return false;
+        WindowEnumerationInterop.ShowWindowAsync(hwnd, Win32Constants.SW_RESTORE);
+        return WindowEnumerationInterop.SetForegroundWindow(hwnd);
     }
 
-    public bool CloseWindow(nint hwnd)
-    {
-        if (hwnd == 0 || !IsWindow(hwnd)) return false;
-        return PostMessageW(hwnd, Win32Constants.WM_CLOSE, 0, 0);
-    }
+    public bool CloseWindow(nint hwnd) =>
+        hwnd != 0 && WindowEnumerationInterop.IsWindow(hwnd) &&
+        WindowEnumerationInterop.PostMessageW(hwnd, Win32Constants.WM_CLOSE, 0, 0);
 
-    public bool IsWindowAliveAndVisible(nint hwnd)
-    {
-        if (hwnd == 0 || !IsWindow(hwnd)) return false;
-        return IsWindowVisible(hwnd);
-    }
+    public bool IsWindowAliveAndVisible(nint hwnd) =>
+        hwnd != 0 && WindowEnumerationInterop.IsWindow(hwnd) &&
+        WindowEnumerationInterop.IsWindowVisible(hwnd);
 
-    private static readonly HashSet<string> HiddenHelperClasses = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "IME", "MSCTFIME UI", "Default IME", "GDI+ Hook Window Class",
-        "OleMainThreadWndClass", "CicMarshalWndClass", "Chrome_MessageWindow",
-        "TrayIconMessageWindow", "DummyDWMListenerWindow", "Qt5QWindowToolSaveBits",
-        "Qt6QWindowToolSaveBits", "QToolTip", "tooltips_class32", "Static", "Button"
-    };
-
-    private static readonly HashSet<string> PreferredMainWindowClasses = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "WeChatMainWndForPC", "mmui::MainWindow", "Qt51514QWindowIcon",
-        "TXGuiFoundation", "Chrome_WidgetWin_1"
-    };
-
-    public nint FindHiddenRestorableWindowForPids(IReadOnlyCollection<int> pids, IReadOnlyList<string> titleHints)
-    {
-        if (pids is null || pids.Count == 0) return 0;
-        var pidSet = pids is HashSet<int> hs ? hs : new HashSet<int>(pids);
-
-        nint bestHwnd = 0;
-        int bestScore = int.MinValue;
-
-        EnumWindows((hwnd, _) =>
-        {
-            if (IsWindowVisible(hwnd)) return true;
-
-            GetWindowThreadProcessId(hwnd, out uint rawPid);
-            int pid = unchecked((int)rawPid);
-            if (!pidSet.Contains(pid)) return true;
-
-            string cls = GetWindowClass(hwnd);
-            if (string.IsNullOrEmpty(cls) || IgnoredClasses.Contains(cls) || HiddenHelperClasses.Contains(cls))
-                return true;
-
-            long style = GetWindowLongPtrW(hwnd, Win32Constants.GWL_STYLE).ToInt64();
-            if ((style & 0x40000000L) != 0) return true; // WS_CHILD
-
-            long exStyle = GetWindowLongPtrW(hwnd, Win32Constants.GWL_EXSTYLE).ToInt64();
-            if ((exStyle & Win32Constants.WS_EX_TOOLWINDOW) != 0) return true;
-
-            bool isAppWindow = (exStyle & Win32Constants.WS_EX_APPWINDOW) != 0;
-            nint owner = GetWindow(hwnd, 4); // GW_OWNER
-            if (!isAppWindow && owner != 0) return true;
-
-            string title = GetWindowTitle(hwnd);
-            bool hasTitle = !string.IsNullOrWhiteSpace(title);
-            bool preferredClass = PreferredMainWindowClasses.Contains(cls);
-
-            // Require realistic main-window bounds (check normal placement if currently iconic)
-            int w = 0, h = 0;
-            if (GetWindowRect(hwnd, out RECT rc) && rc.Width > 0 && rc.Height > 0 && !IsIconic(hwnd))
-            {
-                w = rc.Width;
-                h = rc.Height;
-            }
-            else
-            {
-                var wp = new WINDOWPLACEMENT { length = (uint)Marshal.SizeOf<WINDOWPLACEMENT>() };
-                if (GetWindowPlacement(hwnd, ref wp))
-                {
-                    w = wp.rcNormalPosition.Width;
-                    h = wp.rcNormalPosition.Height;
-                }
-            }
-
-            if (w < 240 || h < 160) return true;
-            if (!hasTitle && !preferredClass) return true;
-
-            int score = Math.Min(w * h / 1000, 1000);
-            if (preferredClass) score += 2000;
-            if (isAppWindow) score += 400;
-            if (hasTitle) score += 600;
-            if (hasTitle && titleHints is not null)
-            {
-                foreach (string hint in titleHints)
-                {
-                    if (!string.IsNullOrWhiteSpace(hint) &&
-                        title.Contains(hint, StringComparison.OrdinalIgnoreCase))
-                    {
-                        score += 1500;
-                        break;
-                    }
-                }
-            }
-
-            if (score > bestScore)
-            {
-                bestScore = score;
-                bestHwnd = hwnd;
-            }
-            return true;
-        }, 0);
-
-        return bestHwnd;
-    }
+    public nint FindHiddenRestorableWindowForPids(IReadOnlyCollection<int> pids, IReadOnlyList<string> titleHints) =>
+        WindowEnumerationInterop.FindHiddenRestorableWindowForPids(pids, titleHints);
 
     public bool RevealHiddenWindow(nint hwnd)
     {
-        if (hwnd == 0 || !IsWindow(hwnd)) return false;
-        ShowWindow(hwnd, Win32Constants.SW_SHOW);
-        if (IsIconic(hwnd))
-        {
-            ShowWindow(hwnd, Win32Constants.SW_RESTORE);
-        }
-        BringWindowToTop(hwnd);
-        return SetForegroundWindow(hwnd);
+        if (hwnd == 0 || !WindowEnumerationInterop.IsWindow(hwnd)) return false;
+        WindowEnumerationInterop.ShowWindow(hwnd, Win32Constants.SW_SHOW);
+        if (WindowEnumerationInterop.IsIconic(hwnd))
+            WindowEnumerationInterop.ShowWindow(hwnd, Win32Constants.SW_RESTORE);
+        WindowEnumerationInterop.BringWindowToTop(hwnd);
+        return WindowEnumerationInterop.SetForegroundWindow(hwnd);
     }
 
     public bool IsForegroundFullscreen(DisplayInfo primary)
     {
-        nint fg = GetForegroundWindow();
-        if (fg == 0 || !IsWindowVisible(fg)) return false;
+        nint fg = WindowEnumerationInterop.GetForegroundWindow();
+        if (fg == 0 || !WindowEnumerationInterop.IsWindowVisible(fg)) return false;
 
-        GetWindowThreadProcessId(fg, out uint pid);
+        WindowEnumerationInterop.GetWindowThreadProcessId(fg, out uint pid);
         if (pid == _selfPid) return false;
 
-        string cls = GetWindowClass(fg);
+        string cls = WindowEnumerationInterop.GetWindowClass(fg);
         if (IgnoredClasses.Contains(cls)) return false;
+        if (!WindowEnumerationInterop.GetWindowRect(fg, out RECT rc)) return false;
 
-        if (!GetWindowRect(fg, out RECT rc)) return false;
-
-        string exePath = GetProcessExePath(pid);
+        string exePath = WindowEnumerationInterop.GetProcessExePath(pid);
         string procName = !string.IsNullOrEmpty(exePath)
             ? Path.GetFileNameWithoutExtension(exePath)
-            : TryGetProcessName((int)pid);
-        long style = GetWindowLongPtrW(fg, Win32Constants.GWL_STYLE).ToInt64();
-
-        return ShouldYieldTopBarForForeground(rc, primary.BoundsPx, cls, procName, style, IsZoomed(fg));
+            : WindowEnumerationInterop.TryGetProcessName((int)pid);
+        long style = WindowEnumerationInterop.GetWindowLongPtrW(fg, Win32Constants.GWL_STYLE).ToInt64();
+        return ShouldYieldTopBarForForeground(rc, primary.BoundsPx, cls, procName, style, WindowEnumerationInterop.IsZoomed(fg));
     }
 
-    /// <summary>
-    /// Pure testable decision for whether TopBar/Dock should yield for a foreground fullscreen or
-    /// Remote Desktop (mstsc / TscShellContainerClass) fullscreen container.
-    /// </summary>
     internal static bool ShouldYieldTopBarForForeground(
-        RECT windowRectPx,
-        Rect primaryBoundsPx,
-        string? className,
-        string? processName,
-        long windowStyle,
-        bool isZoomed)
+        RECT windowRectPx, Rect primaryBoundsPx, string? className,
+        string? processName, long windowStyle, bool isZoomed)
     {
         const int tolerance = 2;
-        bool coversFullMonitor =
-            windowRectPx.Left <= primaryBoundsPx.Left + tolerance &&
+        if (windowRectPx.Left <= primaryBoundsPx.Left + tolerance &&
             windowRectPx.Top <= primaryBoundsPx.Top + tolerance &&
             windowRectPx.Right >= primaryBoundsPx.Right - tolerance &&
-            windowRectPx.Bottom >= primaryBoundsPx.Bottom - tolerance;
-
-        if (coversFullMonitor)
+            windowRectPx.Bottom >= primaryBoundsPx.Bottom - tolerance)
             return true;
 
-        // Remote Desktop fullscreen connection bar / container (e.g. mstsc.exe BBarWindowClass or TscShellContainerClass)
-        // pinned directly to the top edge of the primary monitor.
         bool isRemoteClass = !string.IsNullOrWhiteSpace(className) && RemoteDesktopClasses.Contains(className.Trim());
         bool isRemoteProc = !string.IsNullOrWhiteSpace(processName) && RemoteDesktopProcesses.Contains(processName.Trim());
         if (isRemoteClass || isRemoteProc)
@@ -432,103 +321,93 @@ public sealed class WindowEnumerator : IWindowEnumerator
             if (touchesTop && spansMostWidth && spansMostHeight && borderlessOrZoomed)
                 return true;
         }
-
         return false;
     }
 
     public bool IsAnyWindowMaximized(DisplayInfo primary)
     {
         bool found = false;
-        EnumWindows((hwnd, _) =>
+        char[] classBuf = ArrayPool<char>.Shared.Rent(128);
+        try
         {
-            if (!IsTaskbarCandidate(hwnd) || IsIconic(hwnd)) return true;
-            GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid == _selfPid) return true;
-
-            if (IsZoomed(hwnd))
+            WindowEnumerationInterop.EnumWindows((hwnd, _) =>
             {
-                if (GetWindowRect(hwnd, out RECT rc))
+                if (!WindowEnumerationInterop.IsTaskbarCandidate(hwnd, classBuf) ||
+                    WindowEnumerationInterop.IsIconic(hwnd) ||
+                    WindowEnumerationInterop.GetWindowTextLengthW(hwnd) <= 0) return true;
+                WindowEnumerationInterop.GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid == _selfPid) return true;
+
+                if (WindowEnumerationInterop.IsZoomed(hwnd) &&
+                    WindowEnumerationInterop.GetWindowRect(hwnd, out RECT rc) &&
+                    primary.BoundsPx.Contains((rc.Left + rc.Right) / 2.0, (rc.Top + rc.Bottom) / 2.0))
                 {
-                    // Verify window is on the primary monitor
-                    double cx = (rc.Left + rc.Right) / 2.0;
-                    double cy = (rc.Top + rc.Bottom) / 2.0;
-                    if (primary.BoundsPx.Contains(cx, cy))
-                    {
-                        found = true;
-                        return false;
-                    }
+                    found = true;
+                    return false;
                 }
-            }
-            return true;
-        }, 0);
+                return true;
+            }, 0);
+        }
+        finally { ArrayPool<char>.Shared.Return(classBuf); }
         return found;
     }
 
     public bool IsAnyWindowOverlappingRect(Rect dipRect, DisplayInfo primary, nint ignoreHwnd)
     {
         var pxRect = new Rect(
-            dipRect.X * primary.DpiScaleX,
-            dipRect.Y * primary.DpiScaleY,
-            dipRect.Width * primary.DpiScaleX,
-            dipRect.Height * primary.DpiScaleY);
+            dipRect.X * primary.DpiScaleX, dipRect.Y * primary.DpiScaleY,
+            dipRect.Width * primary.DpiScaleX, dipRect.Height * primary.DpiScaleY);
 
         bool overlaps = false;
-        EnumWindows((hwnd, _) =>
+        char[] classBuf = ArrayPool<char>.Shared.Rent(128);
+        try
         {
-            if (hwnd == ignoreHwnd || !IsTaskbarCandidate(hwnd) || IsIconic(hwnd)) return true;
-            GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid == _selfPid) return true;
-
-            if (TryGetVisualBoundsPx(hwnd, out RECT rc))
+            WindowEnumerationInterop.EnumWindows((hwnd, _) =>
             {
-                var winRect = new Rect(rc.Left, rc.Top, Math.Max(0, rc.Width), Math.Max(0, rc.Height));
-                if (winRect.IntersectsWith(pxRect))
+                if (hwnd == ignoreHwnd ||
+                    !WindowEnumerationInterop.IsTaskbarCandidate(hwnd, classBuf) ||
+                    WindowEnumerationInterop.IsIconic(hwnd) ||
+                    WindowEnumerationInterop.GetWindowTextLengthW(hwnd) <= 0) return true;
+                WindowEnumerationInterop.GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid == _selfPid) return true;
+
+                if (WindowEnumerationInterop.TryGetVisualBoundsPx(hwnd, out RECT rc) &&
+                    new Rect(rc.Left, rc.Top, Math.Max(0, rc.Width), Math.Max(0, rc.Height)).IntersectsWith(pxRect))
                 {
                     overlaps = true;
                     return false;
                 }
-            }
-            return true;
-        }, 0);
-
+                return true;
+            }, 0);
+        }
+        finally { ArrayPool<char>.Shared.Return(classBuf); }
         return overlaps;
     }
 
     public Rect? GetWindowBoundsDip(nint hwnd, DisplayInfo primary)
     {
-        if (hwnd == 0 || !IsWindow(hwnd) || IsIconic(hwnd)) return null;
-        if (!TryGetVisualBoundsPx(hwnd, out RECT rc)) return null;
+        if (hwnd == 0 || !WindowEnumerationInterop.IsWindow(hwnd) || WindowEnumerationInterop.IsIconic(hwnd)) return null;
+        if (!WindowEnumerationInterop.TryGetVisualBoundsPx(hwnd, out RECT rc)) return null;
         if (rc.Width <= 0 || rc.Height <= 0 || rc.Left <= -16000 || rc.Top <= -16000) return null;
-
         return new Rect(
-            rc.Left / primary.DpiScaleX,
-            rc.Top / primary.DpiScaleY,
-            rc.Width / primary.DpiScaleX,
-            rc.Height / primary.DpiScaleY);
+            rc.Left / primary.DpiScaleX, rc.Top / primary.DpiScaleY,
+            rc.Width / primary.DpiScaleX, rc.Height / primary.DpiScaleY);
     }
 
     public Rect? GetNormalWindowBoundsDip(nint hwnd, DisplayInfo primary)
     {
-        if (hwnd == 0 || !IsWindow(hwnd)) return null;
-
-        // If currently visible and not minimized, prefer exact DWM visual bounds
-        if (!IsIconic(hwnd))
+        if (hwnd == 0 || !WindowEnumerationInterop.IsWindow(hwnd)) return null;
+        if (!WindowEnumerationInterop.IsIconic(hwnd))
         {
             var live = GetWindowBoundsDip(hwnd, primary);
             if (live.HasValue) return live;
         }
 
         var wp = new WINDOWPLACEMENT { length = (uint)Marshal.SizeOf<WINDOWPLACEMENT>() };
-        if (!GetWindowPlacement(hwnd, ref wp)) return null;
-
-        // If window will restore maximized (WPF_RESTORETOMAXIMIZED = 0x0002), use primary work area
-        const uint WPF_RESTORETOMAXIMIZED = 0x0002;
-        if ((wp.flags & WPF_RESTORETOMAXIMIZED) != 0)
-        {
+        if (!WindowEnumerationInterop.GetWindowPlacement(hwnd, ref wp)) return null;
+        if ((wp.flags & WindowEnumerationInterop.WPF_RESTORETOMAXIMIZED) != 0)
             return primary.WorkAreaDip;
-        }
 
-        // rcNormalPosition is in workspace coordinates (offset by primary WorkArea origin)
         int w = wp.rcNormalPosition.Width;
         int h = wp.rcNormalPosition.Height;
         if (w <= 32 || h <= 32) return null;
@@ -536,125 +415,92 @@ public sealed class WindowEnumerator : IWindowEnumerator
         double leftPx = primary.WorkAreaPx.Left + wp.rcNormalPosition.Left;
         double topPx = primary.WorkAreaPx.Top + wp.rcNormalPosition.Top;
         return new Rect(
-            leftPx / primary.DpiScaleX,
-            topPx / primary.DpiScaleY,
-            w / primary.DpiScaleX,
-            h / primary.DpiScaleY);
+            leftPx / primary.DpiScaleX, topPx / primary.DpiScaleY,
+            w / primary.DpiScaleX, h / primary.DpiScaleY);
     }
 
     public bool EnsureWindowBelowTopBar(nint hwnd, DisplayInfo primary, int topBarHeightPx)
     {
-        if (hwnd == 0 || topBarHeightPx <= 0 || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd))
+        if (hwnd == 0 || topBarHeightPx <= 0 ||
+            !WindowEnumerationInterop.IsWindow(hwnd) ||
+            !WindowEnumerationInterop.IsWindowVisible(hwnd) ||
+            WindowEnumerationInterop.IsIconic(hwnd))
             return false;
 
-        // Never fight an active user mouse drag
-        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0)
+        if ((WindowEnumerationInterop.GetAsyncKeyState(WindowEnumerationInterop.VK_LBUTTON) & 0x8000) != 0)
             return false;
 
-        GetWindowThreadProcessId(hwnd, out uint pid);
+        WindowEnumerationInterop.GetWindowThreadProcessId(hwnd, out uint pid);
         if (pid == 0 || pid == _selfPid) return false;
 
-        string cls = GetWindowClass(hwnd);
+        string cls = WindowEnumerationInterop.GetWindowClass(hwnd);
         if (IgnoredClasses.Contains(cls) || string.Equals(cls, "BBarWindowClass", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        if (DwmGetWindowAttribute(hwnd, Win32Constants.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+        if (WindowEnumerationInterop.DwmGetWindowAttribute(hwnd, Win32Constants.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
             return false;
 
-        long exStyle = GetWindowLongPtrW(hwnd, Win32Constants.GWL_EXSTYLE).ToInt64();
+        long exStyle = WindowEnumerationInterop.GetWindowLongPtrW(hwnd, Win32Constants.GWL_EXSTYLE).ToInt64();
         if ((exStyle & Win32Constants.WS_EX_TOOLWINDOW) != 0) return false;
 
-        long style = GetWindowLongPtrW(hwnd, Win32Constants.GWL_STYLE).ToInt64();
+        long style = WindowEnumerationInterop.GetWindowLongPtrW(hwnd, Win32Constants.GWL_STYLE).ToInt64();
         if ((style & Win32Constants.WS_CHILD) != 0) return false;
 
-        // Only guard real app windows with titlebar/frame chrome (skip transient popups/menus/splash overlays)
         bool hasCaption = (style & Win32Constants.WS_CAPTION) == Win32Constants.WS_CAPTION;
         bool hasFrame = (style & Win32Constants.WS_THICKFRAME) != 0 && (style & Win32Constants.WS_SYSMENU) != 0;
         if (!hasCaption && !hasFrame) return false;
 
-        // Skip fullscreen windows (TopBar yields for those instead!)
-        if (!GetWindowRect(hwnd, out RECT winRect)) return false;
-        if (winRect.Width < 120 || winRect.Height < 60) return false;
-
-        string exePath = GetProcessExePath(pid);
-        string procName = !string.IsNullOrEmpty(exePath)
-            ? Path.GetFileNameWithoutExtension(exePath)
-            : TryGetProcessName((int)pid);
-
-        bool isZoomed = IsZoomed(hwnd);
-        if (ShouldYieldTopBarForForeground(winRect, primary.BoundsPx, cls, procName, style, isZoomed))
+        if (!WindowEnumerationInterop.GetWindowRect(hwnd, out RECT winRect) || winRect.Width < 120 || winRect.Height < 60)
             return false;
 
-        // Don't tamper with normal maximized windows (AppBar WorkArea governs those)
-        if (isZoomed) return false;
+        string exePath = WindowEnumerationInterop.GetProcessExePath(pid);
+        string procName = !string.IsNullOrEmpty(exePath)
+            ? Path.GetFileNameWithoutExtension(exePath)
+            : WindowEnumerationInterop.TryGetProcessName((int)pid);
 
-        if (!TryGetVisualBoundsPx(hwnd, out RECT visualRect))
+        bool isZoomed = WindowEnumerationInterop.IsZoomed(hwnd);
+        if (isZoomed || ShouldYieldTopBarForForeground(winRect, primary.BoundsPx, cls, procName, style, isZoomed))
+            return false;
+
+        if (!WindowEnumerationInterop.TryGetVisualBoundsPx(hwnd, out RECT visualRect))
             visualRect = winRect;
 
         var clamped = ComputeClampedTopBarRect(winRect, visualRect, primary.BoundsPx, primary.WorkAreaPx, topBarHeightPx);
         if (!clamped.NeedsMove) return false;
 
         uint swpFlags = Win32Constants.SWP_NOZORDER | Win32Constants.SWP_NOACTIVATE | Win32Constants.SWP_NOOWNERZORDER;
-        if (!clamped.NeedsResize)
-            swpFlags |= Win32Constants.SWP_NOSIZE;
-
-        return SetWindowPos(hwnd, 0, clamped.NewLeft, clamped.NewTop, clamped.NewWidth, clamped.NewHeight, swpFlags);
+        if (!clamped.NeedsResize) swpFlags |= Win32Constants.SWP_NOSIZE;
+        return WindowEnumerationInterop.SetWindowPos(hwnd, 0, clamped.NewLeft, clamped.NewTop, clamped.NewWidth, clamped.NewHeight, swpFlags);
     }
 
     public int EnsureAllVisibleWindowsBelowTopBar(DisplayInfo primary, int topBarHeightPx)
     {
         if (topBarHeightPx <= 0) return 0;
         int adjusted = 0;
-        EnumWindows((hwnd, _) =>
+        WindowEnumerationInterop.EnumWindows((hwnd, _) =>
         {
-            if (EnsureWindowBelowTopBar(hwnd, primary, topBarHeightPx))
-            {
-                adjusted++;
-            }
+            if (EnsureWindowBelowTopBar(hwnd, primary, topBarHeightPx)) adjusted++;
             return true;
         }, 0);
         return adjusted;
     }
 
     internal readonly record struct ClampedWindowMove(
-        bool NeedsMove,
-        bool NeedsResize,
-        int NewLeft,
-        int NewTop,
-        int NewWidth,
-        int NewHeight);
+        bool NeedsMove, bool NeedsResize, int NewLeft, int NewTop, int NewWidth, int NewHeight);
 
-    /// <summary>
-    /// Pure unit-testable calculation that nudges a normal window on the primary monitor cleanly below TopBar
-    /// whenever its visible titlebar edge (visualRect.Top) intrudes into [primaryTop, primaryTop + topBarHeightPx).
-    /// </summary>
     internal static ClampedWindowMove ComputeClampedTopBarRect(
-        RECT windowRectPx,
-        RECT visualRectPx,
-        Rect primaryBoundsPx,
-        Rect primaryWorkAreaPx,
-        int topBarHeightPx)
+        RECT windowRectPx, RECT visualRectPx, Rect primaryBoundsPx, Rect primaryWorkAreaPx, int topBarHeightPx)
     {
-        if (topBarHeightPx <= 0 || windowRectPx.Width <= 0 || windowRectPx.Height <= 0)
-            return default;
+        if (topBarHeightPx <= 0 || windowRectPx.Width <= 0 || windowRectPx.Height <= 0) return default;
 
-        // Window must primarily live on the primary monitor horizontally
         double centerX = (visualRectPx.Left + visualRectPx.Right) * 0.5;
-        if (centerX < primaryBoundsPx.Left || centerX > primaryBoundsPx.Right)
-            return default;
+        if (centerX < primaryBoundsPx.Left || centerX > primaryBoundsPx.Right) return default;
 
         int safeTopPx = (int)Math.Round(primaryBoundsPx.Top) + topBarHeightPx;
         int primaryBottomPx = (int)Math.Round(primaryBoundsPx.Bottom);
+        if (visualRectPx.Bottom <= primaryBoundsPx.Top || visualRectPx.Top >= safeTopPx) return default;
+        if (visualRectPx.Top < primaryBoundsPx.Top - 64) return default;
 
-        // Must overlap the primary monitor vertically and actually intrude above safeTopPx
-        if (visualRectPx.Bottom <= primaryBoundsPx.Top || visualRectPx.Top >= safeTopPx)
-            return default;
-
-        // Ignore windows intentionally positioned far above primary monitor (e.g., upper stacked secondary monitor)
-        if (visualRectPx.Top < primaryBoundsPx.Top - 64)
-            return default;
-
-        // Compute invisible DWM top border inset (usually 0 on Win11 top edge)
         int topInset = visualRectPx.Top - windowRectPx.Top;
         int newWinTop = safeTopPx - topInset;
         int newWinHeight = windowRectPx.Height;
@@ -664,10 +510,8 @@ public sealed class WindowEnumerator : IWindowEnumerator
             ? (int)Math.Round(primaryWorkAreaPx.Bottom)
             : primaryBottomPx;
 
-        // Only shrink height if shifting down would push the bottom past the monitor work area
         int bottomInset = windowRectPx.Bottom - visualRectPx.Bottom;
-        int projectedVisualBottom = safeTopPx + visualRectPx.Height;
-        if (projectedVisualBottom > maxBottomPx)
+        if (safeTopPx + visualRectPx.Height > maxBottomPx)
         {
             int maxVisualHeight = Math.Max(160, maxBottomPx - safeTopPx);
             newWinHeight = maxVisualHeight + topInset + bottomInset;
@@ -675,122 +519,27 @@ public sealed class WindowEnumerator : IWindowEnumerator
         }
 
         return new ClampedWindowMove(
-            NeedsMove: newWinTop != windowRectPx.Top || needsResize,
-            NeedsResize: needsResize,
-            NewLeft: windowRectPx.Left,
-            NewTop: newWinTop,
-            NewWidth: windowRectPx.Width,
-            NewHeight: newWinHeight);
+            newWinTop != windowRectPx.Top || needsResize,
+            needsResize,
+            windowRectPx.Left, newWinTop, windowRectPx.Width, newWinHeight);
     }
 
     public (string Title, string ProcessName, nint Hwnd) GetForegroundWindowInfo()
     {
-        nint fg = GetForegroundWindow();
+        nint fg = WindowEnumerationInterop.GetForegroundWindow();
         if (fg == 0) return (string.Empty, string.Empty, 0);
 
-        string cls = GetWindowClass(fg);
+        string cls = WindowEnumerationInterop.GetWindowClass(fg);
         if (IgnoredClasses.Contains(cls)) return ("桌面", "Explorer", fg);
 
-        GetWindowThreadProcessId(fg, out uint pid);
+        WindowEnumerationInterop.GetWindowThreadProcessId(fg, out uint pid);
         if (pid == _selfPid) return ("TaoView", "TaoView", fg);
 
-        string title = GetWindowTitle(fg);
-        string exe = GetProcessExePath(pid);
-        string proc = !string.IsNullOrEmpty(exe) ? Path.GetFileNameWithoutExtension(exe) : TryGetProcessName((int)pid);
+        string title = WindowEnumerationInterop.GetWindowTitle(fg);
+        string exe = WindowEnumerationInterop.GetProcessExePath(pid);
+        string proc = !string.IsNullOrEmpty(exe)
+            ? Path.GetFileNameWithoutExtension(exe)
+            : WindowEnumerationInterop.TryGetProcessName((int)pid);
         return (title, proc, fg);
-    }
-
-    private bool IsTaskbarCandidate(nint hwnd)
-    {
-        if (!IsWindowVisible(hwnd)) return false;
-
-        string cls = GetWindowClass(hwnd);
-        if (IgnoredClasses.Contains(cls)) return false;
-
-        // Filter DWM-cloaked UWP/virtual-desktop background windows
-        if (DwmGetWindowAttribute(hwnd, Win32Constants.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
-            return false;
-
-        long exStyle = GetWindowLongPtrW(hwnd, Win32Constants.GWL_EXSTYLE).ToInt64();
-        if ((exStyle & Win32Constants.WS_EX_TOOLWINDOW) != 0) return false;
-
-        bool isAppWindow = (exStyle & Win32Constants.WS_EX_APPWINDOW) != 0;
-        if (!isAppWindow)
-        {
-            nint owner = GetWindow(hwnd, 4); // GW_OWNER
-            if (owner != 0) return false;
-
-            nint rootOwner = GetAncestor(hwnd, GA_ROOTOWNER);
-            if (rootOwner != 0)
-            {
-                nint lastPopup = GetLastActivePopup(rootOwner);
-                if (lastPopup != hwnd && IsWindowVisible(lastPopup))
-                {
-                    // Skip shadowed owner windows only if popup is different and visible
-                }
-            }
-        }
-
-        if (GetWindowTextLengthW(hwnd) <= 0) return false;
-        return true;
-    }
-
-    private static bool TryGetVisualBoundsPx(nint hwnd, out RECT rc)
-    {
-        if (DwmGetWindowAttribute(hwnd, Win32Constants.DWMWA_EXTENDED_FRAME_BOUNDS, out rc, Marshal.SizeOf<RECT>()) == 0
-            && rc.Width > 0 && rc.Height > 0)
-        {
-            return true;
-        }
-        return GetWindowRect(hwnd, out rc);
-    }
-
-    private static string GetWindowTitle(nint hwnd)
-    {
-        int len = GetWindowTextLengthW(hwnd);
-        if (len <= 0) return string.Empty;
-        var sb = new StringBuilder(len + 1);
-        GetWindowTextW(hwnd, sb, sb.Capacity);
-        return sb.ToString();
-    }
-
-    private static string GetWindowClass(nint hwnd)
-    {
-        var sb = new StringBuilder(128);
-        GetClassNameW(hwnd, sb, sb.Capacity);
-        return sb.ToString();
-    }
-
-    private static string GetProcessExePath(uint pid)
-    {
-        nint hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-        if (hProc == 0) return string.Empty;
-        try
-        {
-            var sb = new StringBuilder(520);
-            uint size = (uint)sb.Capacity;
-            return QueryFullProcessImageNameW(hProc, 0, sb, ref size) ? sb.ToString() : string.Empty;
-        }
-        catch
-        {
-            return string.Empty;
-        }
-        finally
-        {
-            CloseHandle(hProc);
-        }
-    }
-
-    private static string TryGetProcessName(int pid)
-    {
-        try
-        {
-            using var p = Process.GetProcessById(pid);
-            return p.ProcessName;
-        }
-        catch
-        {
-            return string.Empty;
-        }
     }
 }

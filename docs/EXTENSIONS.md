@@ -59,6 +59,12 @@ TaoView 采用**核心精简 + 按需扩展**的分发架构：所有图标包�
   - 开源仓库：[https://github.com/Ray-lea/Argus](https://github.com/Ray-lea/Argus)
   - 开源协议：**AGPL-3.0**
   - 分发方式：不随 TaoView 安装包携带、不在 `TaoView-RC` 二次打包分发；用户在设置中心启用时，通过便签 GitHub 加速通道直接从上游 `Ray-lea/Argus` Releases 下载便携版 `Argus_<ver>_x64.exe`，并强制校验官方 `SHA256SUMS.txt` 后安装至本地扩展目录。
+- **VeloFiles 现代文件管理器**（`id: "velofiles-explorer"`）
+  - 原作者：**shixiaozhong**
+  - 开源仓库：[https://github.com/shixiaozhong/VeloFiles](https://github.com/shixiaozhong/VeloFiles)
+  - 开源协议：**MIT**
+  - 分发方式：通过便签 GitHub 加速通道直接从上游 `shixiaozhong/VeloFiles` Releases 下载便携压缩包 `VeloFiles-*-windows-x86_64.zip`，并强制校验官方 `SHA256SUMS.txt` 后安装至本地扩展目录；`portable-zip` 安装器自动解包单层嵌套根目录并合成 `extension.json`。
+  - 能力路由：接管 `file-manager` 能力（打开目录 / 此电脑主页 / `--select` 定位文件），未配置 `trash` 动作模板，回收站入口保持系统原生回退。
 
 ### 2. 图标包清单 `manifest.json`
 ```json

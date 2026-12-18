@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
+using System.Collections.Immutable;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -28,50 +31,33 @@ public interface IIconPackService
 public sealed class IconPackService : IIconPackService, IDisposable
 {
     public const string DefaultIconPackId = "tao-obsidian";
+    private const int MaxDecodedPngEntries = 256;
+    private const long MaxDecodedPngBytes = 32L * 1024 * 1024;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true
     };
 
-    private sealed class CompiledRule
-    {
-        public required string IconFullPath { get; init; }
-        public required bool ExcludeStandalonePwa { get; init; }
-    }
-
-    private sealed class CompiledPack
-    {
-        public required InstalledExtensionInfo Info { get; init; }
-        public required bool CompositeWithGlassTile { get; init; }
-        public string? FallbackStyle { get; init; }
-        public BitmapSource? FallbackFrameImage { get; init; }
-        public string? FallbackFramePath { get; init; }
-        public required Dictionary<string, CompiledRule> ByKind { get; init; }
-        public required Dictionary<string, CompiledRule> ByUri { get; init; }
-        public required Dictionary<string, CompiledRule> ByExe { get; init; }
-        public required Dictionary<string, CompiledRule> ByExt { get; init; }
-        public required Dictionary<string, CompiledRule> ByDisplayName { get; init; }
-        public required List<(string Prefix, CompiledRule Rule)> ByAumidPrefix { get; init; }
-    }
-
     private readonly IConfigService _config;
     private readonly IExtensionManagerService _extensions;
     private readonly IIconExtractor _iconExtractor;
     private readonly Action _refreshWindowsAndDesktop;
     private readonly ConcurrentDictionary<string, ImageSource> _imageCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _imageCacheLock = new();
     private readonly object _compileLock = new();
 
-    private CompiledPack? _compiled;
+    private volatile IconPackIndex _index = IconPackIndex.Empty;
     private string _lastStateKey = string.Empty;
     private int _revision;
     private string _effectiveIconStyle = IconRenderStyles.LiquidGlass;
     private bool _hasPackFallbackOverride;
+    private long _cachedImageBytes;
     private bool _disposed;
 
-    public int Revision => _revision;
-    public InstalledExtensionInfo? ActivePack => _compiled?.Info;
-    public bool IsIconPackEnabled => _compiled is not null;
+    public int Revision => Volatile.Read(ref _revision);
+    public InstalledExtensionInfo? ActivePack => _index.ActivePackInfo;
+    public bool IsIconPackEnabled => _index.HasActivePack;
     public string EffectiveIconStyle => _effectiveIconStyle;
     public bool HasPackFallbackFrameOverride => _hasPackFallbackOverride;
     public event Action? ActivePackChanged;
@@ -92,7 +78,7 @@ public sealed class IconPackService : IIconPackService, IDisposable
         RecompileActivePack(notify: false);
     }
 
-    private void OnExtensionsChanged(System.Collections.Immutable.ImmutableArray<InstalledExtensionInfo> _)
+    private void OnExtensionsChanged(ImmutableArray<InstalledExtensionInfo> _)
     {
         if (!_disposed) RecompileActivePack(notify: true);
     }
@@ -107,38 +93,50 @@ public sealed class IconPackService : IIconPackService, IDisposable
         string iconStyle = IconRenderStyles.Normalize(_config.Current.General.IconStyle);
         IconCompositor.SetActiveStyle(iconStyle);
 
+        var installed = _extensions.Installed;
         var cfg = _config.Current.Extensions ?? new ExtensionsSettings();
         InstalledExtensionInfo? active = cfg.IconPackEnabled && !string.IsNullOrWhiteSpace(cfg.ActiveIconPackId)
-            ? _extensions.Installed.FirstOrDefault(e =>
+            ? installed.FirstOrDefault(e =>
                 string.Equals(e.Manifest.Kind, ExtensionKinds.IconPack, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(e.Manifest.Id, cfg.ActiveIconPackId, StringComparison.OrdinalIgnoreCase) &&
                 e.IsEnabled)
             : null;
 
-        string candidateKey = active is null
-            ? $"{iconStyle}|NONE"
-            : $"{iconStyle}|{active.Manifest.Id}|{active.Manifest.Version}|{active.InstallDirectory}";
+        string candidateKey = BuildStateKey(iconStyle, active, installed);
 
-        bool changed;
+        lock (_compileLock)
+        {
+            if (string.Equals(candidateKey, _lastStateKey, StringComparison.Ordinal))
+                return;
+        }
+
+        // Compile immutable index outside the publication lock
+        IconPackIndex compiled = CompileIndex(active, installed, iconStyle, LoadFrozenPngNoLock);
+
+        bool changed = false;
         lock (_compileLock)
         {
             if (string.Equals(candidateKey, _lastStateKey, StringComparison.Ordinal))
                 return;
 
-            _imageCache.Clear();
-            CompiledPack? compiled = active is null ? null : CompilePack(active, iconStyle, LoadFrozenPngNoLock);
-            string? fallbackOverride = compiled?.FallbackStyle;
-            BitmapSource? customFrame = compiled?.FallbackFrameImage;
+            lock (_imageCacheLock)
+            {
+                _imageCache.Clear();
+                _cachedImageBytes = 0;
+            }
+
+            string? fallbackOverride = compiled.FallbackStyle;
+            BitmapSource? customFrame = compiled.FallbackFrameImage;
             string effectiveStyle = fallbackOverride ?? iconStyle;
 
-            IconCompositor.SetPackFallback(fallbackOverride, customFrame, compiled?.FallbackFramePath);
+            IconCompositor.SetPackFallback(fallbackOverride, customFrame, compiled.FallbackFramePath);
 
             _lastStateKey = candidateKey;
-            _compiled = compiled;
+            _index = compiled;
             _effectiveIconStyle = effectiveStyle;
             _hasPackFallbackOverride = customFrame is not null ||
                 (!string.IsNullOrEmpty(fallbackOverride) && !string.Equals(fallbackOverride, iconStyle, StringComparison.Ordinal));
-            _revision++;
+            Interlocked.Increment(ref _revision);
             changed = true;
         }
 
@@ -148,6 +146,43 @@ public sealed class IconPackService : IIconPackService, IDisposable
             _refreshWindowsAndDesktop();
             ActivePackChanged?.Invoke();
         }
+    }
+
+    private static string BuildStateKey(
+        string iconStyle,
+        InstalledExtensionInfo? active,
+        ImmutableArray<InstalledExtensionInfo> installed)
+    {
+        var sb = new StringBuilder(128);
+        sb.Append(iconStyle).Append('|');
+        if (active is null)
+        {
+            sb.Append("NONE");
+        }
+        else
+        {
+            sb.Append(active.Manifest.Id).Append('|')
+              .Append(active.Manifest.Version).Append('|')
+              .Append(active.InstallDirectory);
+        }
+
+        if (!installed.IsDefaultOrEmpty)
+        {
+            for (int i = 0; i < installed.Length; i++)
+            {
+                var ext = installed[i];
+                if (!ext.IsEnabled ||
+                    !string.Equals(ext.Manifest.Kind, ExtensionKinds.NativeTool, StringComparison.OrdinalIgnoreCase) ||
+                    string.IsNullOrWhiteSpace(ext.Manifest.IconPath) ||
+                    string.IsNullOrWhiteSpace(ext.ResolvedEntryPointPath))
+                {
+                    continue;
+                }
+                sb.Append(";T:").Append(ext.Manifest.Id).Append('=').Append(ext.ResolvedEntryPointPath);
+            }
+        }
+
+        return sb.ToString();
     }
 
     internal static string? ResolvePackFallbackStyle(IconPackManifest manifest, string userIconStyle)
@@ -179,150 +214,15 @@ public sealed class IconPackService : IIconPackService, IDisposable
 
     public IconPackResolvedIcon? ResolveIcon(IconPackLookupRequest request)
     {
-        CompiledPack? pack;
-        lock (_compileLock)
+        IconPackIndex index = _index;
+        if (!index.TryResolveIconPath(request, out string? iconFullPath, out bool compositeWithGlassTile) ||
+            string.IsNullOrEmpty(iconFullPath))
         {
-            pack = _compiled;
-        }
-        if (pack is null)
-            return TryResolveToolExtensionIcon(request);
-
-        CompiledRule? matched = null;
-
-        // 1. Dynamic RecycleBin empty vs full probe
-        if (request.Kind == PinnedItemKind.RecycleBin)
-        {
-            var rb = DiskCleaner.QueryRecycleBin();
-            string rbKey = rb.Available && rb.ItemCount == 0 ? "RecycleBinEmpty" : "RecycleBinFull";
-            if (!pack.ByKind.TryGetValue(rbKey, out matched))
-                pack.ByKind.TryGetValue("RecycleBin", out matched);
+            return null;
         }
 
-        // 2. Explicit Kind match
-        if (matched is null && request.Kind.HasValue)
-        {
-            pack.ByKind.TryGetValue(request.Kind.Value.ToString(), out matched);
-        }
-
-        // 3. URI match (ms-settings:, shell:MyComputerFolder, etc.)
-        if (matched is null && !string.IsNullOrWhiteSpace(request.Uri))
-        {
-            string trimmedUri = request.Uri.Trim();
-            if (trimmedUri.Equals("shell:RecycleBinFolder", StringComparison.OrdinalIgnoreCase))
-            {
-                var rb = DiskCleaner.QueryRecycleBin();
-                string rbKey = rb.Available && rb.ItemCount == 0 ? "RecycleBinEmpty" : "RecycleBinFull";
-                pack.ByKind.TryGetValue(rbKey, out matched);
-            }
-            if (matched is null)
-                pack.ByUri.TryGetValue(trimmedUri, out matched);
-        }
-
-        // 4. AUMID prefix match
-        if (matched is null && !string.IsNullOrWhiteSpace(request.AppUserModelId))
-        {
-            string aumid = request.AppUserModelId.Trim();
-            foreach (var (prefix, rule) in pack.ByAumidPrefix)
-            {
-                if (aumid.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-                    (!rule.ExcludeStandalonePwa || !request.IsStandaloneApp))
-                {
-                    matched = rule;
-                    break;
-                }
-            }
-        }
-
-        // 5. Exe file name match (respecting ExcludeStandalonePwa so Edge/Chrome PWAs keep own icon!)
-        if (matched is null && !string.IsNullOrWhiteSpace(request.ExePath))
-        {
-            string exeName = Path.GetFileName(request.ExePath.Trim());
-            if (!string.IsNullOrWhiteSpace(exeName) &&
-                pack.ByExe.TryGetValue(exeName, out var exeRule) &&
-                (!exeRule.ExcludeStandalonePwa || !request.IsStandaloneApp))
-            {
-                matched = exeRule;
-            }
-        }
-
-        // 6. Display name match (only for directories, apps, shortcuts, or shell URIs — never match a data file like "设置.pdf")
-        if (matched is null && !string.IsNullOrWhiteSpace(request.DisplayName) && !request.IsStandaloneApp)
-        {
-            bool eligibleForDisplayMatch = request.IsDirectory ||
-                string.IsNullOrWhiteSpace(request.Extension) ||
-                request.Extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
-                request.Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) ||
-                request.Extension.Equals(".url", StringComparison.OrdinalIgnoreCase);
-            if (eligibleForDisplayMatch)
-            {
-                pack.ByDisplayName.TryGetValue(request.DisplayName.Trim(), out matched);
-            }
-        }
-
-        // 7. Directory or special Desktop/User folders
-        if (matched is null && request.IsDirectory)
-        {
-            if (!string.IsNullOrWhiteSpace(request.Uri))
-            {
-                string normDir = request.Uri.Trim().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                string downloadsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads").TrimEnd(Path.DirectorySeparatorChar);
-                string docsDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments).TrimEnd(Path.DirectorySeparatorChar);
-                if (string.Equals(normDir, downloadsDir, StringComparison.OrdinalIgnoreCase))
-                    pack.ByKind.TryGetValue("DownloadsFolder", out matched);
-                else if (string.Equals(normDir, docsDir, StringComparison.OrdinalIgnoreCase))
-                    pack.ByKind.TryGetValue("DocumentsFolder", out matched);
-            }
-            if (matched is null) pack.ByKind.TryGetValue("Directory", out matched);
-            if (matched is null) pack.ByKind.TryGetValue("Folder", out matched);
-        }
-
-        // 8. File extension match
-        if (matched is null && !request.IsDirectory && !string.IsNullOrWhiteSpace(request.Extension))
-        {
-            string ext = request.Extension.Trim();
-            if (!ext.StartsWith('.')) ext = "." + ext;
-            pack.ByExt.TryGetValue(ext, out matched);
-        }
-
-        if (matched is null)
-            return TryResolveToolExtensionIcon(request);
-
-        var img = LoadFrozenPngNoLock(matched.IconFullPath);
-        return img is null ? null : new IconPackResolvedIcon(img, pack.CompositeWithGlassTile);
-    }
-
-    private IconPackResolvedIcon? TryResolveToolExtensionIcon(IconPackLookupRequest request)
-    {
-        if (string.IsNullOrWhiteSpace(request.ExePath)) return null;
-        string reqExePath = request.ExePath.Trim();
-        string reqExeName = Path.GetFileName(reqExePath);
-
-        foreach (var ext in _extensions.Installed)
-        {
-            if (!ext.IsEnabled ||
-                !string.Equals(ext.Manifest.Kind, ExtensionKinds.NativeTool, StringComparison.OrdinalIgnoreCase) ||
-                string.IsNullOrWhiteSpace(ext.Manifest.IconPath) ||
-                string.IsNullOrWhiteSpace(ext.ResolvedEntryPointPath))
-            {
-                continue;
-            }
-
-            string toolExeName = Path.GetFileName(ext.ResolvedEntryPointPath);
-            if (!string.Equals(reqExePath, ext.ResolvedEntryPointPath, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(reqExeName, toolExeName, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            if (ExtensionManagerService.TryResolveContainedPath(ext.InstallDirectory, ext.Manifest.IconPath, out string fullIconPath) &&
-                File.Exists(fullIconPath))
-            {
-                var img = LoadFrozenPngNoLock(fullIconPath);
-                if (img is not null)
-                    return new IconPackResolvedIcon(img, CompositeWithGlassTile: true);
-            }
-        }
-        return null;
+        var img = LoadFrozenPngNoLock(iconFullPath);
+        return img is null ? null : new IconPackResolvedIcon(img, compositeWithGlassTile);
     }
 
     public ImageSource? TryGetStartMenuIcon()
@@ -420,7 +320,25 @@ public sealed class IconPackService : IIconPackService, IDisposable
             bi.StreamSource = ms;
             bi.EndInit();
             bi.Freeze();
-            _imageCache[filePath] = bi;
+
+            long estBytes = RenderedIconCache.EstimateBytes(bi);
+            lock (_imageCacheLock)
+            {
+                if (_imageCache.TryGetValue(filePath, out var existing))
+                    return existing;
+
+                if (_imageCache.Count >= MaxDecodedPngEntries ||
+                    _cachedImageBytes + estBytes > MaxDecodedPngBytes)
+                {
+                    _imageCache.Clear();
+                    _cachedImageBytes = 0;
+                }
+
+                if (_imageCache.TryAdd(filePath, bi))
+                {
+                    _cachedImageBytes += estBytes;
+                }
+            }
             return bi;
         }
         catch
@@ -429,24 +347,51 @@ public sealed class IconPackService : IIconPackService, IDisposable
         }
     }
 
-    private static CompiledPack? CompilePack(
-        InstalledExtensionInfo info,
+    private static IconPackIndex CompileIndex(
+        InstalledExtensionInfo? active,
+        ImmutableArray<InstalledExtensionInfo> installed,
         string userIconStyle,
         Func<string, ImageSource?> imageLoader)
     {
+        var (toolsByPath, toolsByName) = IconPackIndex.BuildToolIndex(installed);
+        if (active is null)
+        {
+            return new IconPackIndex
+            {
+                ToolIconByExePath = toolsByPath,
+                ToolIconByExeName = toolsByName
+            };
+        }
+
         try
         {
-            string rel = string.IsNullOrWhiteSpace(info.Manifest.IconPackManifestPath) ? "manifest.json" : info.Manifest.IconPackManifestPath;
-            if (!ExtensionManagerService.TryResolveContainedPath(info.InstallDirectory, rel, out string manPath) || !File.Exists(manPath))
-                return null;
+            string rel = string.IsNullOrWhiteSpace(active.Manifest.IconPackManifestPath)
+                ? "manifest.json"
+                : active.Manifest.IconPackManifestPath;
+            if (!ExtensionManagerService.TryResolveContainedPath(active.InstallDirectory, rel, out string manPath) ||
+                !File.Exists(manPath))
+            {
+                return new IconPackIndex
+                {
+                    ToolIconByExePath = toolsByPath,
+                    ToolIconByExeName = toolsByName
+                };
+            }
 
             var man = JsonSerializer.Deserialize<IconPackManifest>(File.ReadAllText(manPath), JsonOptions);
-            if (man is null) return null;
+            if (man is null)
+            {
+                return new IconPackIndex
+                {
+                    ToolIconByExePath = toolsByPath,
+                    ToolIconByExeName = toolsByName
+                };
+            }
 
             BitmapSource? fallbackFrameImage = null;
             string? fallbackFramePath = null;
             if (!string.IsNullOrWhiteSpace(man.FallbackFrameFile) &&
-                ExtensionManagerService.TryResolveContainedPath(info.InstallDirectory, man.FallbackFrameFile, out string fullFramePath) &&
+                ExtensionManagerService.TryResolveContainedPath(active.InstallDirectory, man.FallbackFrameFile, out string fullFramePath) &&
                 File.Exists(fullFramePath))
             {
                 fallbackFrameImage = imageLoader(fullFramePath) as BitmapSource;
@@ -456,23 +401,35 @@ public sealed class IconPackService : IIconPackService, IDisposable
 
             string? fallbackStyle = ResolvePackFallbackStyle(man, userIconStyle);
 
-            var byKind = new Dictionary<string, CompiledRule>(StringComparer.OrdinalIgnoreCase);
-            var byUri = new Dictionary<string, CompiledRule>(StringComparer.OrdinalIgnoreCase);
-            var byExe = new Dictionary<string, CompiledRule>(StringComparer.OrdinalIgnoreCase);
-            var byExt = new Dictionary<string, CompiledRule>(StringComparer.OrdinalIgnoreCase);
-            var byDisplayName = new Dictionary<string, CompiledRule>(StringComparer.OrdinalIgnoreCase);
-            var byAumid = new List<(string Prefix, CompiledRule Rule)>();
+            var byKind = new Dictionary<string, IconPackIndex.CompiledRule>(StringComparer.OrdinalIgnoreCase);
+            var byUri = new Dictionary<string, IconPackIndex.CompiledRule>(StringComparer.OrdinalIgnoreCase);
+            var byExe = new Dictionary<string, IconPackIndex.CompiledRule>(StringComparer.OrdinalIgnoreCase);
+            var byExt = new Dictionary<string, IconPackIndex.CompiledRule>(StringComparer.OrdinalIgnoreCase);
+            var byDisplayName = new Dictionary<string, IconPackIndex.CompiledRule>(StringComparer.OrdinalIgnoreCase);
+            var byAumid = new List<(string Prefix, IconPackIndex.CompiledRule Rule)>();
+            var existingIconPaths = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var r in man.Rules)
+            int ruleOrder = 0;
+            for (int i = 0; i < man.Rules.Count; i++)
             {
-                if (!ExtensionManagerService.TryResolveContainedPath(info.InstallDirectory, r.IconFile, out string iconPath) ||
-                    !File.Exists(iconPath))
-                    continue;
+                var r = man.Rules[i];
+                if (!existingIconPaths.TryGetValue(r.IconFile, out string? iconPath))
+                {
+                    if (ExtensionManagerService.TryResolveContainedPath(active.InstallDirectory, r.IconFile, out string resolved) &&
+                        File.Exists(resolved))
+                    {
+                        iconPath = resolved;
+                    }
+                    existingIconPaths[r.IconFile] = iconPath;
+                }
 
-                var compiled = new CompiledRule
+                if (iconPath is null) continue;
+
+                var compiled = new IconPackIndex.CompiledRule
                 {
                     IconFullPath = iconPath,
-                    ExcludeStandalonePwa = r.ExcludeStandalonePwa
+                    ExcludeStandalonePwa = r.ExcludeStandalonePwa,
+                    RuleOrder = ruleOrder++
                 };
 
                 foreach (string k in r.Kinds) if (!string.IsNullOrWhiteSpace(k)) byKind.TryAdd(k.Trim(), compiled);
@@ -481,31 +438,39 @@ public sealed class IconPackService : IIconPackService, IDisposable
                 foreach (string x in r.Extensions)
                 {
                     if (string.IsNullOrWhiteSpace(x)) continue;
-                    string nx = x.Trim().StartsWith('.') ? x.Trim() : "." + x.Trim();
+                    string trimmed = x.Trim();
+                    string nx = trimmed.StartsWith('.') ? trimmed : "." + trimmed;
                     byExt.TryAdd(nx, compiled);
                 }
                 foreach (string d in r.DisplayNames) if (!string.IsNullOrWhiteSpace(d)) byDisplayName.TryAdd(d.Trim(), compiled);
                 foreach (string a in r.AumidPrefixes) if (!string.IsNullOrWhiteSpace(a)) byAumid.Add((a.Trim(), compiled));
             }
 
-            return new CompiledPack
+            return new IconPackIndex
             {
-                Info = info,
+                ActivePackInfo = active,
                 CompositeWithGlassTile = man.CompositeWithGlassTile,
                 FallbackStyle = fallbackStyle,
                 FallbackFrameImage = fallbackFrameImage,
                 FallbackFramePath = fallbackFramePath,
-                ByKind = byKind,
-                ByUri = byUri,
-                ByExe = byExe,
-                ByExt = byExt,
-                ByDisplayName = byDisplayName,
-                ByAumidPrefix = byAumid
+                ByKindEnum = IconPackIndex.BuildKindEnumTable(byKind),
+                ByKind = byKind.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
+                ByUri = byUri.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
+                ByExe = byExe.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
+                ByExt = byExt.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
+                ByDisplayName = byDisplayName.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
+                ByAumidPrefix = IconPackIndex.AumidPrefixTrie.Build(byAumid),
+                ToolIconByExePath = toolsByPath,
+                ToolIconByExeName = toolsByName
             };
         }
         catch
         {
-            return null;
+            return new IconPackIndex
+            {
+                ToolIconByExePath = toolsByPath,
+                ToolIconByExeName = toolsByName
+            };
         }
     }
 
@@ -515,6 +480,10 @@ public sealed class IconPackService : IIconPackService, IDisposable
         _disposed = true;
         _extensions.ExtensionsChanged -= OnExtensionsChanged;
         _config.ConfigChanged -= OnConfigChanged;
-        _imageCache.Clear();
+        lock (_imageCacheLock)
+        {
+            _imageCache.Clear();
+            _cachedImageBytes = 0;
+        }
     }
 }
